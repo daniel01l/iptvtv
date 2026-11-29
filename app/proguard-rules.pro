@@ -16,4 +16,8 @@
 
 # FFmpeg (Jellyfin) – metody JNI
 -keep class androidx.media3.decoder.ffmpeg.** { *; }
+# (7.29+) LibVLC – klasy wywoływane z JNI (libvlc.so) i przez refleksję
+-keep class org.videolan.libvlc.** { *; }
+-keep class org.videolan.medialibrary.** { *; }
+-dontwarn org.videolan.**
 -keepclasseswithmembernames class * { native <methods>; }

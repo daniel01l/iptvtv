@@ -278,6 +278,7 @@ object Playback {
             } else stuck = 0
             // obraz płynie od dłuższej chwili – licznik odwieszeń od zera
             if (p.isPlaying && now - recoveryWindow > RECOVERY_WINDOW_MS) recoveries = 0
+            checkAvSync(p, now)
             main.postDelayed(this, WATCHDOG_MS)
         }
     }
@@ -774,9 +775,74 @@ object Playback {
         MimeTypes.AUDIO_OPUS -> "Opus"; MimeTypes.AUDIO_AC4 -> "AC4"; else -> mime.substringAfter('/').uppercase(java.util.Locale.ROOT)
     }
 
+    // ---- strażnik synchronizacji A/V (Live TV, np. TCL / Google TV przy 1080p50) ----
+    /** Obraz opóźniony względem zegara dźwięku o więcej niż tyle ms przez [AV_LAG_TICKS] kolejnych pomiarów → cichy resync. */
+    const val AV_LAG_MS = 350L
+    const val AV_LAG_TICKS = 2
+    const val AV_COOLDOWN_MS = 30_000L
+    const val AV_GRACE_MS = 5_000L
+    @Volatile private var avPtsUs = -1L
+    @Volatile private var avPtsAtNs = 0L
+    private var avLagTicks = 0
+    private var avReadyAt = 0L
+    private var avLastResync = 0L
+    /** Najwyżej tyle resynców na jednym kanale; potem [avGuardOff] do końca sesji. */
+    const val AV_MAX_RESYNCS = 3
+    private var avFuseUrl: String? = null
+    private var avFuseCount = 0
+    @Volatile var avGuardOff = false; private set
+    @Volatile var avResyncs = 0; private set
+    @Volatile var lastAvLagMs = 0L; private set
+    private val avPeriod = androidx.media3.common.Timeline.Period()
+    /** Ostatnia wyświetlana klatka (czas okresu) – wątek odtwarzania, bez alokacji. */
+    private val avFrames = androidx.media3.exoplayer.video.VideoFrameMetadataListener { pts, _, _, _ -> avPtsUs = pts; avPtsAtNs = System.nanoTime() }
+    /** Błąd synchronizacji ujścia dźwięku (np. nieciągłość znaczników) – resync zegara. */
+    private val avErrors = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+        override fun onAudioSinkError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioSinkError: Exception) {
+            main.post { player?.let { if (it.isCurrentMediaItemLive) requestAvResync(it, "błąd synchronizacji dźwięku: ${audioSinkError.javaClass.simpleName}") } }
+        }
+    }
+
+    /** Co [WATCHDOG_MS]: opóźnienie obrazu = pozycja zegara dźwięku (czas okresu) − ostatnia klatka ekstrapolowana do teraz. */
+    private fun checkAvSync(p: ExoPlayer, now: Long) {
+        val tunneled = (p.trackSelector as? androidx.media3.exoplayer.trackselection.DefaultTrackSelector)?.parameters?.tunnelingEnabled == true
+        // tunelowanie – synchronizacja sprzętowa TV (klatki poza odtwarzaczem); archiwum / VOD – bez korekty
+        if (avGuardOff || !p.isPlaying || p.playbackState != androidx.media3.common.Player.STATE_READY || !p.isCurrentMediaItemLive || tunneled || p.videoFormat == null) {
+            avReadyAt = 0; avLagTicks = 0; return
+        }
+        if (avReadyAt == 0L) { avReadyAt = now; return }
+        if (now - avReadyAt < AV_GRACE_MS) return
+        val pts = avPtsUs; val ageUs = (System.nanoTime() - avPtsAtNs) / 1000
+        if (pts < 0 || ageUs > 1_500_000) { avLagTicks = 0; return }      // obraz stoi – strażnik zamrożenia, nie resync
+        val tl = p.currentTimeline
+        if (tl.isEmpty) return
+        val offUs = runCatching { tl.getPeriod(p.currentPeriodIndex, avPeriod).positionInWindowUs }.getOrNull() ?: return
+        val audioUs = p.currentPosition * 1000 - offUs
+        val lagMs = (audioUs - (pts + ageUs)) / 1000
+        lastAvLagMs = lagMs
+        avLagTicks = if (lagMs in (AV_LAG_MS + 1) until 10_000) avLagTicks + 1 else 0
+        if (avLagTicks >= AV_LAG_TICKS) requestAvResync(p, "obraz opóźniony o $lagMs ms")
+    }
+
+    /** Cichy resync: przewinięcie w miejscu (dekodery opróżnione, obraz dołącza do zegara dźwięku), najwyżej co [AV_COOLDOWN_MS]. */
+    private fun requestAvResync(p: ExoPlayer, why: String) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (avGuardOff || player !== p || now - avLastResync < AV_COOLDOWN_MS) return
+        // bezpiecznik: resync nie pomaga (albo pomiar myli się na tym strumieniu) – po AV_MAX_RESYNCS na jednym kanale
+        // strażnik wyłączony do końca sesji aplikacji (bez przycinania w kółko)
+        if (url != avFuseUrl) { avFuseUrl = url; avFuseCount = 0 }
+        if (avFuseCount >= AV_MAX_RESYNCS) { avGuardOff = true; android.util.Log.w("Playback", "resync A/V wyłączony do końca sesji • $why"); return }
+        avFuseCount++
+        avLastResync = now; avLagTicks = 0; avReadyAt = 0; avResyncs++
+        android.util.Log.i("Playback", "resync A/V • $why")
+        runCatching { p.seekTo(p.currentPosition) }
+    }
+
     private fun create(c: Context): ExoPlayer = buildPlayer(c, profile).also { p ->
         appliedKey = EngineConfigRepository.current.playerKey       // (7.20) z tymi ustawieniami zbudowano odtwarzacz
         player = p; p.addListener(recovery); listeners.forEach { p.addListener(it) }; p.addAnalyticsListener(measure)
+        avPtsUs = -1; avReadyAt = 0; avLagTicks = 0
+        p.setVideoFrameMetadataListener(avFrames); p.addAnalyticsListener(avErrors)
         if (pl.iptv.tv.BuildConfig.DEBUG) p.addAnalyticsListener(loadLog)
         main.removeCallbacks(watchdog); main.postDelayed(watchdog, 3000)
         ChannelLoudness.attach(p.audioSessionId)        // (7.20) wyrównywanie głośności (sesja dźwięku tego odtwarzacza)
@@ -795,17 +861,13 @@ object Playback {
     fun buildPlayer(c: Context, profile: pl.iptv.tv.data.EngineProfile?, looper: android.os.Looper? = null): ExoPlayer {
         // zapasowy dekoder; bez wymuszonej asynchronicznej kolejki (na części TV zamrażała obraz przy działającym dźwięku)
         val renderers = object : androidx.media3.exoplayer.DefaultRenderersFactory(c.applicationContext) {
-            // zegar odtwarzania przesunięty o ustawienie synchronizacji – obraz dopasowuje się do dźwięku (zmiana działa od razu)
-            override fun buildAudioSink(ctx: Context, enableFloat: Boolean, enableParams: Boolean): androidx.media3.exoplayer.audio.AudioSink? {
-                val sink = super.buildAudioSink(ctx, enableFloat, enableParams) ?: return null
-                return object : androidx.media3.exoplayer.audio.ForwardingAudioSink(sink) {
-                    override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
-                        val p = super.getCurrentPositionUs(sourceEnded)
-                        return if (p == androidx.media3.exoplayer.audio.AudioSink.CURRENT_POSITION_NOT_SET) p
-                            else (p + pl.iptv.tv.data.Prefs.audioDelayMs * 1000L).coerceAtLeast(0)
-                    }
-                }
-            }
+            // przesunięcie dźwięku kanału w locie: AudioDelayProcessor (cisza / pominięcie ramek PCM wg AudioDelay.liveMs przy
+            // każdym buforze) – bez przebudowy odtwarzacza i bez przerwy obrazu; to samo ujście co DefaultRenderersFactory
+            override fun buildAudioSink(ctx: Context, enableFloat: Boolean, enableParams: Boolean): androidx.media3.exoplayer.audio.AudioSink? =
+                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(ctx)
+                    .setEnableFloatOutput(enableFloat).setEnableAudioTrackPlaybackParams(enableParams)
+                    .setAudioProcessors(arrayOf<androidx.media3.common.audio.AudioProcessor>(AudioDelayProcessor()))
+                    .build()
             // (7.17) FFmpeg tylko dla dźwięku: obraz zawsze na MediaCodec (bez programowego dekodera obrazu z rozszerzenia –
             // kłopot z samym dźwiękiem AC3 / E-AC3 / DTS / MP2 nie przenosi całego obrazu na procesor)
             override fun buildVideoRenderers(context: Context, extensionRendererMode: Int, mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
@@ -835,6 +897,8 @@ object Playback {
         }
         // profil kanału: dekoder dźwięku FFmpeg przed systemowym (formaty, których dekoder urządzenia nie obsługuje)
         // (7.17) inaczej FFmpeg za dekoderami systemu (ON) – formaty dźwięku, których urządzenie nie dekoduje, grają bez zmiany silnika obrazu
+        // Tryb rozszerzeń (ON / PREFER) dotyczy WYŁĄCZNIE dźwięku (AC3 / E-AC3 / MP2): buildVideoRenderers ignoruje extensionRendererMode
+        // i tworzy tylko MediaCodecVideoRenderer – obraz zawsze startuje na MediaCodec (HW przed SW, chyba że programowy wymuszono).
         renderers.setExtensionRendererMode(when {
             profile?.ffmpeg == true -> androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
             StremioDecoders.ffmpegAvailable -> androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON

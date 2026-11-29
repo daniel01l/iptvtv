@@ -301,6 +301,18 @@ class StremioDetailActivity : BaseActivity() {
     }
 
     /** Metadane i gatunki w układzie „Obsidian Stream”: rok · czas trwania · ocena, gatunki jako pigułki. */
+    /**
+     * Tło szczegółów w rozdzielczości ekranu (do 1280 px): łagodne pojawienie się zamiast nagłego wskoczenia obrazu; ten sam
+     * adres drugi raz (układ Obsidian po wspólnym wiązaniu) – bez ponownego wczytywania.
+     */
+    private fun loadBackdrop(url: String) {
+        if (bg.tag == url) return        // znacznik na widoku – po przebudowie układu nowy widok wczytuje od nowa
+        bg.tag = url
+        val prev = bg.drawable
+        val (w, h) = backdropSize(this)
+        bg.load(url) { crossfade(if (DevicePerformanceProfile.uiLow) 0 else 280); placeholder(prev); size(w, h) }
+    }
+
     private fun bindObsidian(m: StremioMeta) {
         val O = pl.iptv.tv.ui.theme.ObsidianViews
         metaLine.text = listOfNotNull(StremioUi.typeName(m.type), m.releaseInfo.ifBlank { null }, m.runtime.ifBlank { null },
@@ -317,7 +329,7 @@ class StremioDetailActivity : BaseActivity() {
         }
         // tło: backdrop, a bez niego plakat (rozmiar ekranu – bez pełnej rozdzielczości w pamięci)
         val url = m.background.ifBlank { m.poster }
-        if (url.isNotBlank()) bg.load(url) { crossfade(false); backdropSize(this@StremioDetailActivity).let { (w, h) -> size(w, h) } }
+        if (url.isNotBlank()) loadBackdrop(url)
         updateLibraryButton()
     }
 
@@ -426,10 +438,11 @@ class StremioDetailActivity : BaseActivity() {
         title.text = m.name
         metaLine.text = StremioUi.metaLine(m.type, m.releaseInfo, m.imdbRating, m.genres) + (if (m.runtime.isNotBlank()) "   ·   ${m.runtime}" else "")
         desc.text = m.description
-        if (m.poster.isNotBlank()) poster.load(m.poster) { crossfade(false); fitTo(poster, Ui.dp(170), Ui.dp(252)) }
+        // plakat z listy (wczytany przy otwarciu) zostaje do wczytania plakatu z metadanych – bez pustej klatki
+        if (m.poster.isNotBlank()) { val prev = poster.drawable; poster.load(m.poster) { crossfade(false); placeholder(prev); fitTo(poster, Ui.dp(170), Ui.dp(252)) } }
         // tło przyciemnione (alpha 0,22) – wystarczy rozdzielczość ekranu ograniczona do 1280 px
-        if (m.background.isNotBlank()) bg.load(m.background) { crossfade(false); backdropSize(this@StremioDetailActivity).let { (w, h) -> size(w, h) } }
-        else if (portrait && m.poster.isNotBlank()) bg.load(m.poster) { crossfade(false); backdropSize(this@StremioDetailActivity).let { (w, h) -> size(w, h) } }   // (7.22) baner bez tła – plakat
+        if (m.background.isNotBlank()) loadBackdrop(m.background)
+        else if (portrait && m.poster.isNotBlank()) loadBackdrop(m.poster)   // (7.22) baner bez tła – plakat
         if (obsidian) bindObsidian(m)
         updateResume()
         if (m.isSeries && m.videos.isNotEmpty()) {

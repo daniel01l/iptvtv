@@ -1,6 +1,6 @@
 {
-  "versionCode": 89,
-  "versionName": "7.29",
+  "versionCode": 90,
+  "versionName": "7.30",
   "apk": "D-iptv-Player.apk",
-  "notes": "Faster channel start in Modern v2: the START dashboard no longer works in the background under Live TV (Top 10 / TMDB / cinema downloads stopped, banner slides only while the dashboard is visible), the player starts the stream before building the info bar. / Szybszy start kanalow w Nowoczesnym v2: pulpit START nie pracuje w tle pod Live TV (pobieranie Top 10 / TMDB / kin przerywane, slajdy banera tylko przy widocznym pulpicie), odtwarzacz uruchamia strumien przed budowa paska informacji."
+  "notes": "Huge playlists (Live TV + VOD + series) load without freezing: fully streamed loading from a link or a file (.m3u, .m3u8, .gz, .xspf, .txt, .json) with live progress, clear error reasons and Try again; Xtream get.php links use the fast player_api (automatic fallback to M3U); for mixed lists a choice: Live TV first / Live TV only / VOD only / everything, plus the button Load VOD for this list. Live TV player choice: Media3, built-in LibVLC or an external player, also per channel. Per-channel audio delay and an A/V sync guard. Smoother dashboard, STube, Stremio, Settings and Live TV. / Ogromne listy (Live TV + VOD + seriale) bez zawieszania: w pelni strumieniowe wczytywanie z linku i z pliku (.m3u, .m3u8, .gz, .xspf, .txt, .json) z postepem na zywo, konkretna przyczyna bledu i Sprobuj ponownie; adresy Xtream get.php przez szybkie player_api (automatyczny powrot do M3U); dla list mieszanych wybor: Najpierw Live TV / Tylko Live TV / Tylko VOD / Wszystko oraz przycisk Dociagnij VOD dla tej listy. Wybor odtwarzacza Live TV: Media3, wbudowany LibVLC albo zewnetrzny, takze osobno dla kanalu. Przesuniecie dzwieku osobno dla kanalu i straznik synchronizacji A/V. Plynniejszy pulpit, STube, Stremio, Ustawienia i Live TV."
 }

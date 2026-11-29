@@ -116,7 +116,7 @@ class V20Test {
         assertTrue(pip2.text.startsWith("▾"))
         assertEquals(View.VISIBLE, (pip2.parent as ViewGroup).let { p -> p.getChildAt(p.indexOfChild(pip2) + 1) }.visibility)
         // tytuły wierszy bez ikon
-        assertTrue(all(a.window.decorView).filterIsInstance<TextView>().any { it.text == "Lista kanałów z boku (◄)" })
+        assertTrue(all(a.window.decorView).filterIsInstance<TextView>().any { it.text == "Synchronizacja dźwięku z obrazem" })
         c.pause().stop().destroy()
     }
 }

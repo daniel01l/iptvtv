@@ -16,8 +16,8 @@ android {
         applicationId = "pl.iptv.tv"
         minSdk = 21
         targetSdk = 34
-        versionCode = 89
-        versionName = "7.29"
+        versionCode = 90
+        versionName = "7.30"
         // konto YouTube (OAuth 2.0 Device Flow): klient typu „TV i urządzenia z ograniczonym wejściem” z Google Cloud Console.
         // Plik keystore/youtube_oauth.properties (poza repozytorium): client_id=…, client_secret=…, api_key=… (klucz – trendy bez logowania).
         val yt = Properties().apply { rootProject.file("keystore/youtube_oauth.properties").takeIf { it.exists() }?.reader()?.use { load(it) } }
@@ -92,11 +92,18 @@ android {
             // (7.22) pełny zestaw (~550 testów Robolectric, wiele odtwarzaczy) – domyślne 512 MB procesu testów nie wystarczało
             it.maxHeapSize = "2g"
         } }
+    // (7.29+) LibVLC: osobne APK dla armeabi-v7a / arm64-v8a + uniwersalne (wszystkie ABI – też emulatory x86_64)
+    splits { abi { isEnable = true; reset(); include("armeabi-v7a", "arm64-v8a"); isUniversalApk = true } }
+    // LibVLC i FFmpeg (Jellyfin) – różne biblioteki (libvlc.so / libffmpegJNI.so); wspólny runtime C++ tylko raz
+    packaging { jniLibs { pickFirsts += listOf("**/libc++_shared.so") } }
     sourceSets["main"].java.srcDir("../shared")    // wersja full (release) zawsze jako D-iptv-Player.apk
     applicationVariants.all {
         if (flavorName == "full" && buildType.name == "release") {
             outputs.all {
-                (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName = "D-iptv-Player.apk"
+                // (7.29+) podział po ABI (LibVLC): uniwersalny – D-iptv-Player.apk (aktualizacje / wydanie jak dotąd), pozostałe z nazwą ABI
+                val o = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+                val abi = o.getFilter(com.android.build.OutputFile.ABI)
+                o.outputFileName = if (abi == null) "D-iptv-Player.apk" else "D-iptv-Player-$abi.apk"
             }
         }
     }
@@ -144,6 +151,8 @@ dependencies {
     // Stremio: programowe dekodery dźwięku FFmpeg (AC3, E-AC3, DTS, DTS-HD, TrueHD…) jako zapas, gdy TV nie ma dekodera / passthrough.
     // Prebudowany moduł Jellyfin (biblioteki natywne FFmpeg, licencja GPLv3 wg POM) – wersja musi odpowiadać Media3.
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:$media3+1")
+    // (7.29+) wbudowany silnik LibVLC (Live TV – wybór w Ustawieniach / „Silnik kanału”; licencja LGPLv2.1+, mavenCentral)
+    implementation("org.videolan.android:libvlc-all:3.6.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil:2.7.0")
     // kod QR logowania STube (generowany lokalnie, Apache 2.0)

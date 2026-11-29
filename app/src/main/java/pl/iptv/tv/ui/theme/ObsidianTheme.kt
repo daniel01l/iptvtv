@@ -153,7 +153,10 @@ private const val GLOW_RINGS = 4
  * skalowane próbkowanie tekstury. Bitmapa powstaje ponownie tylko przy zmianie rozmiaru lub parametrów modyfikatora.
  */
 fun androidx.compose.ui.draw.CacheDrawScope.gradientLayer(scale: Float = 0.5f, block: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit): androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit {
-    val w = (size.width * scale).toInt().coerceAtLeast(1); val h = (size.height * scale).toInt().coerceAtLeast(1)
+    // dłuższy bok bitmapy najwyżej LAYER_MAX_PX (panele 4K / tablety: połowa rozdzielczości to nadal 8 MB na warstwę i wolne
+    // wypełnianie na słabszym GPU) – gradienty są gładkie, większa tekstura nic nie daje
+    val s = minOf(scale, LAYER_MAX_PX / maxOf(size.width, size.height, 1f))
+    val w = (size.width * s).toInt().coerceAtLeast(1); val h = (size.height * s).toInt().coerceAtLeast(1)
     // bitmapy nie da się utworzyć (brak pamięci, środowisko testowe) – gradienty rysowane bezpośrednio, jak dawniej
     val img = runCatching {
         androidx.compose.ui.graphics.ImageBitmap(w, h).also { b ->
@@ -192,6 +195,41 @@ fun Modifier.obsidianAmbientGlow(glow: Color): Modifier = drawWithCache {
     }
     onDrawBehind { img() }
 }
+
+/**
+ * Poświata ambient z kolorem czytanym przy rysowaniu ([glow]): biała maska wyrenderowana raz na rozmiar, kolor nakładany
+ * filtrem – zmiana zaznaczonego materiału nie tworzy nowej bitmapy ani nie rekomponuje tła (samo przerysowanie warstwy).
+ */
+fun Modifier.obsidianAmbientGlow(glow: () -> Color): Modifier = drawWithCache {
+    val s = minOf(0.25f, LAYER_MAX_PX / maxOf(size.width, size.height, 1f))       // rozmyta poświata – ćwierć rozdzielczości wystarcza
+    val w = (size.width * s).toInt().coerceAtLeast(1); val h = (size.height * s).toInt().coerceAtLeast(1)
+    val mask = runCatching {
+        androidx.compose.ui.graphics.ImageBitmap(w, h).also { b ->
+            androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(this, layoutDirection, androidx.compose.ui.graphics.Canvas(b), Size(w.toFloat(), h.toFloat())) { ambientGlowShapes(Color.White) }
+        }
+    }.getOrNull()
+    var last = Color.Unspecified
+    var filter: androidx.compose.ui.graphics.ColorFilter? = null
+    onDrawBehind {
+        val g = glow()
+        // bitmapy nie da się utworzyć (środowisko testowe) – gradienty bezpośrednio
+        if (mask == null) ambientGlowShapes(g)
+        else {
+            if (g != last) { last = g; filter = androidx.compose.ui.graphics.ColorFilter.tint(g.copy(alpha = 1f)) }    // maska (alfa) × kolor materiału
+            drawImage(mask, dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt()), colorFilter = filter,
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
+        }
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.ambientGlowShapes(glow: Color) {
+    val w = size.width; val h = size.height; val r = maxOf(w, h)
+    drawRect(Brush.radialGradient(listOf(glow.copy(alpha = 0.30f), glow.copy(alpha = 0.08f), Color.Transparent), Offset(w * 0.72f, h * 0.18f), r * 0.55f))
+    drawRect(Brush.radialGradient(listOf(glow.copy(alpha = 0.12f), Color.Transparent), Offset(w * 0.12f, h * 0.9f), r * 0.4f))
+}
+
+/** Największy dłuższy bok bitmapy warstwy gradientów ([gradientLayer]). */
+const val LAYER_MAX_PX = 1280f
 
 /** Domyślna skala fokusu i sprężyna animacji fokusu D-pad. */
 const val TV_FOCUS_SCALE = 1.06f

@@ -292,7 +292,12 @@ class SetupActivity : BaseActivity() {
         return e
     }
 
-    private fun statusLine(t: String) { status = TextView(this).apply { text = t; tag = "accent"; textSize = 15f; setPadding(0, Ui.dp(10), 0, 0) }; container.addView(status) }
+    private fun statusLine(t: String) {
+        // wskaźnik ładowania nad linią stanu (widoczny tylko w trakcie wczytywania listy)
+        spinner = android.widget.ProgressBar(this).apply { isIndeterminate = true; visibility = if (busy) View.VISIBLE else View.GONE }
+        container.addView(spinner, LinearLayout.LayoutParams(Ui.dp(32), Ui.dp(32)).apply { topMargin = Ui.dp(10) })
+        status =TextView(this).apply { text = t; tag = "accent"; textSize = 15f; setPadding(0, Ui.dp(10), 0, 0) }; container.addView(status)
+    }
     private fun setStatus(t: String) { status?.text = t }
 
     // ---------------- kroki ----------------
@@ -329,6 +334,9 @@ class SetupActivity : BaseActivity() {
             text("…albo przywróć wszystko z kopii zapasowej (listy, EPG, wygląd, ulubione, przypomnienia):", 15f, "accent")
             row("💾 Wczytaj kopię ustawień z pliku…") { pickBackup() }
         }
+        // wybrano „Najpierw Live TV” / „Tylko Live TV” – brakującą część VOD można dociągnąć bez ruszania kanałów
+        if (!(addMode && newId == null) && Repository.vodPending())
+            row("⬇ ${PlaylistLoadUi.FETCH_VOD}") { PlaylistLoadUi.fetchVod(this, { setStatus(it) }) { ok -> if (ok && !isFinishing && step == 1) build() } }
         statusLine(if (Repository.allChannels.isEmpty() || (addMode && newId == null)) "Lista nie jest jeszcze wczytana."
             else "✔ Wczytano ${Repository.allChannels.size} kanałów w ${Repository.realGroups.size} grupach.")
     }
@@ -450,20 +458,39 @@ class SetupActivity : BaseActivity() {
             wizard = PermissionWizard(this) { wizard = null }.also { it.start() }
             done(false); return
         }
-        busy = true; setStatus("Wczytywanie listy…")
+        busy = true; setStatus("Wczytywanie listy…"); setSpinner(true)
+        retryRow?.let { container.removeView(it) }; retryRow = null
+        status?.let { s -> scroll.post { scroll.smoothScrollTo(0, (s.bottom - scroll.height + Ui.dp(24)).coerceAtLeast(0)) } }   // wskaźnik i stan widoczne
+        // postęp na żywo (najwyżej co 300 ms – PlaylistProgress); pytanie o zakres tylko dla list z Live TV i VOD jednocześnie
+        val progress: (String) -> Unit = { if (busy) setStatus(it) }
+        val choose: suspend (Int, Int) -> pl.iptv.tv.data.PlaylistScope? = { live, vod -> PlaylistLoadUi.chooseScope(this, live, vod) }
         lifecycleScope.launch {
-            runCatching {
+            var ok = false
+            // try / finally: stan ładowania zamyka się zawsze – także przy OutOfMemoryError i każdym innym Throwable
+            try {
                 if (addMode && newId == null) {
                     val p = Playlists.add(fieldName?.text?.toString()?.trim().orEmpty(), src, "",
                         Playlists.parseDate(fieldExpiry?.text?.toString().orEmpty()) ?: 0L)
                     newId = p.id
-                    Repository.switchPlaylist(p.id)
-                } else Repository.loadPlaylist(src)
-            }
-                .onSuccess { n -> busy = false; setStatus("✔ Wczytano $n kanałów."); done(true) }
-                .onFailure { busy = false; setStatus("✖ Błąd: ${it.message}"); done(false) }
+                    Repository.switchPlaylist(p.id, progress, choose)
+                } else Repository.loadPlaylist(src, progress, choose)
+                ok = true
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (t: Throwable) {
+                busy = false
+                setStatus("✖ Błąd: " + pl.iptv.tv.data.PlaylistErrors.describe(t))
+                if (t !is pl.iptv.tv.data.PlaylistCancelledException && !isFinishing && status != null)
+                    retryRow = row("↻ ${PlaylistLoadUi.RETRY}") { loadPlaylist(src, done) }.also { r -> applyTheme(); r.post { r.requestFocus() } }
+            } finally { busy = false; setSpinner(false) }
+            if (ok) setStatus(PlaylistLoadUi.summary())
+            done(ok)
         }
     }
+
+    /** Wiersz „Spróbuj ponownie” po nieudanym wczytaniu (usuwany przy kolejnej próbie i przebudowie kroku). */
+    private var retryRow: View? = null
+    private var spinner: android.widget.ProgressBar? = null
+    private fun setSpinner(on: Boolean) { spinner?.visibility = if (on) View.VISIBLE else View.GONE }
 
     /**
      * (7.28) EPG nie blokuje kreatora: pobieranie i parsowanie w tle ([Repository.loadEpgInBackground] – zasięg niezależny od ekranu,

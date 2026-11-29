@@ -34,6 +34,30 @@ object M3uVodUi {
         cat.episode(id)?.let { e -> cat.showOf(id)?.let { s -> a.startActivity(playIntent(a, s, e)); return@launch } }
         val show = cat.show(id)
         if (show == null) { I18n.makeToast(a, GONE, android.widget.Toast.LENGTH_SHORT).show(); return@launch }
+        // serial z API Xtream: na liście jest sam tytuł – odcinki pobierane dopiero teraz (get_series_info)
+        val sid = show.episodes.firstOrNull()?.channel?.url?.let { pl.iptv.tv.data.Xtream.seriesId(it) }
+        if (sid != null) {
+            I18n.makeToast(a, "Pobieranie odcinków…", android.widget.Toast.LENGTH_SHORT).show()
+            val full = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val c = pl.iptv.tv.data.Xtream.active() ?: throw java.io.IOException("lista nie jest już adresem Xtream")
+                    val eps = pl.iptv.tv.data.Xtream.episodes(c, sid).map { e ->
+                        val url = pl.iptv.tv.data.Xtream.episodeUrl(c, e)
+                        M3uVod.Episode(pl.iptv.tv.data.Xtream.episodeId(sid, e), e.season, e.num, e.title.ifBlank { "Odcinek ${e.num}" },
+                            pl.iptv.tv.data.Channel(key = url, name = "${show.title} S${e.season}E${e.num}", url = url, group = ""))
+                    }
+                    if (eps.isEmpty()) throw java.io.IOException("serial nie ma odcinków")
+                    show.copy(episodes = eps)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (t: Throwable) {
+                if (!a.isFinishing) I18n.makeToast(a, "Nie udało się pobrać odcinków: " + pl.iptv.tv.data.PlaylistErrors.describe(t), android.widget.Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            if (a.isFinishing || a.isDestroyed) return@launch
+            chooseEpisode(a, full)
+            return@launch
+        }
         chooseEpisode(a, show)
     }
 

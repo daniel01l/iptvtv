@@ -1198,12 +1198,12 @@ object Ui {
         if (v.visibility == View.VISIBLE && v.alpha == 1f) return
         v.animate().cancel(); v.visibility = View.VISIBLE
         if (anim == 0) { v.alpha = 1f; return }
-        v.alpha = 0f; v.animate().alpha(1f).setDuration(animDuration).start()
+        v.alpha = 0f; v.animate().alpha(1f).setDuration(animDuration).withLayer().start()
     }
 
     fun fadeOut(v: View) {
         v.animate().cancel()
         if (anim == 0) { v.visibility = View.GONE; return }
-        v.animate().alpha(0f).setDuration(animDuration).withEndAction { v.visibility = View.GONE }.start()
+        v.animate().alpha(0f).setDuration(animDuration).withLayer().withEndAction { v.visibility = View.GONE }.start()
     }
 }

@@ -70,6 +70,8 @@ object Prefs {
     // ---- silnik odtwarzania ----
     /** 0 = Media3 sprzętowy (domyślny), 1 = Media3 programowy (zgodność), 2 = Media3 tunelowanie (Android TV). */
     var playerEngine: Int get() = int("engine", 0); set(v) = putInt("engine", v)
+    /** (7.29+) Odtwarzacz Live TV: 0 = Auto (Media3), 1 = Media3, 2 = LibVLC (wbudowany), 3 = odtwarzacz zewnętrzny. */
+    var playerKind: Int get() = int("player_kind", 0).coerceIn(0, 3); set(v) = putInt("player_kind", v.coerceIn(0, 3))
     /** Kolejka dekodera: 0 = automatycznie (system), 1 = asynchroniczna (szybsza na nowszych urządzeniach), 2 = synchroniczna (gdy obraz zamarza). */
     var asyncDecoder: Int get() = int("async_dec", 0); set(v) = putInt("async_dec", v)
     /** Niskie opóźnienie na żywo: mniejszy bufor startowy i bliżej krawędzi transmisji. */
@@ -341,6 +343,8 @@ object Prefs {
 
     // ---- wiele list ----
     var playlistsJson: String get() = str("playlists", "[]"); set(v) = put("playlists", v)
+    /** Zakres wczytania list ({id: {src, scope, api}}) – Live TV / VOD / wszystko ([PlaylistState]). */
+    var playlistScopes: String get() = str("playlist_scopes", "{}"); set(v) = put("playlist_scopes", v)
     var activePlaylist: String get() = str("active_playlist", "main"); set(v) = put("active_playlist", v)
 
     // ---- kontrola rodzicielska ----

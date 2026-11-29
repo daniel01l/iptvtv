@@ -5,6 +5,7 @@ import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -230,7 +231,8 @@ object Repository {
     }
 
     /** Przełącza aktywną listę: wczytuje jej kopię (lub pobiera) i EPG. */
-    suspend fun switchPlaylist(id: String): Int {
+    suspend fun switchPlaylist(id: String, progress: ((String) -> Unit)? = null,
+                               choose: (suspend (live: Int, vod: Int) -> PlaylistScope?)? = null): Int {
         val p = Playlists.all().firstOrNull { it.id == id } ?: throw IOException("Brak listy")
         Playlists.captureActive()
         Prefs.activePlaylist = id
@@ -239,8 +241,11 @@ object Repository {
         // lista bez własnego EPG zachowuje dotychczasowy adres (nie trzeba go wpisywać ponownie)
         if (Prefs.epgUrl.isBlank() && keepEpg.isNotBlank()) { Prefs.epgUrl = keepEpg; Playlists.update(p.copy(epg = keepEpg)) }
         raw = emptyList(); epg = EpgData.EMPTY; rebuild()
-        if (!loadPlaylistFromCache()) loadPlaylist(p.source)
-        if (!loadEpgFromCache() && Prefs.effectiveEpgUrl.isNotBlank()) runCatching { loadEpg() }
+        if (!loadPlaylistFromCache()) loadPlaylist(p.source, progress, choose)
+        if (!loadEpgFromCache() && Prefs.effectiveEpgUrl.isNotBlank()) {
+            if (progress != null) withContext(Dispatchers.Main) { progress("Lista wczytana – pobieranie programu TV…") }
+            runCatching { loadEpg() }
+        }
         return allChannels.size
     }
 
@@ -248,6 +253,7 @@ object Repository {
     fun deletePlaylistFiles(id: String) {
         File(app.filesDir, "playlist${suffix(id)}.m3u").delete(); File(app.filesDir, "epg${suffix(id)}.xml.dat").delete()
         File(app.filesDir, "epg${suffix(id)}.bin").delete()
+        runCatching { PlaylistState.remove(id) }
     }
 
     /** Ponownie nakłada edycje i ustawienia catch-up (np. po zmianie w ustawieniach). */
@@ -303,26 +309,158 @@ object Repository {
     // ---------------- Playlista ----------------
 
     /** Wczytuje playlistę z dowolnego źródła i zapisuje kopię w cache. */
-    suspend fun loadPlaylist(source: String): Int = withContext(Dispatchers.IO) {
-        // (7.28) strumieniowo: źródło (OkHttp / ContentResolver / plik) → plik tymczasowy blokami 64 KB → parser czytający wiersze
-        // (BufferedReader). Dawniej cała lista jako ByteArray + String (2–3 kopie w pamięci – OOM / pauzy GC przy dużych listach na boxach).
-        val tmp = File(playlistCache.path + ".part")
-        val pl = try {
-            openSource(source).use { inp -> tmp.outputStream().buffered(STREAM_BUF).use { out -> inp.copyTo(out, STREAM_BUF) } }
-            tmp.inputStream().reader(Charsets.UTF_8).buffered(STREAM_BUF).use { M3uParser.parse(it) }
-        } catch (t: Throwable) { tmp.delete(); throw t }
-        if (pl.channels.isEmpty()) { tmp.delete(); throw IOException("Lista nie zawiera kanałów") }
-        if (!tmp.renameTo(playlistCache)) { playlistCache.delete(); if (!tmp.renameTo(playlistCache)) { tmp.copyTo(playlistCache, true); tmp.delete() } }
-        Prefs.playlistSource = source
-        Playlists.syncActive(source)
-        applyPlaylist(pl)
-        pl.channels.size
+    /**
+     * [progress] – stan na żywo (główny wątek, najwyżej co 300 ms); [choose] – pytanie o zakres, gdy źródło ma jednocześnie Live TV i
+     * VOD (liczby pozycji; dla API Xtream – liczby kategorii): zwraca zakres albo null = anulowanie. Bez [choose] (odświeżanie w tle)
+     * – zakres zapamiętany dla tego źródła ([PlaylistState]), inaczej wszystko.
+     *
+     * Adres Xtream `get.php` → szybkie API `player_api.php` ([Xtream]); przy każdym błędzie API – zwykły strumieniowy parser M3U tego
+     * samego adresu (zapisane źródło zostaje bez zmian). Pozostałe źródła: treść → plik tymczasowy ([PlaylistSource.fetch] – GZIP, XSPF,
+     * JSON, tekst) → parser wierszy. Pełna kopia zostaje w pamięci podręcznej, zakres jest filtrem parsera – „Dociągnij VOD”
+     * ([loadVodPart]) dla zwykłych list nie pobiera niczego ponownie.
+     */
+    suspend fun loadPlaylist(source: String, progress: ((String) -> Unit)? = null,
+                             choose: (suspend (live: Int, vod: Int) -> PlaylistScope?)? = null): Int = withContext(Dispatchers.IO) {
+        playlistLock.withLock {
+            val p = PlaylistProgress(progress)
+            val src = source.trim()
+            val real = withToken(src)
+            val id = Prefs.activePlaylist
+            val saved = PlaylistState.get(id)?.takeIf { it.source == src }
+            val tmp = File(playlistCache.path + ".part")
+            try {
+                var api = false
+                var scope = PlaylistScope.ALL
+                var pl: Playlist? = null
+                val creds = if (PlaylistSource.isRemote(real)) Xtream.detect(real) else null
+                if (creds != null) {
+                    try {
+                        val info = Xtream.probe(creds, p)
+                        scope = pickScope(info.hasLive && info.hasVod, info.live.size, info.vod.size + info.series.size, saved, choose)
+                        scope = xtreamToFile(creds, info, tmp, scope, p)
+                        pl = parseFile(tmp, PlaylistScope.ALL, p)
+                        if (pl.channels.isEmpty()) throw IOException("API: pusta lista")
+                        api = true
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: PlaylistCancelledException) { throw e }
+                    catch (e: OutOfMemoryError) { throw e }
+                    catch (_: Throwable) { pl = null; scope = PlaylistScope.ALL; p.now("Szybkie API niedostępne – pobieranie listy M3U…") }
+                }
+                if (pl == null) {
+                    PlaylistSource.fetch(app, real, tmp, p)
+                    scope = when {
+                        choose != null -> {
+                            p.now("Sprawdzanie zawartości listy…")
+                            val st = M3uParser.Stats()
+                            reader(tmp).use { M3uParser.parse(it, stats = st, collect = false) { l, v -> p.tick { "Sprawdzanie: $l kanałów TV, $v VOD…" } } }
+                            if (st.live + st.vod == 0) throw PlaylistFormatException("Lista nie zawiera kanałów")
+                            pickScope(st.live > 0 && st.vod > 0, st.live, st.vod, saved, choose)
+                        }
+                        else -> saved?.scope ?: PlaylistScope.ALL
+                    }
+                    pl = parseFile(tmp, scope, p)
+                    // zapamiętany zakres nie pasuje już do listy (np. dostawca usunął kanały) – wszystko
+                    if (pl.channels.isEmpty() && scope != PlaylistScope.ALL) { scope = PlaylistScope.ALL; pl = parseFile(tmp, scope, p) }
+                }
+                val list = pl ?: throw IOException("Lista nie zawiera kanałów")
+                if (list.channels.isEmpty()) throw PlaylistFormatException("Lista nie zawiera kanałów")
+                if (!tmp.renameTo(playlistCache)) { playlistCache.delete(); if (!tmp.renameTo(playlistCache)) { tmp.copyTo(playlistCache, true); tmp.delete() } }
+                PlaylistState.put(id, PlaylistState.Entry(src, scope, api))
+                Prefs.playlistSource = source
+                Playlists.syncActive(source)
+                applyPlaylist(list)
+                list.channels.size
+            } finally { tmp.delete() }
+        }
     }
 
-    suspend fun loadPlaylistFromCache(): Boolean = withContext(Dispatchers.IO) {
+    /** Jedno wczytywanie listy naraz (kreator, Ustawienia, odświeżanie w tle, dociąganie VOD) – wspólny plik tymczasowy. */
+    private val playlistLock = kotlinx.coroutines.sync.Mutex()
+
+    private fun reader(f: File) = f.inputStream().reader(Charsets.UTF_8).buffered(STREAM_BUF)
+
+    private fun parseFile(f: File, scope: PlaylistScope, p: PlaylistProgress?): Playlist {
+        p?.now("Przetwarzanie listy…")
+        return reader(f).use { r -> M3uParser.parse(r, scope) { l, v -> p?.tick { "Przetwarzanie: $l kanałów TV, $v VOD…" } } }
+    }
+
+    /** Zakres: lista mieszana + pytanie → wybór użytkownika (null = anulowanie); mieszana bez pytania → zapamiętany; inaczej wszystko. */
+    private suspend fun pickScope(mixed: Boolean, live: Int, vod: Int, saved: PlaylistState.Entry?,
+                                  choose: (suspend (Int, Int) -> PlaylistScope?)?): PlaylistScope = when {
+        !mixed -> PlaylistScope.ALL
+        choose != null -> choose(live, vod) ?: throw PlaylistCancelledException()
+        else -> saved?.scope ?: PlaylistScope.ALL
+    }
+
+    /** Sekcje API Xtream wg [scope] → plik M3U. Kanały pobrane, a VOD zawiodło – zostają kanały (VOD do dociągnięcia później). */
+    private fun xtreamToFile(c: Xtream.Creds, info: Xtream.Info, f: File, scope: PlaylistScope, p: PlaylistProgress, append: File? = null): PlaylistScope {
+        var result = scope
+        f.outputStream().buffered(STREAM_BUF).use { out ->
+            append?.inputStream()?.use { it.copyTo(out, STREAM_BUF) }
+            val w = out.writer(Charsets.UTF_8)
+            if (append == null) PlaylistSource.header(w) else w.write("\n")
+            var live = 0
+            if (scope != PlaylistScope.VOD && info.hasLive) live = Xtream.writeLive(c, info, w, p)
+            if (scope != PlaylistScope.LIVE && info.hasVod) {
+                try { Xtream.writeVod(c, info, w, p) }
+                catch (t: Throwable) {
+                    if (live == 0 || t is OutOfMemoryError || t is kotlinx.coroutines.CancellationException) throw t
+                    result = PlaylistScope.LIVE
+                }
+            }
+            w.flush()
+        }
+        return result
+    }
+
+    /** Aktywna lista ma niewczytaną część VOD (wybrano „Najpierw Live TV” / „Tylko Live TV”) – przycisk „Dociągnij VOD dla tej listy”. */
+    fun vodPending(): Boolean = runCatching { PlaylistState.get()?.scope == PlaylistScope.LIVE }.getOrDefault(false)
+
+    /**
+     * Dociąga VOD aktywnej listy bez ruszania kanałów Live TV. Zwykła lista / plik – pełna kopia jest już w pamięci podręcznej
+     * (ponowny odczyt z zakresem „wszystko”, bez sieci); API Xtream – `get_vod_streams` + `get_series` dopisane do kopii.
+     * Zwraca liczbę dodanych pozycji.
+     */
+    suspend fun loadVodPart(progress: ((String) -> Unit)? = null): Int {
+        val id = Prefs.activePlaylist
+        val st = PlaylistState.get(id) ?: throw IOException("Lista nie ma części VOD do dociągnięcia")
+        val before = allChannels.size
+        var done = false
+        if (st.api && playlistCache.exists()) done = withContext(Dispatchers.IO) { playlistLock.withLock {
+            val p = PlaylistProgress(progress)
+            val tmp = File(playlistCache.path + ".part")
+            try {
+                val creds = Xtream.detect(withToken(st.source)) ?: return@withLock false
+                val info = Xtream.probe(creds, p)
+                if (!info.hasVod) throw IOException("Ta lista nie zawiera VOD")
+                xtreamToFile(creds, info, tmp, PlaylistScope.VOD, p, append = playlistCache)
+                val pl = parseFile(tmp, PlaylistScope.ALL, p)
+                if (pl.channels.size <= before) return@withLock false
+                if (!tmp.renameTo(playlistCache)) { tmp.copyTo(playlistCache, true); tmp.delete() }
+                PlaylistState.put(id, st.copy(scope = PlaylistScope.ALL))
+                applyPlaylist(pl)
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: OutOfMemoryError) { throw e }
+            catch (_: Throwable) { false }                              // API zawiodło – niżej pełne pobranie M3U
+            finally { tmp.delete() }
+        } }
+        if (!done) {
+            PlaylistState.put(id, st.copy(scope = PlaylistScope.ALL, api = false))
+            try {
+                if (st.api || !playlistCache.exists() || !loadPlaylistFromCache(progress)) loadPlaylist(st.source, progress)
+            } catch (t: Throwable) { PlaylistState.put(id, st); throw t }
+        }
+        return (allChannels.size - before).coerceAtLeast(0)
+    }
+
+    suspend fun loadPlaylistFromCache(progress: ((String) -> Unit)? = null): Boolean = withContext(Dispatchers.IO) {
         if (!playlistCache.exists()) return@withContext false
-        val pl = runCatching { playlistCache.bufferedReader().use { M3uParser.parse(it) } }.getOrNull()
-            ?: return@withContext false
+        // kopia zwykłej listy jest pełna – zakres nakłada parser; kopia z API Xtream zawiera tylko pobrane sekcje
+        val scope = PlaylistState.get()?.takeIf { !it.api }?.scope ?: PlaylistScope.ALL
+        val pl: Playlist = try { parseFile(playlistCache, scope, progress?.let { PlaylistProgress(it) }) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Throwable) { return@withContext false }
         applyPlaylist(pl)
         true
     }

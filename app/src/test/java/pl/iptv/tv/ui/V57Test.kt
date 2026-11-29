@@ -99,7 +99,7 @@ class V57Test {
         assertFalse(Prefs.hwAccel)
         header.performClick(); idle()
         Prefs.hwAccel = true
-        assertTrue(all(a.window.decorView).filterIsInstance<TextView>().any { it.text == "Przytrzymanie OK / ekranu" })
+        assertTrue(all(a.window.decorView).filterIsInstance<TextView>().any { it.text == "Synchronizacja dźwięku z obrazem" })
         c.pause().stop().destroy()
     }
 

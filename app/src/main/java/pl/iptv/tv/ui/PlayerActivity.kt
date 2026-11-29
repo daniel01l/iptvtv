@@ -468,6 +468,9 @@ class PlayerActivity : BaseActivity() {
     override fun applyTheme() {} // odtwarzacz nie używa tła menu
 
     override fun onStart() {
+        // przesunięcie dźwięku w locie dla LibVLC (Media3 – AudioDelayProcessor czyta AudioDelay.liveMs sam)
+        val self = java.lang.ref.WeakReference(this)
+        pl.iptv.tv.data.AudioDelay.onLive = { ms -> self.get()?.let { a -> if (a.engines.vlcActive) a.engines.vlc?.setAudioDelay(ms) } }
         // (7.28+) najpierw strumień (setMediaSource + prepare), potem układ paska / HUD motywu i wyszukiwanie Cast –
         // start kanału nie czeka na budowę nakładek v1 / v2
         super.onStart(); initPlayer()
@@ -498,6 +501,8 @@ class PlayerActivity : BaseActivity() {
         Playback.onFatal = null; Playback.onPlayerChanged = null; Playback.onDecoderFallback = null; ChannelEngineOptimizer.onStatus = null
         Playback.onSurfaceTypeChanged = null; Playback.onFrameDropFallback = null
         Playback.detach(playerView)
+        // (7.29+) LibVLC nie gra w tle (dekoder i połączenie zwolnione); onStart → playCurrent uruchamia go ponownie
+        engines.releaseAll()
         player = null
     }
 
@@ -632,9 +637,11 @@ class PlayerActivity : BaseActivity() {
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
                 // (7.27) tylko przy włączonym AFR – wymuszanie 50 Hz po klatkowaniu (przy wyłączonym AFR) usunięte: przełączało tryb HDMI przy zmianie kanału
                 val sessionFps = Playback.sessionAfrFps
+                // (7.29+) AFR kanału: „Silnik kanału” (Włączony / Wyłączony) albo globalne; kanał bez AFR – powrót do trybu domyślnego
+                if (!channelAfr()) { AutoFrameRate.restore(this@PlayerActivity, playerView.videoSurfaceView as? android.view.SurfaceView); return }
                 // (7.22) Live TV bez podanego klatkażu – 50 Hz (europejska telewizja)
                 (player?.videoFormat?.frameRate?.takeIf { it > 0f } ?: sessionFps ?: AutoFrameRate.LIVE_DEFAULT_FPS.takeIf { !isCatchup && player?.videoFormat != null })?.let {
-                    AutoFrameRate.apply(this@PlayerActivity, it, playerView.videoSurfaceView as? android.view.SurfaceView, force = sessionFps != null)
+                    AutoFrameRate.apply(this@PlayerActivity, it, playerView.videoSurfaceView as? android.view.SurfaceView, force = sessionFps != null, enabled = true)
                 }
             }
         }
@@ -881,8 +888,30 @@ class PlayerActivity : BaseActivity() {
         }
         // ten sam strumień (np. powrót z ustawień lub z podglądu w menu) gra dalej bez restartu
         // (7.25) trwa przesyłanie na telewizor – nowy kanał tam, lokalnie cisza (bez dublowania dźwięku)
-        if (CastHub.isCasting(CastHub.Kind.LIVE)) { CastHub.switchMedia(liveMedia(ch, url)); return }
-        Playback.play(this, ch, url, force = keepRetries)
+        // (7.29+) jedna reguła silnika: Cast → kanał (Silnik kanału) → Ustawienia; archiwum – zawsze Media3 (przewijanie, pasek)
+        // przesunięcie dźwięku nowego kanału (zapis kanału albo 0 ms / globalne) – dla każdego silnika
+        pl.iptv.tv.data.AudioDelay.bindKey(pl.iptv.tv.data.ChannelEngineOverrides.keyFor(ch))
+        val eff = playbackConfig(ch)
+        if (eff.kind == PlayerKind.CAST) { engines.switchTo(PlayerKind.CAST); CastHub.switchMedia(liveMedia(ch, url)); return }
+        if (eff.kind == PlayerKind.LIBVLC) {
+            engines.switchTo(PlayerKind.LIBVLC)          // Media3 zwolniony synchronicznie przed LibVLC
+            engines.vlc?.start(ch, url, eff)
+            if (!eff.afr) AutoFrameRate.restore(this, null)
+            showOverlay(); return
+        }
+        if (eff.kind == PlayerKind.EXTERNAL) {
+            engines.switchTo(PlayerKind.EXTERNAL)        // lokalne dekodery zwolnione; aplikacja zewnętrzna raz na kanał (bez pętli po powrocie)
+            AutoFrameRate.restore(this, null)
+            if (ExternalPlayerLauncher.shouldLaunch(ch, url) && !ExternalPlayerLauncher.launch(this, ch, url)) toast(ExternalPlayerLauncher.NO_APP)
+            errorTv.text = ExternalPlayerLauncher.PLAYING; errorTv.visibility = View.VISIBLE
+            showOverlay(); return
+        }
+        // z LibVLC / zewnętrznego: Media3 był zwolniony (Playback.stop) – nowy odtwarzacz i słuchacz przed startem
+        if (engines.current != PlayerKind.MEDIA3) { engines.switchTo(PlayerKind.MEDIA3); Playback.removeListener(listener); initPlayer() }
+        val started = Playback.play(this, ch, url, force = keepRetries)
+        // (7.29+) AFR kanału: ten sam strumień gra dalej – tryb od razu; nowy strumień bez AFR – powrót do trybu domyślnego
+        // (z kanału 50 Hz), nowy z AFR – tryb po odczycie klatek (onTracksChanged)
+        if (!started) applyChannelAfr() else if (!channelAfr()) AutoFrameRate.restore(this, playerView.videoSurfaceView as? android.view.SurfaceView)
         // logo sąsiednich kanałów do pamięci – przy kolejnym przełączeniu pokaże się od razu
         listOf(-1, 1, 2).forEach { d -> list.getOrNull((pos + d + list.size) % list.size)?.let { prefetchPicon(this, it) } }
         applyAspect()
@@ -1056,7 +1085,7 @@ class PlayerActivity : BaseActivity() {
         lpChannels.scrollToPosition(0)
         if (Ui.anim != 0) {
             lpChannels.translationX = Ui.dp(if (dir >= 0) 40 else -40).toFloat(); lpChannels.alpha = 0f
-            lpChannels.animate().translationX(0f).alpha(1f).setDuration(Ui.animDuration).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+            lpChannels.animate().translationX(0f).alpha(1f).setDuration(Ui.animDuration).setInterpolator(android.view.animation.DecelerateInterpolator()).withLayer().start()   // warstwa GPU – przenikanie listy bez bufora pośredniego w każdej klatce
         }
         if (keepHeader) lpGroup.requestFocus() else lpChannels.focusPosition(0)
         lpChannelAdapter.items.firstOrNull()?.let { showPanelEpg(it) }
@@ -1344,6 +1373,15 @@ class PlayerActivity : BaseActivity() {
 
     private fun trackMenu(type: Int) {
         val text = type == androidx.media3.common.C.TRACK_TYPE_TEXT
+        // (7.29+) LibVLC – ścieżki silnika VLC (to samo okno, te same podpisy)
+        engines.vlc?.takeIf { engines.vlcActive }?.let { v ->
+            val t = if (text) v.subtitleTracks() else v.audioTracks()
+            if (t.size <= (if (text) 1 else 0)) toast(if (text) "Brak napisów w tym strumieniu" else "Brak dodatkowych ścieżek audio")
+            else Dialogs.menu(this, if (text) "Napisy" else "Ścieżka audio", t.map { tr ->
+                (if (tr.selected) "✔ " else "") + tr.label to { if (text) v.selectSubtitle(tr.id) else v.selectAudio(tr.id) }
+            })
+            return
+        }
         val items = trackItems(type)
         if (items.size <= (if (text) 1 else 0)) toast(if (text) "Brak napisów w tym strumieniu" else "Brak dodatkowych ścieżek audio")
         else Dialogs.menu(this, if (text) "Napisy" else "Ścieżka audio", items)
@@ -2108,7 +2146,7 @@ class PlayerActivity : BaseActivity() {
         (zapList.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(0, 0)
         if (Ui.anim != 0) {
             zapList.translationX = Ui.dp(if (d >= 0) 40 else -40).toFloat(); zapList.alpha = 0f
-            zapList.animate().translationX(0f).alpha(1f).setDuration(Ui.animDuration).start()
+            zapList.animate().translationX(0f).alpha(1f).setDuration(Ui.animDuration).setInterpolator(android.view.animation.DecelerateInterpolator()).withLayer().start()
         }
         zapList.focusPosition(0)
         zapTimer()
@@ -2244,7 +2282,61 @@ class PlayerActivity : BaseActivity() {
 
     /** (7.28) Okno ręcznych ustawień silnika bieżącego kanału; [back] – po zamknięciu (zapis / WSTECZ) powrót do menu, z którego otwarto. */
     private fun openChannelEngine(ch: pl.iptv.tv.data.Channel, back: () -> Unit) {
-        ChannelEngineDialog.show(this, ch) { if (!isFinishing && !isDestroyed) back() }
+        // (7.29+) po zamknięciu (Zapisz / Przywróć domyślne / WSTECZ) – AFR kanału od razu (silnik i akceleracja – przez
+        // ChannelEngineOverrides.onChanged → przebudowa w tle), potem powrót do menu
+        val before = playbackConfig(ch)
+        ChannelEngineDialog.show(this, ch) {
+            if (!isFinishing && !isDestroyed) {
+                // (7.29+) inny odtwarzacz / opóźnienie dźwięku – od razu dla bieżącego kanału (poprzedni silnik zwolniony w playCurrent)
+                val now = playbackConfig(ch)
+                val restartVlc = now.kind == PlayerKind.LIBVLC && now.hwDecoder != before.hwDecoder
+                if ((now.kind != before.kind || restartVlc) && list.getOrNull(pos)?.key == ch.key) { ExternalPlayerLauncher.forget(); vlcFailed.remove(ch.key); playCurrent() }
+                else if (now.kind == PlayerKind.LIBVLC) engines.vlc?.setAudioDelay(now.audioDelayMs)
+                applyChannelAfr(); back()
+            }
+        }
+    }
+
+    /** (7.29+) Efektywne AFR bieżącego kanału (Live TV): „Silnik kanału” (Włączony / Wyłączony) albo globalne. */
+    private fun channelAfr(): Boolean = list.getOrNull(pos)?.let { playbackConfig(it).afr } ?: Prefs.autoFrameRate
+
+    /** (7.29+) Efektywna konfiguracja kanału ([resolveEffectivePlaybackConfig]); archiwum – zawsze Media3. */
+    private fun playbackConfig(ch: pl.iptv.tv.data.Channel): EffectivePlaybackConfig {
+        val c = resolveEffectivePlaybackConfig(pl.iptv.tv.data.ChannelEngineOverrides.keyFor(ch), GlobalPlaybackSettings.current(),
+            CastHub.isCasting(CastHub.Kind.LIVE))
+        val toMedia3 = (isCatchup && (c.kind == PlayerKind.LIBVLC || c.kind == PlayerKind.EXTERNAL)) || (c.kind == PlayerKind.LIBVLC && ch.key in vlcFailed)
+        return if (toMedia3) c.copy(kind = PlayerKind.MEDIA3) else c
+    }
+    /** (7.29+) Kanały, na których LibVLC zawiódł w tym oknie – dalej Media3 (bez pętli prób). */
+    private val vlcFailed = HashSet<String>()
+
+    /** (7.29+) Silniki Live TV: Media3 ([Playback]) / LibVLC / zewnętrzny – zawsze jeden naraz. */
+    private val engines: EngineController by lazy {
+        EngineController(this) { playerView }.also { e ->
+            // LibVLC niedostępny / strumień nie odpowiada – powrót do Media3 dla tego startu (zapis kanału bez zmian)
+            e.onVlcFailure = { msg ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && e.current == PlayerKind.LIBVLC) {
+                        list.getOrNull(pos)?.let { ch -> vlcFailed += ch.key }
+                        toast("LibVLC: $msg – odtwarzanie przez Media3"); playCurrent()
+                    }
+                }
+            }
+            // AFR dla LibVLC – klatkaż z toru obrazu
+            e.onVlcFps = { fps -> runOnUiThread { if (!isFinishing && channelAfr()) AutoFrameRate.apply(this, fps, null, enabled = true) } }
+        }
+    }
+
+    /**
+     * (7.29+) AFR bieżącego kanału przy grającym strumieniu (powrót do odtwarzacza, zapis w „Silnik kanału”): włączone – tryb wg
+     * klatek obrazu (nowy strumień – w onTracksChanged), wyłączone – powrót do trybu domyślnego, jeśli AFR go zmienił.
+     */
+    private fun applyChannelAfr() {
+        val sv = playerView.videoSurfaceView as? android.view.SurfaceView
+        if (!channelAfr()) { AutoFrameRate.restore(this, sv); return }
+        val vf = player?.videoFormat ?: return
+        val fps = vf.frameRate.takeIf { it > 0f } ?: Playback.sessionAfrFps ?: AutoFrameRate.LIVE_DEFAULT_FPS.takeIf { !isCatchup } ?: return
+        AutoFrameRate.apply(this, fps, sv, enabled = true)
     }
 
     /** Przytrzymanie OK / ekranu: szybkie menu ikon (domyślnie) albo menu silnika i akceleracji (Ustawienia → Odtwarzanie). */
@@ -2260,7 +2352,7 @@ class PlayerActivity : BaseActivity() {
 
     /** Odtwarzanie lokalne Live TV: wstrzymanie = pełne zatrzymanie (połączenia i dekodery zwolnione), wznowienie = bieżący kanał. */
     val castLocal = object : CastHub.Local {
-        override fun pause() { Playback.stop() }
+        override fun pause() { engines.releaseAll(); Playback.stop() }      // (7.29+) Cast: także LibVLC zatrzymany
         override fun resume(positionMs: Long) {
             if (isFinishing || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
             Playback.removeListener(listener); initPlayer(); playCurrent()
@@ -2409,16 +2501,31 @@ class PlayerActivity : BaseActivity() {
     private fun tracksMenu() {
         val items = trackItems(androidx.media3.common.C.TRACK_TYPE_AUDIO).map { "🔊 " + it.first to it.second } +
             trackItems(androidx.media3.common.C.TRACK_TYPE_TEXT).map { "💬 " + it.first to it.second } +
-            ("⏱ Synchronizacja dźwięku: ${delayLabel(Prefs.audioDelayMs)}" to { audioDelayMenu() })
+            ("⏱ Synchronizacja dźwięku: ${delayLabel(currentSavedDelay())}" to { audioDelayMenu() })
         Dialogs.menu(this, "Audio i napisy", items)
     }
 
-    /** Przesunięcie dźwięku – zmiana słyszalna od razu (okno zostaje otwarte). */
+    /** Zapisane przesunięcie dźwięku bieżącego kanału (ChannelEngineOverrides; brak – globalne / 0 ms). */
+    private fun currentSavedDelay(): Int = list.getOrNull(pos)?.let { pl.iptv.tv.data.ChannelEngineOverrides.savedDelay(it) } ?: Prefs.audioDelayMs
+
+    /**
+     * Przesunięcie dźwięku kanału – każde kliknięcie od razu na aktywnym silniku (Media3 – AudioDelayProcessor, LibVLC –
+     * setAudioDelay), bez przerwy obrazu. „Gotowe” – trwały zapis dla kanału; Anuluj / WSTECZ – powrót do zapisanej wartości.
+     */
     private fun audioDelayMenu() {
-        val values = (-1000..1000 step 100).toList()
-        Dialogs.choiceLive(this, "Synchronizacja dźwięku", values.map { delayLabel(it) }, values.indexOf(Prefs.audioDelayMs).coerceAtLeast(10)) { i ->
-            Prefs.audioDelayMs = values[i]
+        val ch = list.getOrNull(pos)
+        val saved = currentSavedDelay()
+        ch?.let { pl.iptv.tv.data.AudioDelay.bindKey(pl.iptv.tv.data.ChannelEngineOverrides.keyFor(it)) }
+        val values = ChannelEngineDialog.delaySteps(saved)
+        var picked = saved
+        val d = Dialogs.choiceLive(this, "Synchronizacja dźwięku", values.map { delayLabel(it) }, values.indexOf(saved).coerceAtLeast(0)) { i ->
+            picked = values[i]; pl.iptv.tv.data.AudioDelay.preview(picked)
         }
+        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.setOnClickListener {
+            if (ch != null) pl.iptv.tv.data.ChannelEngineOverrides.setDelay(ch, picked) else Prefs.audioDelayMs = picked
+            pl.iptv.tv.data.AudioDelay.endPreview(); d.dismiss()
+        }
+        d.setOnCancelListener { pl.iptv.tv.data.AudioDelay.endPreview() }
     }
 
     // ---------------- dotyk ----------------

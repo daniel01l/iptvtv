@@ -688,7 +688,8 @@ class YtPlayerActivity : AppCompatActivity() {
         }
         val img = android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP; setBackgroundColor(0x33FFFFFF) }
         Ui.roundClip(img, Ui.dp(8).toFloat())
-        if (v.thumb.isNotBlank()) img.load(v.thumb) { crossfade(false); size(w / 2, h / 2) }
+        // rozmiar widoku (dawniej połowa – rozmyta miniatura) i mały wariant adresu miniatury dla kafelków ≤ 400 px
+        if (v.thumb.isNotBlank()) img.load(STubeScreen.thumbUrl(v.thumb, w)) { crossfade(false); size(w, h); scale(coil.size.Scale.FILL) }
         box.addView(img, LinearLayout.LayoutParams(w, h))
         box.addView(TextView(this).apply { text = v.title; setTextColor(Color.WHITE); textSize = 14f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(Ui.dp(2), Ui.dp(6), 0, 0) }, LinearLayout.LayoutParams(w, -2))

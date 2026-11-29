@@ -134,8 +134,10 @@ class V75Test {
 
     @Test fun engineSkeletonFallbackOnlyWithLibraryAndExhaustedMedia3() {
         assertTrue(PlaybackEngines.media3.available)
-        assertFalse("LibVLC nie jest dołączony", PlaybackEngines.libVlc.available)
-        assertNull(PlaybackEngines.fallbackFor(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, media3Exhausted = true))
+        // (7.30) LibVLC jest dołączony do aplikacji – silnik zapasowy dostępny po wyczerpaniu wariantów Media3
+        assertTrue("LibVLC jest dołączony", PlaybackEngines.libVlc.available)
+        assertSame(PlaybackEngines.libVlc, PlaybackEngines.fallbackFor(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, media3Exhausted = true))
+        assertNull(PlaybackEngines.fallbackFor(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, true, listOf(PlaybackEngines.media3)))
         val fakeVlc = object : ChannelPlaybackEngine { override val kind = EngineKind.LIBVLC; override val available = true }
         val engines = listOf(PlaybackEngines.media3, fakeVlc)
         assertSame(fakeVlc, PlaybackEngines.fallbackFor(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, true, engines))

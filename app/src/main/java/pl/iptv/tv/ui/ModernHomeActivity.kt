@@ -810,7 +810,9 @@ class ModernHomeActivity : BaseActivity() {
         val glow = remember(f?.key) { f?.let { ambientColor(it, c.accent) } ?: c.accent }
         // (7.17) warstwy zapamiętane po kolorze – bitmapy tylko przy zmianie materiału (poświata) / motywu (winieta)
         // (7.28) tryb szybki: bez poświaty zależnej od materiału – tło nie przerysowuje się przy ruchu po kafelkach
-        val glowLayer = remember(glow, DevicePerformanceProfile.lite) { if (DevicePerformanceProfile.lite) Modifier else Modifier.obsidianAmbientGlow(glow) }
+        // maska poświaty renderowana raz na rozmiar, kolor nakładany przy rysowaniu – zmiana materiału nie tworzy nowej bitmapy
+        val glowNow = androidx.compose.runtime.rememberUpdatedState(glow)
+        val glowLayer = remember(DevicePerformanceProfile.lite) { if (DevicePerformanceProfile.lite) Modifier else Modifier.obsidianAmbientGlow { glowNow.value } }
         val vignette = remember(c.bg) { Modifier.obsidianHeroVignette(c.bg) }
         Box(Modifier.fillMaxSize().then(glowLayer))
         Box(Modifier.align(Alignment.TopEnd).fillMaxWidth().fillMaxHeight(0.82f).then(vignette)) {
@@ -819,6 +821,16 @@ class ModernHomeActivity : BaseActivity() {
             if (f != null) { if (byKey.size > 16) byKey.clear(); byKey[f.key] = f }
             Crossfade(f?.key, animationSpec = tween(if (c.lowPerf) 0 else 300), label = "hero") { k -> byKey[k]?.let { HeroImage(it) } }
         }
+    }
+
+    /**
+     * Szerokość dekodowania obrazu banera (v1 / v2): pion – cała szerokość ekranu (dawniej 60 % – rozmyty baner na telefonie),
+     * poziom – [fraction] ekranu pod winietą; limit [HERO_MAX_PX] (panele 4K) / [HERO_MAX_LITE_PX] (tryb szybki).
+     */
+    private fun heroDecodeW(fraction: Float): Int {
+        val wPx = resources.displayMetrics.widthPixels
+        val base = if (dims.portrait) wPx else (wPx * fraction).toInt()
+        return base.coerceIn(1, if (DevicePerformanceProfile.lite) HERO_MAX_LITE_PX else HERO_MAX_PX)
     }
 
     /** Kolor poświaty ambient: kanał – kolor jego gradientu, film / tytuł – stały kolor z klucza (bez czytania pikseli obrazu). */
@@ -832,20 +844,21 @@ class ModernHomeActivity : BaseActivity() {
         val c = LocalModern.current
         val ctx = LocalContext.current
         when {
-            f.logo -> Box(Modifier.fillMaxSize().background(Brush.linearGradient(channelGradient(f.meta.firstOrNull() ?: f.title)))) {
+            f.logo -> Box(Modifier.fillMaxSize().background(remember(f.key) { Brush.linearGradient(channelGradient(f.meta.firstOrNull() ?: f.title)) })) {
                 if (f.images.isNotEmpty()) TileImage(f.images.first(), "", Modifier.align(Alignment.CenterEnd).padding(end = 96.dp).fillMaxWidth(0.3f).fillMaxHeight(0.42f), ContentScale.Fit,
                     ModernType.hero, sizePx = Ui.dp(320))
             }
-            f.images.isEmpty() -> Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(c.accent.copy(alpha = 0.55f), c.bg))))
+            f.images.isEmpty() -> Box(Modifier.fillMaxSize().background(remember(c.accent, c.bg) { Brush.linearGradient(listOf(c.accent.copy(alpha = 0.55f), c.bg)) }))
             else -> {
                 var idx by remember(f.key) { mutableIntStateOf(0) }
                 val url = f.images.getOrNull(idx)
-                if (url == null) Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(c.accent.copy(alpha = 0.45f), c.bg))))
+                if (url == null) Box(Modifier.fillMaxSize().background(remember(c.accent, c.bg) { Brush.linearGradient(listOf(c.accent.copy(alpha = 0.45f), c.bg)) }))
                 else {
-                    // (7.17) hero na pełną szerokość: dekodowanie w 60 % szerokości ekranu (obraz pod winietą – ostrość wystarcza, pamięć mała)
-                    val w = (resources.displayMetrics.widthPixels * 0.6f).toInt().coerceAtLeast(1)
-                    val req = remember(url) { coil.request.ImageRequest.Builder(ctx).data(url).crossfade(false).precision(coil.size.Precision.INEXACT)
-                        .memoryCacheKey("$url@hero").size(w, (w * 9 / 16).coerceAtLeast(1)).build() }
+                    // (7.17) hero na pełną szerokość: dekodowanie w 60 % szerokości ekranu (obraz pod winietą – ostrość wystarcza, pamięć mała);
+                    // pion – cała szerokość; rozmiar w kluczu (po obrocie bez rozmytej tekstury z drugiej orientacji)
+                    val w = heroDecodeW(0.6f)
+                    val req = remember(url, w) { coil.request.ImageRequest.Builder(ctx).data(url).crossfade(false).precision(coil.size.Precision.INEXACT)
+                        .memoryCacheKey("$url@hero$w").size(w, (w * 9 / 16).coerceAtLeast(1)).build() }
                     coil.compose.AsyncImage(req, null, Modifier.fillMaxSize().clipToBounds(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
                         onError = { idx++ })
                 }
@@ -1110,7 +1123,9 @@ class ModernHomeActivity : BaseActivity() {
     private var lastTop: String? = null
 
     // ---- dostęp dla testów ----
-    val vodTabShown get() = !vodCat.isEmpty
+    val vodTabShown get() = !vodCat.isEmpty || vodPending
+    /** Lista z niewczytaną częścią VOD („Najpierw Live TV”) – zakładka VOD widoczna, w środku przycisk „Dociągnij VOD dla tej listy”. */
+    private var vodPending by mutableStateOf(false)
     val v2RowIdsNow get() = v2RowIds()
     val heroSlideKeys get() = v2Slides().map { it.key }
     val heroIndexNow get() = heroIndex
@@ -1142,6 +1157,7 @@ class ModernHomeActivity : BaseActivity() {
      * gdy znika z kursorem na sobie (albo w rzędzie VOD), kursor przechodzi na sąsiednią „Stremio” / „Oglądaj” (nigdy nie ginie).
      */
     private fun onVodCatalog(c: VodCatalog) {
+        vodPending = pl.iptv.tv.data.Repository.vodPending()
         val had = !vodCat.isEmpty
         if (c === vodCat) return
         vodCat = c
@@ -1397,7 +1413,7 @@ class ModernHomeActivity : BaseActivity() {
 
     @Composable
     private fun V2TopBar(portrait: Boolean, side: Dp) {
-        val vod = !vodCat.isEmpty
+        val vod = vodTabShown
         // wejście fokusu w pasek (▲ z hero): ostatnia pozycja paska, inaczej „Telewizja”
         val group = Modifier.focusProperties {
             enter = { (lastTop?.takeIf { it in attached } ?: TOP_LIVE.takeIf { it in attached })?.let { requester(it) } ?: FocusRequester.Default }
@@ -1657,9 +1673,10 @@ class ModernHomeActivity : BaseActivity() {
                 Brush.linearGradient(listOf(ObsidianGlass.Tokens.Focus.copy(alpha = 0.5f), ObsidianGlass.Tokens.Violet.copy(alpha = 0.35f), Color.Transparent)) }))
             else -> {
                 // dekodowanie w 60 % szerokości ekranu (obraz pod winietą) – mało pamięci, stały klucz (bez ponownego dekodowania)
-                val w = (resources.displayMetrics.widthPixels * 0.6f).toInt().coerceAtLeast(1)
-                val req = remember(s.image) { coil.request.ImageRequest.Builder(ctx).data(s.image).crossfade(false).precision(coil.size.Precision.INEXACT)
-                    .memoryCacheKey("${s.image}@hero").size(w, (w * 9 / 16).coerceAtLeast(1)).build() }
+                // pion – cała szerokość banera; rozmiar w kluczu (po obrocie bez rozmytej tekstury z drugiej orientacji)
+                val w = heroDecodeW(0.64f)
+                val req = remember(s.image, w) { coil.request.ImageRequest.Builder(ctx).data(s.image).crossfade(false).precision(coil.size.Precision.INEXACT)
+                    .memoryCacheKey("${s.image}@hero$w").size(w, (w * 9 / 16).coerceAtLeast(1)).build() }
                 coil.compose.AsyncImage(req, null, Modifier.fillMaxSize().clipToBounds(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
             }
         }
@@ -1828,6 +1845,9 @@ class ModernHomeActivity : BaseActivity() {
         const val V2_SHORTCUTS = "shortcuts"; const val V2_CONTINUE = "continue"; const val V2_STCONTINUE = "stcontinue"
         /** Liczba slajdów hero (kropki paginacji) i czas automatycznej zmiany slajdu (gdy kursor nie jest w hero). */
         const val HERO_SLIDES = 6
+        /** Największa szerokość dekodowania obrazu banera (px) – zwykle / w trybie szybkim. */
+        const val HERO_MAX_PX = 1280
+        const val HERO_MAX_LITE_PX = 960
         const val HERO_AUTO_MS = 9_000L
         /** Pozycje w rzędzie „VOD z Twojej listy”. */
         const val VOD_ROW_MAX = 20

@@ -156,7 +156,7 @@ class V19Test {
         val texts = all(a.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
         assertTrue(texts.any { it.contains("Poprzedni kanał") })
         assertTrue(texts.any { it == "▲, CH+" })
-        all(a.window.decorView).filterIsInstance<TextView>().first { it.text == "Odtwarzanie" }.performClick(); idle()
+        all(a.window.decorView).filterIsInstance<TextView>().first { it.text == "Menu i kanały" }.performClick(); idle()
         all(a.window.decorView).filterIsInstance<TextView>().first { it.text.toString().endsWith("Menu boczne (2× ◄)") }.performClick(); idle()
         assertTrue(all(a.window.decorView).filterIsInstance<TextView>().any { it.text.toString().startsWith("1. ⚙ Ustawienia") })
         c.pause().stop().destroy()

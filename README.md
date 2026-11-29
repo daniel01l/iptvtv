@@ -103,6 +103,14 @@
 
 Kanał trafia do „ostatnio oglądanych” po co najmniej 1 minucie odtwarzania.
 
+**v7.30** (29.11.2026):
+- **Ogromne listy (Live TV + VOD + seriale) bez zawieszania**: wczytywanie z linku i z pliku (`.m3u`, `.m3u8`, `.m3u.gz`, `.xspf`, `.txt`, `.json`, pamięć urządzenia / USB) w pełni strumieniowe, z postępem na żywo („Pobieranie listy… (X MB)”, „Przetwarzanie: X kanałów TV, Y VOD…”); błąd pokazuje konkretną przyczynę (kod HTTP, limit czasu, brak dostępu do pliku, zły format) i przycisk „Spróbuj ponownie”; wskaźnik ładowania zamyka się zawsze.
+- **Adresy Xtream (`get.php`) przez szybkie API**: kanały, filmy i seriale pobierane osobno przez `player_api.php` (kategorie, logo, EPG, archiwum), odcinki serialu dopiero po jego otwarciu; gdy API nie działa – automatycznie zwykła lista M3U z tego samego adresu.
+- **Wybór zakresu dla list mieszanych**: gdy źródło ma jednocześnie telewizję i VOD – pytanie „Najpierw Live TV (VOD później)” / „Tylko Live TV” / „Tylko VOD (Filmy i Seriale)” / „Wszystko naraz”; listy z jednym rodzajem treści wczytują się bez pytania. Przycisk **„Dociągnij VOD dla tej listy”** w Ustawienia → Listy, w kreatorze i w pustej zakładce VOD – dopisuje filmy i seriale bez ruszania kanałów.
+- **Wybór odtwarzacza Live TV**: Ustawienia → Odtwarzanie – Auto (Media3) / Media3 / wbudowany **LibVLC** / odtwarzacz zewnętrzny, także osobno dla kanału („Silnik kanału”); jeden silnik naraz, Cast / DLNA ma pierwszeństwo. Obok uniwersalnego `D-iptv-Player.apk` budowane są mniejsze pliki dla `armeabi-v7a` i `arm64-v8a`.
+- **Przesunięcie dźwięku osobno dla kanału** (menu dźwięku w odtwarzaczu i „Silnik kanału”, podgląd na żywo, −1000…+1000 ms) oraz strażnik synchronizacji obrazu z dźwiękiem w Live TV.
+- **Płynniej**: lżejsze tła banera na pulpicie START, okładki i miniatury STube / Stremio w rozmiarze widoku z przenikaniem, łagodne rozwijanie sekcji w Ustawieniach, animacje paska informacji i list Live TV na warstwie GPU; menu odtwarzacza zebrane w karcie „Menu i kanały”.
+
 **v7.29** (28.11.2026):
 - **Szybszy start kanałów w Nowoczesnym v2**: pulpit START nie pracuje w tle pod Live TV (pobieranie Top 10 / TMDB / „W kinach” przerywane, slajdy banera i ich tła tylko przy widocznym pulpicie) – kanał nie dzieli łącza i procesora z pulpitem; odtwarzacz uruchamia strumień przed budową paska informacji / HUD.
 

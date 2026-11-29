@@ -530,7 +530,8 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
             val v = found[position]
             h.title.text = v.title; h.sub.text = v.channel; h.root.contentDescription = v.title
             coil.util.CoilUtils.dispose(h.img); h.img.setImageDrawable(null)
-            if (v.thumb.isNotBlank()) h.img.load(v.thumb) { crossfade(false); size(240, 135) }
+            // rozmiar widoku (80 × 45 dp) i mały wariant miniatury – ostre na telefonie, bez nadmiarowego dekodowania na TV
+            if (v.thumb.isNotBlank()) h.img.load(STubeScreen.thumbUrl(v.thumb, dp(80))) { crossfade(false); size(dp(80), dp(45)) }
         }
     }
 
@@ -809,17 +810,25 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         titleView.text = title; artistView.text = artist; artistView.visibility = if (artist.isBlank()) View.GONE else View.VISIBLE
         if (boundId == id) return
         boundId = id
-        cover.setImageDrawable(null); back.setImageDrawable(null); tintView.background = scrim(Ui.bg)
+        if (thumb.isBlank()) { cover.setImageDrawable(null); back.setImageDrawable(null); tintView.background = scrim(Ui.bg) }
         if (thumb.isNotBlank()) {
             val hi = hires(thumb)
-            // okładka w pełnej rozdzielczości (1280×720 z kadrowaniem do kwadratu); brak dużej wersji – miniatura z listy
-            cover.load(hi) { crossfade(false); size(1024, 1024); allowHardware(false); listener(onError = { _, _ -> cover.load(thumb) { size(1024, 1024); allowHardware(false) } }) }
+            // Zmiana utworu: poprzednia okładka / tło / barwa zostają do wczytania nowych i przenikają (dawniej pusta klatka).
+            // Okładka najwyżej w rozmiarze krótszego boku ekranu (do 1024, tryb szybki 512) jako bitmapa sprzętowa – bez 4 MB
+            // na stercie i wysyłania tekstury przy każdym utworze; brak dużej wersji – miniatura z listy.
+            val low = DevicePerformanceProfile.uiLow
+            val dm = resources.displayMetrics
+            val cs = minOf(dm.widthPixels, dm.heightPixels).coerceIn(256, if (low) 512 else 1024)
+            val fade = if (low) 0 else 220
+            val prev = cover.drawable
+            cover.load(hi) { crossfade(fade); placeholder(prev); size(cs, cs); listener(onError = { _, _ -> cover.load(thumb) { crossfade(fade); placeholder(prev); size(cs, cs) } }) }
             // tło: większa miniatura rozmyta sprzętowo (Android 12+), starsze – powiększona mała (gładkie przejścia)
             val blur = android.os.Build.VERSION.SDK_INT >= 31 && !DevicePerformanceProfile.uiLow   // (7.28) tryb szybki – bez RenderEffect
             if (blur) back.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(40f, 40f, android.graphics.Shader.TileMode.CLAMP))
             back.scaleX = 1.25f; back.scaleY = 1.25f
             val bs = if (blur) 480 else 96
-            back.load(hi) { crossfade(true); size(bs, bs); allowHardware(false); listener(onError = { _, _ -> back.load(thumb) { size(bs, bs); allowHardware(false) } }, onSuccess = { _, r -> tintFrom((r.drawable as? BitmapDrawable)?.bitmap) }) }
+            val prevBack = back.drawable
+            back.load(hi) { crossfade(if (low) 0 else 320); placeholder(prevBack); size(bs, bs); allowHardware(false); listener(onError = { _, _ -> back.load(thumb) { placeholder(prevBack); size(bs, bs); allowHardware(false) } }, onSuccess = { _, r -> tintFrom((r.drawable as? BitmapDrawable)?.bitmap) }) }
         }
         lyricsState = 0; showLyricsStatus("")
         if (tab == TAB_LYRICS || v2Layout) { lyricsState = 1; showLyricsStatus("Szukanie tekstu…"); host.wantLyrics() }
@@ -1260,7 +1269,8 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
             h.mark.visibility = if (e.current) View.VISIBLE else View.GONE
             h.root.contentDescription = e.title
             coil.util.CoilUtils.dispose(h.img); h.img.setImageDrawable(null)
-            if (e.thumb.isNotBlank()) h.img.load(e.thumb) { crossfade(false); size(224, 224) }
+            // kwadrat 56 dp wycinany z miniatury 16:9 – dekodowanie w wysokości widoku (mały wariant miniatury)
+            if (e.thumb.isNotBlank()) h.img.load(STubeScreen.thumbUrl(e.thumb, dp(100))) { crossfade(false); size(dp(100), dp(56)); scale(coil.size.Scale.FILL) }
         }
     }
 

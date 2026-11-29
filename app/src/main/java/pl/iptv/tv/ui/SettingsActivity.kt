@@ -369,13 +369,45 @@ class SettingsActivity : BaseActivity() {
                 else { Prefs.settingsOpen = Prefs.settingsOpen - key; Prefs.settingsClosed = (Prefs.settingsClosed - key) + key }
                 text = (if (nowOpen) "▾  " else "▸  ") + t
                 if (nowOpen) styleSection(sec)
+                sec.animate().cancel(); sec.alpha = 1f; sec.translationY = 0f
                 sec.visibility = if (nowOpen) View.VISIBLE else View.GONE
                 lastKey = "hdr|$key"
+                if (nowOpen) revealSection(this, sec)
             }
         }
         container.addView(h, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(8) })
         container.addView(sec)
         section = sec
+    }
+
+    /**
+     * Rozwinięta sekcja od razu w polu widzenia: treść pojawia się łagodnie (przezroczystość + lekkie zsunięcie,
+     * [SECTION_ANIM_MS]), a karta płynnie przewija się tak, by zmieściła się cała sekcja – najwyżej do nagłówka przy górnej
+     * krawędzi (dawniej sekcja rozwijana u dołu ekranu zostawała poza ekranem). Po ułożeniu sekcji (znana wysokość); fokus
+     * zostaje na nagłówku. Tryb szybki / wyłączone animacje – samo przewinięcie bez animacji treści.
+     */
+    private fun revealSection(header: View, sec: View) {
+        val animate = !pl.iptv.tv.ui.DevicePerformanceProfile.uiLow && !ModernV2.animationsOff
+        if (animate) {
+            sec.alpha = 0f; sec.translationY = -Ui.dp(10).toFloat()
+            sec.animate().alpha(1f).translationY(0f).setDuration(SECTION_ANIM_MS).setInterpolator(android.view.animation.DecelerateInterpolator(1.4f)).start()
+        }
+        sec.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                if (b - t <= 0) return
+                v.removeOnLayoutChangeListener(this)
+                if (sec.visibility != View.VISIBLE || !header.isAttachedToWindow) return
+                val rect = android.graphics.Rect(0, 0, header.width, header.height)
+                runCatching { scroll.offsetDescendantRectToMyCoords(header, rect) }.onFailure { return }
+                val top = (rect.top - Ui.dp(8)).coerceAtLeast(0)
+                val bottom = rect.bottom + (b - t) + Ui.dp(16)
+                val viewH = scroll.height - scroll.paddingTop - scroll.paddingBottom
+                val y = scroll.scrollY
+                if (viewH <= 0 || bottom <= y + viewH) return                 // sekcja już cała widoczna
+                val to = minOf(top, bottom - viewH)
+                if (to > y) { if (animate) scroll.smoothScrollTo(0, to) else scroll.scrollTo(0, to) }
+            }
+        })
     }
 
     /** Podtytuł wewnątrz sekcji (powiązane ustawienia w jednej sekcji, czytelnie rozdzielone). */
@@ -522,6 +554,8 @@ class SettingsActivity : BaseActivity() {
             Prefs.playlistSource, "http://…/lista.m3u")
         row("Wczytaj listę z podanego adresu") { saveFields(); loadPlaylist(playlistUrl?.text.toString().trim()) }
         row("Wybierz plik .m3u z urządzenia…") { pickFile(REQ_FILE, "*/*") }
+        // wybrano „Najpierw Live TV” / „Tylko Live TV” – brakującą część VOD można dociągnąć bez ruszania kanałów
+        if (Repository.vodPending()) { row("⬇ ${PlaylistLoadUi.FETCH_VOD}", raw = true) { fetchVod() }; note(PlaylistLoadUi.VOD_PENDING_NOTE) }
         val tok = Playlists.active()?.token.orEmpty()
         row("Token listy", if (tok.isBlank()) "nie ustawiono" else tok.take(4) + "…" + tok.takeLast(2)) {
             Dialogs.input(this, "Token (wstawiany za {token} w adresie listy i EPG)", tok, "np. ab12cd34") { v ->
@@ -534,6 +568,8 @@ class SettingsActivity : BaseActivity() {
         piconUrl = field("Picony – katalog lub szablon z {id} / {name} / {name_raw} (opcjonalnie, domyślnie tvg-logo)",
             Prefs.piconUrl, "http://…/picons/{name}.png")
         userAgent = field("User-Agent (opcjonalnie)", Prefs.userAgent, Repository.DEFAULT_UA, uri = false)
+        listSpinner = android.widget.ProgressBar(this).apply { isIndeterminate = true; visibility = if (listLoading || PlaylistLoadUi.busy) View.VISIBLE else View.GONE }
+        target().addView(listSpinner, LinearLayout.LayoutParams(Ui.dp(32), Ui.dp(32)).apply { topMargin = Ui.dp(10) })
         log = TextView(this).apply { tag = "text2"; setPadding(Ui.dp(4), Ui.dp(14), 0, 0); text = logText }
         target().addView(log)
     }
@@ -735,16 +771,46 @@ class SettingsActivity : BaseActivity() {
     private fun loadPlaylist(src: String, done: (Boolean) -> Unit = {}) {
         if (src.isBlank()) { log("Podaj link lub ścieżkę do pliku .m3u", true); done(false); return }
         if (!src.startsWith("http", true) && !src.startsWith("content:") && !isAppPrivate(src) && needsStoragePermission()) return
-        log("Wczytywanie listy…", true)
+        if (listLoading) return                                             // bez podwójnego wczytywania
+        listLoading = true
+        log("Wczytywanie listy…", true); setListSpinner(true)
         lifecycleScope.launch {
-            runCatching { Repository.loadPlaylist(src) }
-                .onSuccess { n ->
-                    log("Wczytano $n kanałów.")
-                    if (Prefs.effectiveEpgUrl.isNotBlank()) loadEpg()
-                    done(true)
+            var ok = false
+            // try / finally: stan ładowania zamyka się zawsze – także przy OutOfMemoryError i każdym innym Throwable
+            try {
+                Repository.loadPlaylist(src, ::logProgress) { live, vod -> PlaylistLoadUi.chooseScope(this@SettingsActivity, live, vod) }
+                ok = true
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (t: Throwable) {
+                listLoading = false
+                val why = pl.iptv.tv.data.PlaylistErrors.describe(t)
+                log("Błąd: $why", true)
+                if (t !is pl.iptv.tv.data.PlaylistCancelledException) {
+                    toast("Nie udało się wczytać listy: $why")
+                    PlaylistLoadUi.error(this@SettingsActivity, t) { loadPlaylist(src, done) }
                 }
-                .onFailure { log("Błąd: ${it.message}"); toast("Nie udało się wczytać listy: ${it.message}"); done(false) }
+            } finally { listLoading = false; setListSpinner(false) }
+            if (ok) {
+                log(PlaylistLoadUi.summary().removePrefix("✔ "), true)
+                if (Prefs.effectiveEpgUrl.isNotBlank()) loadEpg()
+                if (tab == 0 && Repository.vodPending()) build(keepFocus = true)   // pojawia się wiersz „Dociągnij VOD dla tej listy”
+            }
+            done(ok)
         }
+    }
+
+    /** Trwa wczytywanie listy (blokada ponownego startu, wskaźnik ładowania nad dziennikiem). */
+    private var listLoading = false
+    private var listSpinner: android.widget.ProgressBar? = null
+    private fun setListSpinner(on: Boolean) { listSpinner?.visibility = if (on) View.VISIBLE else View.GONE }
+
+    /** Postęp wczytywania na żywo – zastępuje treść dziennika (wywoływane najwyżej co 300 ms). */
+    private fun logProgress(s: String) { if (listLoading || PlaylistLoadUi.busy) log(s, true) }
+
+    private fun logProgressAlways(s: String) = log(s, true)
+
+    private fun fetchVod() =PlaylistLoadUi.fetchVod(this, { setListSpinner(PlaylistLoadUi.busy); log(it, true) }) { ok ->
+        setListSpinner(false); if (ok && tab == 0 && !isFinishing) build(keepFocus = true)
     }
 
     private fun loadEpg() {
@@ -1045,10 +1111,14 @@ class SettingsActivity : BaseActivity() {
         row("🗑 Wyczyść ulubione") {
             Dialogs.confirm(this, "Ulubione", "Usunąć wszystkie ulubione kanały?") { Prefs.favorites = emptyList(); toast("Wyczyszczono") }
         }
+        buildPlayerMenus()
     }
 
-    // ================= Odtwarzanie =================
-    private fun buildPlayback() {
+    /**
+     * Sekcje menu odtwarzacza (panele i lista po OK, menu boczne 2× ◄, szybkie menu ikon) – w karcie „Menu i kanały”
+     * (dawniej w karcie Odtwarzanie, między ustawieniami silnika i dźwięku).
+     */
+    private fun buildPlayerMenus() {
         header("Panele i lista kanałów")
         toggle("Lista kanałów z boku (◄)", { Prefs.channelPanel }) { Prefs.channelPanel = it }
         toggle("Ostatnio oglądane i opis programu (►)", { Prefs.recentPanel }) { Prefs.recentPanel = it }
@@ -1087,6 +1157,10 @@ class SettingsActivity : BaseActivity() {
         }
         row("↺ Przywróć domyślne mini menu") { mini.reset(); build(keepFocus = true) }
 
+    }
+
+    // ================= Odtwarzanie =================
+    private fun buildPlayback() {
         buildPip()
         header("Dźwięk")
         val delays = (-1000..1000 step 100).toList()
@@ -1094,6 +1168,19 @@ class SettingsActivity : BaseActivity() {
         note("Gdy dźwięk spóźnia się względem obrazu, wybierz „dźwięk wcześniej”. Zmienisz to też podczas oglądania: przytrzymaj OK → Audio i napisy.")
 
         header("Silnik odtwarzania i akceleracja")
+        // (7.29+) odtwarzacz Live TV: Auto (Media3) / Media3 / LibVLC / zewnętrzny (świadomy wybór globalny; kanał – „Silnik kanału”)
+        choice(PLAYER_KIND_TITLE, PlayerKind.GLOBAL_LABELS, { Prefs.playerKind }, look = false,
+            descriptions = listOf("Media3 – zalecany (tunelowanie, dobór silnika, korekta zacinania)", "Media3 / ExoPlayer – zawsze",
+                "Wbudowany VLC: usuwanie przeplotu (płynne 50 kl/s), dekoder HW / SW, opóźnienie dźwięku; bez tunelowania",
+                ExternalPlayerLauncher.INFO)) {
+            Prefs.playerKind = it; ExternalPlayerLauncher.forget(); build(keepFocus = true)
+        }
+        // globalne przesunięcie dźwięku – jeden wiersz w sekcji „Dźwięk” (dawniej powtórzony tutaj pod inną nazwą)
+        when (PlayerKind.of(Prefs.playerKind)) {
+            PlayerKind.LIBVLC -> note(PLAYER_KIND_VLC_NOTE)
+            PlayerKind.EXTERNAL -> note(ExternalPlayerLauncher.INFO + ". " + PLAYER_KIND_EXT_NOTE)
+            else -> {}
+        }
         profilePills()
         // (7.24) wyraźny reset – profil domyślny „Szybkie przełączanie (Sport / Live TV)”
         row(RESET_ENGINE_PROFILE) { EngineProfiles.resetToDefault(); build(keepFocus = true) }
@@ -1261,7 +1348,7 @@ class SettingsActivity : BaseActivity() {
 
         if (!pl.iptv.tv.BuildConfig.SECURE) buildAdmin()      // wersja zabezpieczona: bez zdalnego zarządzania (tylko aktywacja)
         buildPrivacy()
-        buildPip()
+        // „Obraz w obrazie (PiP)” – tylko w karcie Odtwarzanie (dawniej powtórzone także tutaj)
 
         header("Kopia zapasowa")
         row("💾 Eksportuj ustawienia do pliku…") {
@@ -1750,6 +1837,7 @@ class SettingsActivity : BaseActivity() {
         items += "🔗 Adres listy" to { Dialogs.input(this, "Link lub ścieżka", p.source) { v -> Playlists.update(p.copy(source = v)); if (p.id == Prefs.activePlaylist) Prefs.playlistSource = v; build(true) } }
         items += "📺 Adres EPG" to { Dialogs.input(this, "Link do EPG (puste = z listy)", p.epg) { v -> Playlists.update(p.copy(epg = v)); if (p.id == Prefs.activePlaylist) Prefs.epgUrl = v; build(true) } }
         items += "📅 Data ważności" to { editExpiry(p) }
+        if (p.id == Prefs.activePlaylist && Repository.vodPending()) items += "⬇ ${PlaylistLoadUi.FETCH_VOD}" to { fetchVod() }
         items += "🗑 Usuń listę" to {
             Dialogs.confirm(this, "Usunąć listę „${p.name}”?", "Edycje kanałów i ulubione pozostaną.") {
                 Repository.deletePlaylistFiles(p.id); val wasActive = p.id == Prefs.activePlaylist
@@ -1770,9 +1858,14 @@ class SettingsActivity : BaseActivity() {
     private fun activateList(p: PlaylistInfo) {
         toast("Wczytywanie listy „${p.name}”…")
         lifecycleScope.launch {
-            runCatching { Repository.switchPlaylist(p.id) }
-                .onSuccess { toast("Aktywna lista: ${p.name} ($it kanałów)") }
-                .onFailure { toast("Błąd: ${it.message}") }
+            try {
+                val n = Repository.switchPlaylist(p.id, ::logProgressAlways) { live, vod -> PlaylistLoadUi.chooseScope(this@SettingsActivity, live, vod) }
+                toast("Aktywna lista: ${p.name} ($n kanałów)")
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (t: Throwable) {
+                toast("Błąd: " + pl.iptv.tv.data.PlaylistErrors.describe(t))
+                PlaylistLoadUi.error(this@SettingsActivity, t) { activateList(p) }
+            }
             build(true)
         }
     }
@@ -2041,6 +2134,8 @@ class SettingsActivity : BaseActivity() {
         const val TAB_FOCUS_DELAY_MS = 180L
         /** (7.6) Przejście treści przy zmianie karty. */
         const val TAB_ANIM_MS = 160L
+        /** Pojawienie się treści rozwijanej sekcji ([revealSection]). */
+        const val SECTION_ANIM_MS = 180L
         private const val REQ_FILE = 10; private const val REQ_IMAGE = 11; private const val REQ_LIST_FILE = 12
         private const val REQ_BACKUP_EXPORT = 13; private const val REQ_BACKUP_IMPORT = 14; private const val REQ_SEND_FILE = 15
         private const val REQ_APK_INSTALL = 16; private const val REQ_APK_SEND = 17
@@ -2074,6 +2169,10 @@ class SettingsActivity : BaseActivity() {
         const val UI_RESOLUTION_TITLE = "Rozdzielczość interfejsu"
         const val UI_RESOLUTION_NOTE = "Wielkość menu, okien i kafelków (obraz wideo bez zmian). Na telefonie trzymanym pionowo zawsze obowiązuje gęstość systemu."
         /** (7.22) Ustawienia → Odtwarzanie → Silnik odtwarzania i akceleracja oraz okno silnika w odtwarzaczu. */
+        /** (7.29+) Odtwarzacz Live TV (Media3 / LibVLC / zewnętrzny) – Ustawienia → Odtwarzanie. */
+        const val PLAYER_KIND_TITLE = "Odtwarzacz Live TV"
+        const val PLAYER_KIND_VLC_NOTE = "LibVLC: tunelowanie, kolejka dekodera, powierzchnia obrazu i bufor Media3 nie są używane – działają dekoder HW / SW (akceleracja sprzętowa), AFR i opóźnienie dźwięku. Archiwum (catch-up) zawsze w Media3."
+        const val PLAYER_KIND_EXT_NOTE = "Aplikacja zewnętrzna otwiera się raz na kanał – po powrocie nie uruchamia się ponownie; archiwum (catch-up) zawsze w Media3."
         const val MAX_VIDEO_TITLE = "Maksymalna rozdzielczość obrazu"
         const val MAX_VIDEO_NOTE = "Ogranicza jakość wybieraną ze strumieni wielojakościowych (HLS / DASH) – mniej danych i lżejszy dekoder. Kanał nadawany tylko w wyższej rozdzielczości gra dalej. Automatyczna – jak dotąd, bez limitu."
         const val AUTO_STUTTER_NOTE = "Gdy obraz wyraźnie klatkuje przez kilka sekund, odtwarzacz automatycznie dostosowuje tryb wyświetlania (bez przełączania kanałów HD/FHD na słaby dekoder programowy). Wyłącz, aby zachować pełną kontrolę ręczną."

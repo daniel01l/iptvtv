@@ -45,11 +45,14 @@ object AutoFrameRate {
      * tryb HDMI przy zmianie kanału, a powrót do trybu domyślnego w onStop odtwarzacza – przy wejściu w Ustawienia / Pulpit.
      */
     @Suppress("UNUSED_PARAMETER")
-    fun apply(a: Activity, fps: Float, surface: SurfaceView?, force: Boolean = false) {
-        if (!pl.iptv.tv.data.Prefs.autoFrameRate || fps <= 0f || kotlin.math.abs(fps - appliedFps) < 0.01f) return
+    fun apply(a: Activity, fps: Float, surface: SurfaceView?, force: Boolean = false,
+              enabled: Boolean = pl.iptv.tv.data.Prefs.autoFrameRate) {
+        // (7.29+) [enabled] – AFR kanału (nadpisanie „Silnik kanału” albo globalne)
+        if (!enabled || fps <= 0f || kotlin.math.abs(fps - appliedFps) < 0.01f) return
         // (7.22) Display.Mode / preferredDisplayModeId od API 23 (minSdk 21) – starsze urządzenia bez AFR; każde wywołanie
         // systemowe w try-catch (telefon, ekran bez trybów, okno już zamknięte) – nigdy wyjątek w odtwarzaczu
         if (Build.VERSION.SDK_INT < 23) return
+        channelForced = !pl.iptv.tv.data.Prefs.autoFrameRate
         try { applyModes(a, fps, surface) } catch (t: Throwable) {
             runCatching { android.util.Log.w("AutoFrameRate", "AFR pominięte: ${t.javaClass.simpleName}: ${t.message}") }
         }
@@ -81,12 +84,17 @@ object AutoFrameRate {
      * lista kanałów nie wracają do trybu domyślnego); przy wyłączonym AFR – okno nie żąda żadnego trybu (zostaje tryb systemu).
      * Zapis atrybutów okna tylko przy faktycznej różnicy – bez zbędnej przebudowy okna.
      */
+    /** (7.29+) Tryb ustawiony przez AFR kanału („Silnik kanału” – Włączony) przy wyłączonym AFR globalnym. */
+    @Volatile private var channelForced = false
+
     fun keep(a: Activity) {
         if (Build.VERSION.SDK_INT < 23) return
         try {
             val w = a.window ?: return
+            // (7.29+) odtwarzacz Live TV z AFR kanału – jego tryb zostaje (wznowienie okna po onStart, gdzie kanał już go ustawił)
+            if (channelForced && a is PlayerActivity && !a.isFinishing) return
             val want = if (pl.iptv.tv.data.Prefs.autoFrameRate) sessionModeId else 0
-            if (want == 0 && !pl.iptv.tv.data.Prefs.autoFrameRate) { sessionModeId = 0; appliedFps = 0f }
+            if (want == 0 && !pl.iptv.tv.data.Prefs.autoFrameRate) { sessionModeId = 0; appliedFps = 0f; channelForced = false }
             if (w.attributes.preferredDisplayModeId != want && (want != 0 || w.attributes.preferredDisplayModeId != 0))
                 w.attributes = w.attributes.also { it.preferredDisplayModeId = want }
         } catch (t: Throwable) { runCatching { android.util.Log.w("AutoFrameRate", "keep: ${t.javaClass.simpleName}") } }
@@ -97,4 +105,24 @@ object AutoFrameRate {
      * Ustawień / pulpitu nie wywołuje ponownej negocjacji HDMI). Tryb domyślny wraca tylko po wyłączeniu AFR ([keep]).
      */
     fun reset(a: Activity) { keep(a) }
+
+    /**
+     * (7.29+) Kanał bez AFR (nadpisanie „Wyłączony” albo domyślny przy wyłączonym AFR globalnym) po kanale, na którym AFR zmienił
+     * tryb: powrót do trybu domyślnego ekranu (okno bez żądanego trybu, powierzchnia bez zgłoszonych klatek). Bez wcześniejszej
+     * zmiany – nic (brak zbędnej negocjacji HDMI). Wyjście z odtwarzacza przy wyłączonym AFR globalnym – [keep] (tryb domyślny).
+     */
+    fun restore(a: Activity, surface: SurfaceView?) {
+        if (Build.VERSION.SDK_INT < 23) return
+        try {
+            val w = a.window ?: return
+            val changed = appliedFps != 0f || sessionModeId != 0 || w.attributes.preferredDisplayModeId != 0
+            channelForced = false
+            if (!changed) return
+            appliedFps = 0f; sessionModeId = 0
+            if (w.attributes.preferredDisplayModeId != 0) { w.attributes = w.attributes.also { it.preferredDisplayModeId = 0 }; modeChanges++ }
+            if (Build.VERSION.SDK_INT >= 30) surface?.holder?.surface?.takeIf { it.isValid }?.let { s ->
+                runCatching { s.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+            }
+        } catch (t: Throwable) { runCatching { android.util.Log.w("AutoFrameRate", "restore: ${t.javaClass.simpleName}") } }
+    }
 }

@@ -56,8 +56,8 @@ class V51Test {
             val h = all(c.get().window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.filter { it.startsWith("▸") || it.startsWith("▾") }.map { it.drop(3) }
             c.pause().stop().destroy(); return h
         }
-        assertEquals(listOf("Lista kanałów w menu", "Kategorie", "Ulubione i ostatnio oglądane"), headers(2))
-        assertTrue(headers(3).containsAll(listOf("Panele i lista kanałów", "Menu boczne (2× ◄)", "Szybkie menu ikon (przytrzymaj OK lub ekran)", "Obraz w obrazie (PiP)", "Dźwięk", "Wydajność")))
+        assertEquals(listOf("Lista kanałów w menu", "Kategorie", "Ulubione i ostatnio oglądane", "Panele i lista kanałów", "Menu boczne (2× ◄)", "Szybkie menu ikon (przytrzymaj OK lub ekran)"), headers(2))
+        assertTrue(headers(3).containsAll(listOf("Obraz w obrazie (PiP)", "Dźwięk", "Wydajność")))
         assertTrue(headers(8).containsAll(listOf("Pogoda w menu głównym", "Obserwowane")))
         assertTrue(headers(10).containsAll(listOf("Pomoc i konfiguracja", "Uruchamianie i działanie w tle", "Kopia zapasowa", "Aktualizacja")))
         assertTrue(headers(0).contains("Odbieranie list z telefonu lub komputera"))

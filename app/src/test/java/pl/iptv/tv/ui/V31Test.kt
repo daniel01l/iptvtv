@@ -132,7 +132,7 @@ class V31Test {
         // okno akcji pozycji menu zostaje otwarte, zaznaczenie zostaje w karcie Funkcje
         pl.iptv.tv.data.QuickMenu.reset()
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))
-        all(a.window.decorView).filterIsInstance<TextView>().first { it.text == "Odtwarzanie" }.apply { requestFocus(); performClick() }; idle(400)
+        all(a.window.decorView).filterIsInstance<TextView>().first { it.text == "Menu i kanały" }.apply { requestFocus(); performClick() }; idle(400)
         val row = all(a.window.decorView).first { it.getTag(R.id.row_key) == "q|settings" }
         row.requestFocus(); row.performClick(); idle()
         val d = org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
@@ -145,7 +145,7 @@ class V31Test {
         d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
         a.onWindowFocusChanged(true); idle()
         assertEquals("q|settings", generateSequence(a.window.decorView.findFocus()) { it.parent as? View }.firstNotNullOfOrNull { it.getTag(R.id.row_key) })
-        assertTrue(texts(a).any { it.endsWith("Menu boczne (2× ◄)") })      // nadal karta Odtwarzanie
+        assertTrue(texts(a).any { it.endsWith("Menu boczne (2× ◄)") })      // nadal karta Menu i kanały
         pl.iptv.tv.data.QuickMenu.reset()
         c.pause().stop().destroy()
     }

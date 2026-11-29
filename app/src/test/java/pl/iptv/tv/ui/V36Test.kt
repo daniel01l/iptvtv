@@ -107,7 +107,7 @@ class V36Test {
         MiniMenu.removeApp(MiniMenu.APP + cn)
         assertTrue(Prefs.miniApps.isEmpty())
         c.pause().stop().destroy()
-        val s = Robolectric.buildActivity(SettingsActivity::class.java, Intent().putExtra("tab", 3)).setup(); idle()
+        val s = Robolectric.buildActivity(SettingsActivity::class.java, Intent().putExtra("tab", 2)).setup(); idle()
         fun all(v: View): List<View> = listOf(v) + ((v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } } ?: emptyList())
         all(s.get().window.decorView).filterIsInstance<TextView>().first { it.text.toString().endsWith("Szybkie menu ikon (przytrzymaj OK lub ekran)") }.performClick(); idle()
         assertTrue(all(s.get().window.decorView).filterIsInstance<TextView>().any { it.text.toString().endsWith("Dodaj skrót aplikacji…") })
@@ -122,7 +122,7 @@ class V36Test {
         assertTrue(generateSequence(anim as View) { it.parent as? View }.any { it is android.widget.ScrollView })
         assertTrue(all(a.window.decorView).filterIsInstance<TextView>().any { it.text.toString().startsWith("Orientacja ekranu") })
         c.pause().stop().destroy()
-        val f = Robolectric.buildActivity(SettingsActivity::class.java, Intent().putExtra("tab", 3)).setup(); idle()
+        val f = Robolectric.buildActivity(SettingsActivity::class.java, Intent().putExtra("tab", 2)).setup(); idle()
         assertTrue(all(f.get().window.decorView).filterIsInstance<TextView>().any { it.text.toString() == "Szybkie menu ikon w odtwarzaczu" })
         f.pause().stop().destroy()
     }

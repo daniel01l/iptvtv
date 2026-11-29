@@ -211,7 +211,8 @@ data class VodCatalog(val movies: List<M3uVod.Movie> = emptyList(), val series: 
     fun showOf(episodeId: String) = series.firstOrNull { s -> s.episodes.any { it.id == episodeId } }
 
     /** Kanał (adres + nagłówki) filmu albo odcinka [id]. */
-    fun channelFor(id: String): Channel? = movie(id)?.channel ?: episode(id)?.channel
+    fun channelFor(id: String): Channel? = (movie(id)?.channel ?: episode(id)?.channel)?.takeIf { Xtream.seriesId(it.url) == null }
+        ?: Xtream.episodeChannel(id)                       // odcinek serialu z API Xtream (pobierany na żądanie) – adres z identyfikatora
 }
 
 /**

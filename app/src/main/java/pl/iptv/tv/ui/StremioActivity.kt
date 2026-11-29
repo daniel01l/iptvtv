@@ -51,7 +51,11 @@ class StremioActivity : BaseActivity() {
         const val EXTRA_VOD = "vod_only"
         /** (v2) Wysokość karty wyróżnionego tytułu na tablicy. */
         const val V2_HERO_DP = 150
+        /** Postój kursora na plakacie, po którym karta wyróżnionego tytułu wczytuje kadr. */
+        const val V2_BACKDROP_DELAY_MS = 220L
         const val VOD_EMPTY = "Na Twoich listach M3U nie ma filmów ani seriali."
+        /** Znacznik przycisku „Dociągnij VOD dla tej listy” w pustej zakładce VOD. */
+        const val VOD_FETCH_TAG = "vod_fetch"
         fun vodIntent(c: android.content.Context): Intent = Intent(c, StremioActivity::class.java).putExtra(EXTRA_VOD, true)
         const val IN_CINEMAS = "Obecnie w kinach"
         /** (v2) Nazwy rzędów katalogów Cinemety wg identyfikatora katalogu (top – „Popularne”, imdbRating, year). */
@@ -119,6 +123,7 @@ class StremioActivity : BaseActivity() {
     private lateinit var infoBox: LinearLayout
     private val jobs = mutableListOf<Job>()
     private var focusJob: Job? = null
+    private var backdropJob: Job? = null
     var searchQuery: String? = null; private set
     /** Tytuły rzędów na ekranie (testy). */
     val rowTitles = mutableListOf<String>()
@@ -510,7 +515,9 @@ class StremioActivity : BaseActivity() {
         // tło 16:10 z metadanych (identyfikator IMDb); pozycje TMDB i brak tła – plakat
         poster()
         if (!pl.iptv.tv.data.StremioTmdb.isTmdbId(m.id)) lifecycleScope.launch {
-            StremioMetas.get(m.type, m.id)?.background?.takeIf { b -> b.isNotBlank() }?.let { b -> if (heroMeta == m) img.load(b) { crossfade(false); size(w, h); scale(coil.size.Scale.FILL) } }
+            StremioMetas.get(m.type, m.id)?.background?.takeIf { b -> b.isNotBlank() }?.let { b ->
+                // plakat płynnie przechodzi w tło (dawniej nagła podmiana obrazu)
+                if (heroMeta == m) { val prev = img.drawable; img.load(b) { crossfade(if (DevicePerformanceProfile.uiLow) 0 else 240); placeholder(prev); size(w, h); scale(coil.size.Scale.FILL) } } }
         }
     }
 
@@ -871,7 +878,20 @@ class StremioActivity : BaseActivity() {
             // serial → sezony → odcinki) – bez katalogów wtyczek, Top 10 i konta Stremio
             if (vodOnly) {
                 addM3uRows(q, type)
-                if (!m3uRowsShown) rowsBox.addView(StremioUi.text(this@StremioActivity, VOD_EMPTY, 16f, "text2").apply { setPadding(Ui.dp(6), Ui.dp(20), 0, 0) })
+                if (!m3uRowsShown) {
+                    val pending = q == null && pl.iptv.tv.data.Repository.vodPending()
+                    val msg = StremioUi.text(this@StremioActivity, if (pending) PlaylistLoadUi.VOD_PENDING_NOTE else VOD_EMPTY, 16f, "text2").apply { setPadding(Ui.dp(6), Ui.dp(20), 0, Ui.dp(12)) }
+                    rowsBox.addView(msg)
+                    // wybrano „Najpierw Live TV” / „Tylko Live TV” – VOD dociągane jednym przyciskiem, kanały zostają
+                    if (pending) {
+                        val btn = StremioUi.button(this@StremioActivity, "⬇ ${PlaylistLoadUi.FETCH_VOD}") {
+                            PlaylistLoadUi.fetchVod(this@StremioActivity, { msg.text = it }) { ok -> if (ok && !isFinishing) showBoard() }
+                        }.apply { tag = "item nozoom"; setTag(pl.iptv.tv.R.id.row_key, VOD_FETCH_TAG) }
+                        rowsBox.addView(btn, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = Ui.dp(6) })
+                        Ui.style(msg); Ui.style(btn)
+                        btn.post { btn.requestFocus() }
+                    }
+                }
                 return@launch
             }
             // (7.17) historia i postęp tylko w Bibliotece: Odkrywaj / Filmy / Seriale zaczynają się od katalogów
@@ -1259,7 +1279,22 @@ class StremioActivity : BaseActivity() {
         infoDesc.text = m.description
         infoId = m.id
         v2Backdrop?.let { iv -> val url = if (m.id.startsWith("tt")) "https://images.metahub.space/background/medium/${m.id.substringBefore(':')}/img" else m.poster
-            if (iv.tag != url) { iv.tag = url; coil.util.CoilUtils.dispose(iv); iv.setImageDrawable(null); if (url.isNotBlank()) iv.load(url) { crossfade(true); size(960, 540); listener(onError = { _, _ -> if (m.poster.isNotBlank() && url != m.poster) iv.load(m.poster) { size(480, 720) } }) } } }
+            if (iv.tag != url) {
+                iv.tag = url
+                // Kadr wczytywany po krótkim postoju kursora (szybkie przewijanie plakatów nie zaczyna pobierania dla każdego),
+                // poprzedni kadr zostaje i przenika w nowy (dawniej pusta karta między tytułami); rozmiar – widok karty.
+                backdropJob?.cancel()
+                if (url.isBlank()) { coil.util.CoilUtils.dispose(iv); iv.setImageDrawable(null) }
+                else backdropJob = lifecycleScope.launch {
+                    kotlinx.coroutines.delay(V2_BACKDROP_DELAY_MS)
+                    if (iv.tag != url) return@launch
+                    val low = DevicePerformanceProfile.uiLow
+                    val bw = (iv.width.takeIf { it > 0 } ?: 960).coerceAtMost(960); val bh = (iv.height.takeIf { it > 0 } ?: 540).coerceAtMost(540)
+                    val prev = iv.drawable
+                    iv.load(url) { crossfade(if (low) 0 else 260); placeholder(prev); size(bw, bh); scale(coil.size.Scale.FILL)
+                        listener(onError = { _, _ -> if (m.poster.isNotBlank() && url != m.poster && iv.tag == url) iv.load(m.poster) { placeholder(prev); size(bw, bh); scale(coil.size.Scale.FILL) } }) }
+                }
+            } }
         focusJob?.cancel()
         // (7.20) aplikacja po polsku (z kluczem TMDB): opis, tytuł i gatunki z metadanych pl-PL zamiast angielskich z katalogu
         val polish = pl.iptv.tv.data.StremioTmdb.polishWanted && pl.iptv.tv.data.StremioTmdb.available
