@@ -232,7 +232,7 @@ object Repository {
 
     /** Przełącza aktywną listę: wczytuje jej kopię (lub pobiera) i EPG. */
     suspend fun switchPlaylist(id: String, progress: ((String) -> Unit)? = null,
-                               choose: (suspend (live: Int, vod: Int) -> PlaylistScope?)? = null): Int {
+                               choose: (suspend (live: Int, vod: Int) -> PlaylistScope?)? = null, epgInBackground: Boolean = false): Int {
         val p = Playlists.all().firstOrNull { it.id == id } ?: throw IOException("Brak listy")
         Playlists.captureActive()
         Prefs.activePlaylist = id
@@ -242,6 +242,8 @@ object Repository {
         if (Prefs.epgUrl.isBlank() && keepEpg.isNotBlank()) { Prefs.epgUrl = keepEpg; Playlists.update(p.copy(epg = keepEpg)) }
         raw = emptyList(); epg = EpgData.EMPTY; rebuild()
         if (!loadPlaylistFromCache()) loadPlaylist(p.source, progress, choose)
+        // (7.32) kreator: program TV pobiera się w tle – lista gotowa od razu, kolejne kroki nie czekają na EPG
+        if (epgInBackground) { if (!loadEpgFromCache() && Prefs.effectiveEpgUrl.isNotBlank()) loadEpgInBackground(); return allChannels.size }
         if (!loadEpgFromCache() && Prefs.effectiveEpgUrl.isNotBlank()) {
             if (progress != null) withContext(Dispatchers.Main) { progress("Lista wczytana – pobieranie programu TV…") }
             runCatching { loadEpg() }
@@ -257,7 +259,18 @@ object Repository {
     }
 
     /** Ponownie nakłada edycje i ustawienia catch-up (np. po zmianie w ustawieniach). */
-    fun reapply() = rebuild()
+    fun reapply() {
+        // (7.32) ogromna lista: przebudowa (edycje, catch-up, podział Live TV / VOD, dopasowanie EPG) trwa sekundy – z głównego
+        // wątku idzie w tło (dawniej zawieszała aplikację, np. przy wyborze typu catch-up); ekrany odświeża [version]
+        if (raw.size >= ASYNC_REBUILD_MIN && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            epgScope.launch(Dispatchers.Default) { runCatching { rebuild() } }
+        } else rebuild()
+    }
+    /** Przebudowa poza głównym wątkiem – wraca po zakończeniu (kreator: stan po zmianie catch-up). */
+    suspend fun reapplyAsync() { withContext(Dispatchers.Default) { rebuild() } }
+    /** Od tylu pozycji listy [reapply] z głównego wątku działa w tle. */
+    const val ASYNC_REBUILD_MIN = 20_000
+    private val rebuildLock = Any()
 
     private fun withCatchupDefault(c: Channel): Channel {
         val t = Prefs.catchupDefaultType
@@ -283,7 +296,7 @@ object Repository {
         return vodKind.getOrPut(k) { M3uVod.isStrongVod(c) && M3uVod.classify(c) != M3uVod.Kind.LIVE }
     }
 
-    private fun rebuild() {
+    private fun rebuild(): Unit = synchronized(rebuildLock) {
         version++
         val all = ChannelEdits.apply(raw, edits).map(::withCatchupDefault)
         allChannels = all

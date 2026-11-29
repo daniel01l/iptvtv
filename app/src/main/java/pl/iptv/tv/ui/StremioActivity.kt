@@ -86,6 +86,9 @@ class StremioActivity : BaseActivity() {
         /** (7.23) Filmy i seriale z listy M3U ([pl.iptv.tv.data.VodLibrary]) – także bez konta Stremio. */
         const val M3U_MOVIES_ROW = "Filmy z Twojej listy"; const val M3U_SERIES_ROW = "Seriale z Twojej listy"
         const val M3U_GENRE_TAG = "m3u_genre:"; const val M3U_GENRES_TAG = "m3u_genres"
+        /** (7.32) Pigułki przed gatunkami: okno wyszukiwania z filtrami i wszystkie gatunki w siatce. */
+        const val M3U_FILTERS = "🔎 Szukaj z filtrami"; const val M3U_FILTERS_TAG = "m3u_filters"
+        const val M3U_ALL_GENRES = "Gatunki ▾"; const val M3U_GENRE_GRID_TAG = "m3u_genre_grid"
         const val M3U_EMPTY_GENRE = "Brak pozycji w tym gatunku"
         const val WATCHED_ROW = "Obejrzane"
         /** (7.17) Katalog techniczny wtyczki (nazwa, id wtyczki i katalogu, adres) – bez rzędu na tablicy. */
@@ -283,6 +286,7 @@ class StremioActivity : BaseActivity() {
         // (7.22) zakładka z dolnego paska telefonu (Stremio / Do obejrzenia)
         intent.getIntExtra(EXTRA_FILTER, -1).takeIf { it in FILTER_ALL..FILTER_LIBRARY }?.let { filter = it }
         setThemedContent(build())
+        hookVodSearch()
         if (obsidian && !ModernV2.active) installRail()      // (v2) ikony w górnym pasku (zamiast bocznego)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { if (searchQuery != null) { query.setText(""); search("") } else leaveScreen() }
@@ -591,8 +595,26 @@ class StremioActivity : BaseActivity() {
         rowsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(rowsBox)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        collapseHeroOnScroll(root)
         return root
     }
+
+    /**
+     * (7.32) Telefon / tablet w poziomie (v2): karta wyróżnionego tytułu zwija się po przewinięciu rzędów (dawniej stała nad
+     * plakatami i zabierała większość niskiego ekranu) i wraca po powrocie na samą górę. TV – bez zmian (karta opisuje kursor).
+     */
+    private fun collapseHeroOnScroll(root: LinearLayout) {
+        if (TvResolution.isTv(this)) return
+        val hero = (v2Backdrop?.parent as? View)?.takeIf { it.parent === root } ?: return
+        val heroH = Ui.dp(V2_HERO_DP)
+        scroll.viewTreeObserver.addOnScrollChangedListener {
+            val y = scroll.scrollY
+            if (hero.visibility == View.VISIBLE && y > Ui.dp(24) && rowsBox.height - scroll.height > heroH + Ui.dp(48)) { hero.visibility = View.GONE; heroCollapsed = true }
+            else if (hero.visibility == View.GONE && heroCollapsed && y == 0) { hero.visibility = View.VISIBLE; heroCollapsed = false }
+        }
+    }
+    /** Karta wyróżnionego tytułu zwinięta przewinięciem (testy). */
+    var heroCollapsed = false; private set
 
     private fun setAccountText(t: String) {
         // (7.17) pasek nawigacji: nazwa konta jako podpis (widoczny po rozwinięciu paska)
@@ -602,6 +624,7 @@ class StremioActivity : BaseActivity() {
     }
 
     private fun showKeyboard() {
+        if (vodOnly) { openVodSearch(); return }      // (7.32) moduł VOD – osobne okno wyszukiwania
         query.requestFocus()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(query, InputMethodManager.SHOW_IMPLICIT)
     }
@@ -1103,6 +1126,13 @@ class StremioActivity : BaseActivity() {
 
     private fun addGenreChips(genres: List<String>) {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; clipToPadding = false; setPadding(Ui.dp(4), Ui.dp(6), Ui.dp(24), Ui.dp(4)) }
+        // (7.32) dwie pierwsze pigułki: okno wyszukiwania z filtrami (rok, gatunek, polski dźwięk / napisy) i wszystkie gatunki
+        // w siatce – bez przewijania długiego rzędu w poszukiwaniu gatunku
+        row.addView(MobilePortraitScaffold.chip(this, M3U_FILTERS, false) { openVodSearch() }.apply { setTag(pl.iptv.tv.R.id.row_key, M3U_FILTERS_TAG) },
+            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(8) })
+        row.addView(MobilePortraitScaffold.chip(this, M3U_ALL_GENRES, false) {
+            GridPicker.show(this, VodSearchActivity.GENRE, genres, m3uGenre) { g -> setM3uGenre(g); m3uGenreViews.firstOrNull { it.isSelected }?.let { v -> v.post { v.requestFocus() } } }
+        }.apply { setTag(pl.iptv.tv.R.id.row_key, M3U_GENRE_GRID_TAG) }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(8) })
         val views = genres.map { g ->
             MobilePortraitScaffold.chip(this, g, g == m3uGenre) { setM3uGenre(g) }.apply { tag = "keepcolor nozoom"; setTag(pl.iptv.tv.R.id.row_key, M3U_GENRE_TAG + g) }
                 .also { row.addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(8) }) }
@@ -1111,6 +1141,24 @@ class StremioActivity : BaseActivity() {
         rowsBox.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; clipChildren = false; clipToPadding = false; setTag(pl.iptv.tv.R.id.row_key, M3U_GENRES_TAG); addView(row)
         }, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    /** (7.32) Okno wyszukiwania VOD z filtrami – z bieżącym typem zakładki, gatunkiem i wpisaną frazą. */
+    fun openVodSearch() = startActivity(VodSearchActivity.intent(this, query.text?.toString().orEmpty().trim(),
+        when (filter) { FILTER_MOVIES -> VodSearch.TYPE_MOVIES; FILTER_SERIES -> VodSearch.TYPE_SERIES; else -> VodSearch.TYPE_ALL },
+        m3uGenre.takeIf { it != pl.iptv.tv.data.M3uVod.ALL }.orEmpty()))
+
+    /** (7.32) Moduł VOD: pole „Szukaj” otwiera osobne okno wyszukiwania (jak w STube) – bez klawiatury na tablicy. */
+    private fun hookVodSearch() {
+        if (!vodOnly || !::query.isInitialized) return
+        query.hint = "Szukaj w VOD – tytuł, gatunek, rok…"
+        query.inputType = InputType.TYPE_NULL; query.isCursorVisible = false; query.showSoftInputOnFocus = false
+        query.isFocusableInTouchMode = false; query.isFocusable = true
+        query.setOnClickListener { openVodSearch() }
+        query.setOnEditorActionListener { _, _, _ -> openVodSearch(); true }
+        query.setOnKeyListener { _, code, ev ->
+            if ((code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) && ev.action == KeyEvent.ACTION_UP) { openVodSearch(); true } else false
+        }
     }
 
     /** Filtr gatunku [g]: rzędy z listy podmieniane w miejscu (bez przebudowy tablicy i bez sieci). */

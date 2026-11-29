@@ -94,3 +94,50 @@ class UpNextPill(c: Context) : TextView(c) {
 
     override fun onDetachedFromWindow() { removeCallbacks(frame); removeCallbacks(hideLater); super.onDetachedFromWindow() }
 }
+
+/**
+ * (7.32) Obramowanie-odliczanie (powiadomienie o golu w Live TV): tor + kolorowa linia „ładująca się” od środka górnej krawędzi
+ * zgodnie z ruchem wskazówek przez [durationMs]; pełne obramowanie = chwila zniknięcia powiadomienia. Postęp liczony z zegara
+ * (niezależnie od skali animacji systemu), odświeżanie tylko w trakcie odliczania. Rysowane jako warstwa tła – pod treścią.
+ */
+class CountdownBorder(private val radiusPx: Float, private val strokePx: Float, color: Int) : android.graphics.drawable.Drawable() {
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = strokePx; this.color = Ui.withAlpha(0xFFFFFFFF.toInt(), 0x33) }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = strokePx; strokeCap = Paint.Cap.ROUND; this.color = color or 0xFF000000.toInt() }
+    private val outline = Path(); private val part = Path(); private val measure = PathMeasure()
+    private var outlineLen = 0f
+    private var startedAt = 0L
+    var durationMs = 0L; private set
+    /** Postęp 0–1 (z zegara). */
+    val progress: Float get() = if (durationMs <= 0) 0f else ((android.os.SystemClock.uptimeMillis() - startedAt).toFloat() / durationMs).coerceIn(0f, 1f)
+
+    fun start(ms: Long) { startedAt = android.os.SystemClock.uptimeMillis(); durationMs = ms; invalidateSelf() }
+    fun stop() { durationMs = 0; invalidateSelf() }
+
+    override fun onBoundsChange(b: android.graphics.Rect) {
+        val half = strokePx / 2
+        val r = RectF(b.left + half, b.top + half, b.right - half, b.bottom - half)
+        outline.reset(); outlineLen = 0f
+        if (r.width() <= 0 || r.height() <= 0) return
+        val rad = minOf(radiusPx, r.height() / 2, r.width() / 2)
+        outline.moveTo(r.centerX(), r.top)
+        outline.lineTo(r.right - rad, r.top); outline.arcTo(RectF(r.right - 2 * rad, r.top, r.right, r.top + 2 * rad), -90f, 90f)
+        outline.lineTo(r.right, r.bottom - rad); outline.arcTo(RectF(r.right - 2 * rad, r.bottom - 2 * rad, r.right, r.bottom), 0f, 90f)
+        outline.lineTo(r.left + rad, r.bottom); outline.arcTo(RectF(r.left, r.bottom - 2 * rad, r.left + 2 * rad, r.bottom), 90f, 90f)
+        outline.lineTo(r.left, r.top + rad); outline.arcTo(RectF(r.left, r.top, r.left + 2 * rad, r.top + 2 * rad), 180f, 90f)
+        outline.lineTo(r.centerX(), r.top)
+        measure.setPath(outline, false); outlineLen = measure.length
+    }
+
+    override fun draw(canvas: Canvas) {
+        if (outlineLen <= 0f || durationMs <= 0) return
+        canvas.drawPath(outline, track)
+        val p = progress
+        part.reset()
+        if (measure.getSegment(0f, outlineLen * p, part, true)) canvas.drawPath(part, fill)
+        if (p < 1f) invalidateSelf()            // kolejna klatka tylko w trakcie odliczania
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
+    @Deprecated("Deprecated in Java") override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+}

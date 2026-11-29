@@ -138,7 +138,7 @@ object Scores {
         val sorted = wanted.distinctBy { it.id }.sortedWith(compareBy({ when (it.state) { State.LIVE -> 0; State.PRE -> 1; State.POST -> 2 } }, { if (it.state == State.POST) -it.order else 0 }, { it.start }))
         val now = System.currentTimeMillis()
         // gole wykrywane tu, przy każdym pobraniu (menu główne, przewodnik, odtwarzacz) – nie giną, gdy wyniki pobrał inny ekran
-        if (prev.isNotEmpty() && now - prevAt < 30 * 60_000) queueGoals(goalMatches(prev, sorted), now)
+        if (prev.isNotEmpty() && now - prevAt < 30 * 60_000) { forgetRevoked(prev, sorted); queueGoals(goalMatches(prev, sorted), now) }
         last = sorted; lastAt = now
         liveByChannel = buildLive(sorted); liveBuiltAt = now
         sorted
@@ -162,6 +162,16 @@ object Scores {
 
     private fun queueGoals(ms: List<Match>, now: Long) = synchronized(goalQueue) {
         for (m in ms) if (announced.add("${m.id}:${(m.hs ?: 0) + (m.aws ?: 0)}")) goalQueue += m to now
+    }
+
+    /** (7.32) Bramka cofnięta (np. VAR): stany powyżej bieżącej liczby bramek zapomniane – ponowny gol znowu zostanie zgłoszony. */
+    private fun forgetRevoked(before: List<Match>, now: List<Match>) = synchronized(goalQueue) {
+        val prev = before.associateBy { it.id }
+        for (m in now) {
+            val p = prev[m.id] ?: continue
+            val t = (m.hs ?: 0) + (m.aws ?: 0); val pt = (p.hs ?: 0) + (p.aws ?: 0)
+            if (t < pt) for (k in t + 1..pt) announced.remove("${m.id}:$k")
+        }
     }
 
     /** Nowe gole do pokazania (najwyżej sprzed [maxAgeMs]); kolejka jest opróżniana. */

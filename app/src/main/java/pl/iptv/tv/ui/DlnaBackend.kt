@@ -34,13 +34,17 @@ class DlnaBackend : CastHub.Backend {
         fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
         /** Metadane DIDL-Lite (tytuł, klasa, protokół http-get z typem MIME). */
-        fun didl(m: CastHub.Media, url: String, mime: String): String {
+        fun didl(m: CastHub.Media, url: String, mime: String, srt: String? = null): String {
             val cls = if (mime.startsWith("audio")) "object.item.audioItem.musicTrack" else "object.item.videoItem"
             return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
                 "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"0\" parentID=\"-1\" restricted=\"1\">" +
                 "<dc:title>${esc(m.title)}</dc:title><upnp:class>$cls</upnp:class>" +
                 (if (m.image.startsWith("http")) "<upnp:albumArtURI>${esc(m.image)}</upnp:albumArtURI>" else "") +
-                "<res protocolInfo=\"http-get:*:$mime:*\">${esc(url)}</res></item></DIDL-Lite>"
+                "<res protocolInfo=\"http-get:*:$mime:*\">${esc(url)}</res>" +
+                // (7.32) napisy zewnętrzne: zasób text/srt + CaptionInfoEx (odbiorniki Samsung / LG i część odtwarzaczy DLNA)
+                (if (srt != null) "<res protocolInfo=\"http-get:*:text/srt:*\">${esc(srt)}</res>" +
+                    "<sec:CaptionInfoEx xmlns:sec=\"http://www.sec.co.kr/\" sec:type=\"srt\">${esc(srt)}</sec:CaptionInfoEx>" else "") +
+                "</item></DIDL-Lite>"
         }
 
         fun ms(t: String?): Long {
@@ -153,7 +157,9 @@ class DlnaBackend : CastHub.Backend {
             try {
                 current = r; sawPlaying = false; paused = false; lastPos = media.positionMs
                 runCatching { av("Stop") }
-                val meta = esc(didl(media, media.url, mime))
+                lastMedia = media; lastMime = mime; lastDevice = device
+                val srt = media.activeSub?.let { CastProxy.subtitleUrl(it, vtt = false) }
+                val meta = esc(didl(media, media.url, mime, srt))
                 av("SetAVTransportURI", "<CurrentURI>${esc(media.url)}</CurrentURI><CurrentURIMetaData>$meta</CurrentURIMetaData>")
                 Thread.sleep(PLAY_DELAY_MS)
                 try { av("Play", "<Speed>1</Speed>") } catch (_: Exception) { Thread.sleep(PLAY_RETRY_MS); av("Play", "<Speed>1</Speed>") }
@@ -186,6 +192,24 @@ class DlnaBackend : CastHub.Backend {
         val r = current ?: return
         io.execute { runCatching { soap(r.avControl, AV, "Stop", "<InstanceID>0</InstanceID>") } }
         current = null
+    }
+
+    // (7.32) napisy zewnętrzne w pilocie: wybór = ponowne wczytanie materiału z nowymi napisami od bieżącej pozycji
+    // (DLNA nie ma polecenia zmiany napisów w trakcie); ścieżki audio pliku – tylko pilotem / menu samego odbiornika
+    private var lastMedia: CastHub.Media? = null
+    private var lastMime = ""
+    private var lastDevice: CastHub.Device? = null
+    override fun tracks(type: Int): List<CastHub.Track> {
+        val m = lastMedia ?: return emptyList()
+        if (type != CastHub.TRACK_TEXT) return emptyList()
+        return m.subs.mapIndexed { i, s -> CastHub.Track(i.toLong(), s.label, s.url == m.activeSub) }
+    }
+    override fun selectTrack(type: Int, id: Long?) {
+        val m = lastMedia ?: return; val d = lastDevice ?: return; val back = cb ?: return
+        if (type != CastHub.TRACK_TEXT) return
+        val sub = id?.let { m.subs.getOrNull(it.toInt()) }
+        if (sub?.url == m.activeSub) return
+        cast(d, m.copy(activeSub = sub?.url, positionMs = lastPos), lastMime, back)
     }
 
     override fun positionMs(): Long = lastPos

@@ -40,14 +40,17 @@ object Dialogs {
     }
 
     /** Wybór, który zostaje otwarty: każda zmiana działa od razu, „Gotowe”/WSTECZ zamyka. */
-    fun choiceLive(a: Activity, title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit): AlertDialog {
+    fun choiceLive(a: Activity, title: String, options: List<String>, selected: Int, positive: String = "Gotowe", neutral: String? = null, onPick: (Int) -> Unit): AlertDialog {
         lateinit var d: AlertDialog
         d = Ui.dialog(a).setTitle(title)
             // bez ponownego stylowania okna – rozmiar i położenie zostają (wcześniej okno „skakało” po każdym wyborze)
             .setSingleChoiceItems(options.toTypedArray(), selected) { _, w -> onPick(w); d.listView?.let { lv -> lv.setItemChecked(w, true); lv.invalidateViews()
                 lv.post { for (i in 0 until lv.childCount) lv.getChildAt(i).refreshDrawableState() } } }
-            .setPositiveButton("Gotowe", null).create()
+            .setPositiveButton(positive, null).apply { if (neutral != null) setNeutralButton(neutral, null) }.create()
         d.show()
+        // (7.32) dwa długie przyciski układają się jeden pod drugim – lista ograniczona do połowy ekranu, żeby oba były widoczne
+        // (inaczej okno oddaje liście całą wysokość, a drugi przycisk jest ucięty)
+        if (neutral != null) d.listView?.let { lv -> lv.layoutParams = lv.layoutParams.apply { height = (a.resources.displayMetrics.heightPixels * 0.48f).toInt() } }
         // okno z boku – podgląd zmian zostaje widoczny
         d.window?.decorView?.post { val w = d.window ?: return@post
             val dm = a.resources.displayMetrics

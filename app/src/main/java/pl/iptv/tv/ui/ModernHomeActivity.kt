@@ -228,6 +228,13 @@ class ModernHomeActivity : BaseActivity() {
         }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { tick(); delay(2_000) } } }
         if (v2) startV2()
+        // (7.32) Nowoczesny (v1): katalog VOD z list M3U obserwowany tak samo – pozycja „VOD” w pasku nawigacji
+        else lifecycleScope.launch {
+            runCatching { pl.iptv.tv.data.VodLibrary.current() }
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                pl.iptv.tv.data.VodLibrary.catalog.collect { vodPending = pl.iptv.tv.data.Repository.vodPending(); vodCat = it }
+            }
+        }
         if (intent?.getBooleanExtra(EXTRA_OPTIONS, false) == true) openOptions()
     }
 
@@ -1073,6 +1080,8 @@ class ModernHomeActivity : BaseActivity() {
             Spacer(Modifier.height(if (dims.compact) 4.dp else 10.dp))
             // (7.5) zaznaczenie sekcji – podgląd jej rzędów; OK / dotknięcie – od razu ta zakładka (Domek – kursor na „Ostatnio oglądane”)
             NAV.forEachIndexed { i, n -> RailItem("nav:s$i", n.icon, n.label, selected = section == i, onFocus = { schedulePreview(i) }) { openSection(i) } }
+            // (7.32) VOD z list M3U (filmy i seriale) – jak zakładka „VOD” w Nowoczesnym v2; widoczna, gdy lista ma VOD
+            if (vodTabShown) RailItem(NAV_VOD, X25Icons.PLAY, TAB_VOD) { startActivity(StremioActivity.vodIntent(this@ModernHomeActivity)) }
             Spacer(Modifier.weight(1f))
             RailItem("nav:settings", X25Action.SETTINGS, "Ustawienia") { X25Actions.run(this@ModernHomeActivity, X25Action(X25Action.SETTINGS)) }
             // launcher: ekran główny się nie zamyka – bez „Wyjścia”
@@ -1831,7 +1840,7 @@ class ModernHomeActivity : BaseActivity() {
         /** Klucze fokusu górnego paska (`t:*`). */
         const val TOP_PREFIX = "t:"
         /** (v2) Sekcja VOD pulpitu (Start 0, Telewizja 1, STube 2, Stremio 3). */
-        const val SECTION_VOD = 5; const val TOP_HOME = "t:home"; const val TAB_HOME = "Start"
+        const val SECTION_VOD = 5; const val TOP_HOME = "t:home"; const val TAB_HOME = "Start"; const val NAV_VOD = "nav:vod"
         const val TOP_LIVE = "t:live"; const val TOP_STUBE = "t:stube"; const val TOP_STREMIO = "t:stremio"; const val TOP_VOD = "t:vod"
         const val TOP_SEARCH = "t:search"; const val TOP_REMINDERS = "t:reminders"; const val TOP_SETTINGS = "t:settings"; const val TOP_PROFILE = "t:profile"
         const val APP_NAME = "D-iptv Player"

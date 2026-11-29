@@ -115,11 +115,23 @@ class GoogleCastBackend : CastHub.Backend {
             if (media.subtitle.isNotBlank()) putString(MediaMetadata.KEY_SUBTITLE, media.subtitle)
             if (media.image.startsWith("http")) addImage(WebImage(Uri.parse(media.image)))
         }
+        // (7.32) napisy zewnętrzne (wtyczki Stremio) jako ścieżki tekstowe WebVTT z proxy; włączone lokalnie – aktywne od startu
+        wantAudio = media.audioLang
+        var activeText: Long? = null
+        val texts = media.subs.take(MAX_TEXT_TRACKS).mapIndexedNotNull { i, s ->
+            val u = CastProxy.subtitleUrl(s.url, vtt = true) ?: return@mapIndexedNotNull null
+            val id = TEXT_ID_BASE + i
+            if (s.url == media.activeSub) activeText = id
+            com.google.android.gms.cast.MediaTrack.Builder(id, com.google.android.gms.cast.MediaTrack.TYPE_TEXT)
+                .setSubtype(com.google.android.gms.cast.MediaTrack.SUBTYPE_SUBTITLES)
+                .setContentId(u).setContentType("text/vtt").setName(s.label).setLanguage(langTag(s.lang)).build()
+        }
         val info = MediaInfo.Builder(media.url)
             .setStreamType(if (media.live) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED)
-            .setContentType(mime).setMetadata(meta).build()
+            .setContentType(mime).setMetadata(meta).apply { if (texts.isNotEmpty()) setMediaTracks(texts) }.build()
         val req = MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true)
-            .apply { if (!media.live && media.positionMs > 0) setCurrentTime(media.positionMs) }.build()
+            .apply { if (!media.live && media.positionMs > 0) setCurrentTime(media.positionMs) }
+            .apply { activeText?.let { setActiveTrackIds(longArrayOf(it)) } }.build()
         loading = true
         c.load(req).setResultCallback { r ->
             loading = false
@@ -172,6 +184,10 @@ class GoogleCastBackend : CastHub.Backend {
 
     /** Po wczytaniu: jawnie aktywna ścieżka audio (AAC, jeśli jest – AC3 / E-AC3 / MP2 często bez dźwięku na odbiorniku); raz na materiał. */
     @Volatile private var pickAudio = false
+    /** (7.32) Język audio wybrany lokalnie przed przesłaniem ([CastHub.Media.audioLang]). */
+    @Volatile private var wantAudio = ""
+    private fun langTag(l: String) = when (l.lowercase().take(3)) { "pol", "pl" -> "pl"; "eng", "en" -> "en"; "" -> "und"; else -> l.lowercase().take(2) }
+    companion object { const val TEXT_ID_BASE = 1000L; const val MAX_TEXT_TRACKS = 12 }
 
     private fun activateDefaultAudio() {
         val c = client ?: return
@@ -179,8 +195,11 @@ class GoogleCastBackend : CastHub.Backend {
         if (tracks.isEmpty()) return
         pickAudio = false
         val active = c.mediaStatus?.activeTrackIds?.toSet().orEmpty()
-        if (tracks.any { it.id in active }) return
-        val pick = tracks.firstOrNull { (it.contentType.orEmpty() + it.name.orEmpty()).contains("mp4a", true) || it.name.orEmpty().contains("aac", true) } ?: tracks.first()
+        // (7.32) najpierw język wybrany lokalnie przed przesłaniem (np. polski), potem AAC, potem pierwsza
+        val lang = wantAudio.lowercase().take(2)
+        val byLang = if (lang.isBlank()) null else tracks.firstOrNull { it.language.orEmpty().lowercase().startsWith(lang) || it.name.orEmpty().lowercase().let { n -> n.startsWith(lang) || (lang == "pl" && "pol" in n) } }
+        val pick = byLang ?: tracks.firstOrNull { (it.contentType.orEmpty() + it.name.orEmpty()).contains("mp4a", true) || it.name.orEmpty().contains("aac", true) } ?: tracks.first()
+        if (pick.id in active || (byLang == null && tracks.any { it.id in active })) return
         val texts = c.mediaStatus?.activeTrackIds?.filter { id -> tracks.none { it.id == id } }.orEmpty()
         runCatching { c.setActiveMediaTracks((texts + pick.id).toLongArray()) }
     }

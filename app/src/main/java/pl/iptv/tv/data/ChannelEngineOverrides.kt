@@ -135,6 +135,18 @@ object ChannelEngineOverrides {
         persist(); AudioDelay.refresh()
     }
 
+    /**
+     * (7.32) „Zastosuj dla wszystkich kanałów”: wartość globalna (`Prefs.audioDelayMs`) + usunięcie przesunięć zapisanych osobno
+     * dla kanałów (inaczej kanał z własnym zapisem dalej grałby po swojemu). Pozostałe ustawienia „Silnik kanału” bez zmian.
+     */
+    fun setDelayForAll(ms: Int) {
+        load(); delays.clear()
+        map.entries.toList().forEach { e -> if (e.value.audioDelayMs != ChannelEngineConfig.DELAY_DEFAULT) {
+            val c = e.value.copy(audioDelayMs = ChannelEngineConfig.DELAY_DEFAULT); map[e.key] = c; if (e.key == activeKey) active = c } }
+        runCatching { Prefs.audioDelayMs = ms }
+        persist(); AudioDelay.refresh()
+    }
+
     /** Zapis dla kanału – zastępuje poprzedni wpis tego kanału. */
     fun put(ch: Channel, cfg: ChannelEngineConfig) {
         load(); val k = keyFor(ch); map[k] = cfg

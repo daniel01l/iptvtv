@@ -50,6 +50,9 @@ class PlayerActivity : BaseActivity() {
     companion object {
         /** (7.28) Pierwsza pozycja menu bocznego (◄◄) w motywach Nowoczesny – powrót na pulpit START (jak WSTECZ). */
         const val DASHBOARD_LABEL = "Pulpit"
+        /** (7.32) Czas powiadomienia o golu (ms) – tyle ładuje się jego obramowanie; zapas na zawieszony stan. */
+        const val GOAL_MS = 6000L
+        const val GOAL_STUCK_MS = 1500L
         /** (7.28) Najwięcej kanałów na liście pilota Cast (wokół bieżącego). */
         const val CAST_LIST_MAX = 400
         /** (v2) Tag pigułki parametrów strumienia w pasku informacji „Obsidian Glass”. */
@@ -492,6 +495,7 @@ class PlayerActivity : BaseActivity() {
     override fun onStop() {
         super.onStop()
         handler.removeCallbacksAndMessages(null)
+        resetGoalBox()                   // (7.32) bez zawieszonego powiadomienia o golu po powrocie
         recentScheduled = false
         osd?.hide()                      // (7.17) ukryty OSD – pętla postępu zatrzymana
         CastHub.detach(this)
@@ -907,7 +911,12 @@ class PlayerActivity : BaseActivity() {
             showOverlay(); return
         }
         // z LibVLC / zewnętrznego: Media3 był zwolniony (Playback.stop) – nowy odtwarzacz i słuchacz przed startem
-        if (engines.current != PlayerKind.MEDIA3) { engines.switchTo(PlayerKind.MEDIA3); Playback.removeListener(listener); initPlayer() }
+        // (7.32) nowy odtwarzacz od razu na widoku obrazu – dawniej bez powierzchni (archiwum / powrót z LibVLC w trakcie sesji:
+        // sam dźwięk albo błąd odtwarzania; widok podłączał dopiero onResume)
+        if (engines.current != PlayerKind.MEDIA3) {
+            engines.switchTo(PlayerKind.MEDIA3); Playback.removeListener(listener); initPlayer()
+            ensureSurfaceType(); Playback.reattach(playerView)
+        }
         val started = Playback.play(this, ch, url, force = keepRetries)
         // (7.29+) AFR kanału: ten sam strumień gra dalej – tryb od razu; nowy strumień bez AFR – powrót do trybu domyślnego
         // (z kanału 50 Hz), nowy z AFR – tryb po odczycie klatek (onTracksChanged)
@@ -1938,10 +1947,11 @@ class PlayerActivity : BaseActivity() {
         if (hadFocus) scoresList.post { scoresList.focusPosition(0) }
     }
 
-    private fun refreshScores() {
-        if (scoresJob?.isActive == true) return
+    private fun refreshScores(then: (() -> Unit)? = null) {
+        if (scoresJob?.isActive == true) { then?.invoke(); return }
         scoresJob = lifecycleScope.launch {
             val r = runCatching { pl.iptv.tv.data.Scores.fetch() }
+            then?.invoke()
             r.onSuccess { now ->
                 // wszystkie nowe gole (także wykryte przez inny ekran), po kolei
                 showGoals(pl.iptv.tv.data.Scores.takeGoals())
@@ -1957,12 +1967,21 @@ class PlayerActivity : BaseActivity() {
     private val scoresTick: Runnable = object : Runnable {
         override fun run() {
             if (!Prefs.scoresEnabled || pl.iptv.tv.data.Scores.follows.isEmpty()) return
-            refreshScores()
-            val now = System.currentTimeMillis(); val S = pl.iptv.tv.data.Scores
-            val live = S.last.any { it.state == MState.LIVE }
-            val soon = S.last.any { it.state == MState.PRE && it.start - now < 15 * 60_000 }
-            handler.postDelayed(this, when { scoresOpen || live -> Prefs.scoreRefresh * 1000L; soon -> 60_000L; else -> 600_000L })
+            // (7.32) następne odświeżenie planowane PO pobraniu, ze świeżych wyników – dawniej z poprzedniego stanu: po starcie
+            // aplikacji (brak wyników) odtwarzacz czekał 10 min, choć mecz już trwał – gole z tego czasu nie były zgłaszane
+            val tick = this
+            refreshScores {
+                handler.removeCallbacks(tick)
+                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) handler.postDelayed(tick, scoresDelayMs())
+            }
         }
+    }
+    /** Odstęp do następnego odświeżenia wyników (ms) – wg bieżącego stanu meczów. */
+    private fun scoresDelayMs(now: Long = System.currentTimeMillis()): Long {
+        val S = pl.iptv.tv.data.Scores
+        val live = S.last.any { it.state == MState.LIVE }
+        val soon = S.last.any { it.state == MState.PRE && it.start - now < 15 * 60_000 }
+        return when { scoresOpen || live -> Prefs.scoreRefresh.coerceAtLeast(10) * 1000L; soon -> 60_000L; else -> 600_000L }
     }
 
     /** Gole czekające na pokazanie – kilka bramek naraz wyświetla się po kolei, nie tylko pierwsza. */
@@ -1970,10 +1989,26 @@ class PlayerActivity : BaseActivity() {
     private val goalBox by lazy { findViewById<View>(R.id.goalBox) }
     /** Jeden stały Runnable: kolejny gol przedłuża wyświetlanie (wcześniej ukrycie pierwszego chowało też następny po chwili). */
     private val goalHide = Runnable { hideGoal() }
-    private val goalShowing get() = goalBox.visibility == View.VISIBLE
+    /**
+     * (7.32) Powiadomienie na ekranie – z czasu końca, nie z samej widoczności widoku: przerwane chowanie (wyjście z ekranu,
+     * anulowana animacja) zostawiało widok „widoczny” i blokowało wszystkie następne gole do ponownego otwarcia odtwarzacza.
+     */
+    private var goalUntil = 0L
+    private val goalShowing get() = goalBox.visibility == View.VISIBLE && android.os.SystemClock.uptimeMillis() < goalUntil + GOAL_STUCK_MS
+    private var goalBorder: CountdownBorder? = null
+    /** Liczba pokazanych powiadomień o golu (testy). */
+    var goalsShown = 0; private set
+    val goalProgress get() = goalBorder?.progress ?: 0f
+
+    /** Wyjście z ekranu: powiadomienie schowane od razu (bez zawieszonego stanu); gole z kolejki pokażą się po powrocie. */
+    private fun resetGoalBox() {
+        goalBox.animate().cancel(); goalBorder?.stop()
+        goalBox.visibility = View.GONE; goalBox.alpha = 1f; goalBox.translationY = 0f; goalBox.scaleX = 1f; goalBox.scaleY = 1f
+        goalUntil = 0
+    }
 
     private fun showGoals(ms: List<pl.iptv.tv.data.Scores.Match>) {
-        if (!Prefs.scoreGoalAlerts || !Prefs.scoresEnabled || ms.isEmpty()) return
+        if (!Prefs.scoreGoalAlerts || !Prefs.scoresEnabled) return
         // ten sam mecz w kolejce – zostaje najnowszy stan
         ms.forEach { m -> pendingGoals.removeAll { it.id == m.id }; pendingGoals.addLast(m) }
         if (!goalShowing) nextGoal()
@@ -1994,8 +2029,15 @@ class PlayerActivity : BaseActivity() {
         listOf(findViewById<ImageView>(R.id.goalHome) to m.homeLogo, findViewById<ImageView>(R.id.goalAway) to m.awayLogo).forEach { (iv, url) ->
             if (url.isBlank()) { iv.setImageDrawable(null); iv.visibility = View.GONE } else { iv.visibility = View.VISIBLE; iv.load(url) { crossfade(false); fitTo(iv, Ui.dp(40), Ui.dp(40)) } }
         }
-        box.background = Ui.surfaceBg(0xF0)
+        // (7.32) obramowanie-odliczanie (jak pigułka „Następne” w STube): pełne obramowanie = zniknięcie powiadomienia
+        val v2 = ModernV2.active
+        val radius = if (v2) pl.iptv.tv.ui.theme.ObsidianGlass.DIALOG_RADIUS_DP else maxOf(Ui.preset.radius, 12)
+        val border = CountdownBorder(Ui.dp(radius).toFloat(), Ui.dp(3).toFloat(), if (v2) 0xFF38BDF8.toInt() else Ui.accent)
+        goalBorder = border
+        box.background = android.graphics.drawable.LayerDrawable(arrayOf(Ui.surfaceBg(0xF0, radius), border))
         box.elevation = Ui.dp(12).toFloat()                 // nad panelami i listą kanałów
+        border.start(GOAL_MS)
+        goalUntil = android.os.SystemClock.uptimeMillis() + GOAL_MS; goalsShown++
         handler.removeCallbacks(goalHide)
         box.animate().cancel()
         box.visibility = View.VISIBLE
@@ -2005,17 +2047,20 @@ class PlayerActivity : BaseActivity() {
             box.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(340)
                 .setInterpolator(android.view.animation.OvershootInterpolator(1.1f)).withLayer().start()
         }
-        handler.postDelayed(goalHide, 6000)
+        handler.postDelayed(goalHide, GOAL_MS)
     }
 
     private fun hideGoal() {
         val box = goalBox
         handler.removeCallbacks(goalHide)
+        goalUntil = 0
         if (box.visibility != View.VISIBLE) { nextGoal(); return }
         box.animate().cancel()
         if (Ui.anim == 0) { box.visibility = View.GONE; nextGoal(); return }
-        box.animate().alpha(0f).translationY(-Ui.dp(32).toFloat()).setDuration(220).withLayer()
-            .withEndAction { box.visibility = View.GONE; box.alpha = 1f; box.translationY = 0f; nextGoal() }.start()
+        // koniec chowania także wtedy, gdy animacja zostanie przerwana (withEndAction nie działa przy anulowaniu)
+        val done = Runnable { if (goalUntil == 0L) { box.animate().cancel(); box.visibility = View.GONE; box.alpha = 1f; box.translationY = 0f; nextGoal() } }
+        box.animate().alpha(0f).translationY(-Ui.dp(32).toFloat()).setDuration(220).withLayer().start()
+        handler.postDelayed(done, 260)
     }
 
     private fun matchDetails(m: pl.iptv.tv.data.Scores.Match, reveal: Boolean = false) {
@@ -2361,6 +2406,14 @@ class PlayerActivity : BaseActivity() {
         override fun next(): Boolean { if (list.size < 2) return false; zap(1); return true }
         override fun previous(): Boolean { if (list.size < 2) return false; zap(-1); return true }
         override val itemsTitle: String get() = "Kanały"
+        // (7.32) klawiatura cyfr pilota: numer kanału z bieżącej listy (jak wpisanie numeru pilotem TV)
+        override val hasNumbers: Boolean get() = !isCatchup
+        override fun number(n: Int): Boolean {
+            val i = list.indexOfFirst { it.number == n }
+            if (i < 0) return false
+            if (i != pos) zap(i - pos)
+            return true
+        }
         override fun items(): List<CastHub.Item> {
             val from = (pos - CAST_LIST_MAX / 2).coerceAtLeast(0); val to = minOf(list.size, from + CAST_LIST_MAX)
             return (from until to).map { i -> val c = list[i]; CastHub.Item("${c.number}. ${c.name}", i == pos) { if (i != pos) zap(i - pos) } }
@@ -2518,11 +2571,17 @@ class PlayerActivity : BaseActivity() {
         ch?.let { pl.iptv.tv.data.AudioDelay.bindKey(pl.iptv.tv.data.ChannelEngineOverrides.keyFor(it)) }
         val values = ChannelEngineDialog.delaySteps(saved)
         var picked = saved
-        val d = Dialogs.choiceLive(this, "Synchronizacja dźwięku", values.map { delayLabel(it) }, values.indexOf(saved).coerceAtLeast(0)) { i ->
+        val d = Dialogs.choiceLive(this, "Synchronizacja dźwięku", values.map { delayLabel(it) }, values.indexOf(saved).coerceAtLeast(0),
+            positive = "Zastosuj dla tego kanału", neutral = "Zastosuj dla wszystkich kanałów") { i ->
             picked = values[i]; pl.iptv.tv.data.AudioDelay.preview(picked)
         }
         d.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.setOnClickListener {
             if (ch != null) pl.iptv.tv.data.ChannelEngineOverrides.setDelay(ch, picked) else Prefs.audioDelayMs = picked
+            pl.iptv.tv.data.AudioDelay.endPreview(); d.dismiss()
+        }
+        // (7.32) wszystkie kanały: wartość globalna, zapisy poszczególnych kanałów usunięte
+        d.getButton(android.content.DialogInterface.BUTTON_NEUTRAL)?.setOnClickListener {
+            pl.iptv.tv.data.ChannelEngineOverrides.setDelayForAll(picked)
             pl.iptv.tv.data.AudioDelay.endPreview(); d.dismiss()
         }
         d.setOnCancelListener { pl.iptv.tv.data.AudioDelay.endPreview() }

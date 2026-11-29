@@ -562,9 +562,24 @@ class StremioDetailActivity : BaseActivity() {
         sourcesJob = lifecycleScope.launch {
             if (delayMs > 0) kotlinx.coroutines.delay(delayMs)
             sourcesPending = false
+            // (7.32) ten sam tytuł w liście M3U (katalog VOD, bez sieci) – grupa „Lista” pod rozdzielczościami
+            sourceAdapter.listStreams = emptyList()
+            val v = meta?.videos?.firstOrNull { it.id == vid }
+            val names = listOfNotNull(meta?.name, intent.getStringExtra(EXTRA_NAME)).filter { it.isNotBlank() }.distinct()
+            val list = withContext(Dispatchers.Default) {
+                runCatching {
+                    pl.iptv.tv.data.M3uVod.listSources(pl.iptv.tv.data.VodLibrary.current(), names, meta?.releaseInfo.orEmpty(),
+                        v?.season ?: 0, v?.episode ?: 0, series = meta?.isSeries == true, polishName = meta?.name.orEmpty())
+                }.getOrDefault(emptyList())
+            }
+            if (videoId != vid) return@launch
+            sourceAdapter.listStreams = list
             val addons = StremioStore.enabledAddons().filter { it.supports("stream", streamType, vid) }
             if (addons.isEmpty()) {
-                groups = emptyList(); sourceAdapter.set(emptyList(), "Brak włączonych wtyczek ze źródłami dla tego tytułu. Włącz je w Stremio → 🧩 Wtyczki."); return@launch
+                groups = emptyList()
+                if (list.isNotEmpty()) sourceAdapter.set(emptyList(), null)
+                else sourceAdapter.set(emptyList(), "Brak włączonych wtyczek ze źródłami dla tego tytułu. Włącz je w Stremio → 🧩 Wtyczki.")
+                return@launch
             }
             groups = addons.map { StremioSourceGroup(it, emptyList(), loading = true) }
             sourceAdapter.set(groups, null)
@@ -774,6 +789,8 @@ class StremioDetailActivity : BaseActivity() {
         /** Rozwinięte grupy; null – jeszcze bez wyboru użytkownika ((7.7) wszystkie zwinięte, także 4K – OK rozwija). */
         private var expanded: MutableSet<String>? = null
         val expandedNow: Set<String> get() = expanded ?: emptySet()
+        /** (7.32) Źródła tego tytułu z listy M3U ([pl.iptv.tv.data.M3uVod.listSources]) – grupa „Lista”. */
+        @Volatile var listStreams: List<StremioStream> = emptyList()
 
         /** Czysta funkcja (bez dostępu do widoków): grupy rozdzielczości z polską wersją na górze każdej grupy, komunikaty. */
         fun prepare(gs: List<StremioSourceGroup>): SourcePrepared {
@@ -783,12 +800,14 @@ class StremioDetailActivity : BaseActivity() {
             val groups = all.groupBy { it.quality }
             val order = StremioStreams.QUALITY_ORDER + (groups.keys - StremioStreams.QUALITY_ORDER.toSet())
             // (7.18) w rozdzielczości: najpierw wtyczki, z których naprawdę oglądasz (≥ 10 % filmu), dalej polska wersja i kolejność wtyczki
-            val by = order.mapNotNull { q -> groups[q]?.let { l -> q to pl.iptv.tv.data.StremioAddonScores.order(l) } }
+            // (7.32) grupa „Lista” – ten sam tytuł w liście M3U (ostatnia, kolejność już ustalona: polska wersja pierwsza)
+            val by = order.mapNotNull { q -> groups[q]?.let { l -> q to pl.iptv.tv.data.StremioAddonScores.order(l) } } +
+                (if (listStreams.isNotEmpty()) listOf(pl.iptv.tv.data.M3uVod.LIST_GROUP to listStreams) else emptyList())
             val notes = buildList<SourceItem> {
                 // (7.11) błędy i przekroczenia czasu wtyczek są pomijane po cichu (bez komunikatów w trakcie wyszukiwania)
                 // (7.7) jeden, jednolity wiersz zamiast listy wczytywanych wtyczek
                 if (gs.any { it.loading }) add(SourceItem.Loading)
-                if (all.isEmpty() && gs.none { it.loading }) add(SourceItem.Note(if (raw.isNotEmpty()) "Są tylko źródła P2P (torrent) – nie są obsługiwane. Użyj wtyczki z debrid."
+                if (all.isEmpty() && listStreams.isEmpty() && gs.none { it.loading }) add(SourceItem.Note(if (raw.isNotEmpty()) "Są tylko źródła P2P (torrent) – nie są obsługiwane. Użyj wtyczki z debrid."
                     else "Brak źródeł dla tego tytułu we włączonych wtyczkach."))
             }
             return SourcePrepared(by, by.flatMap { it.second }, notes)

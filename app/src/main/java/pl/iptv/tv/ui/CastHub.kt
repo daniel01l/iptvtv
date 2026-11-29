@@ -38,7 +38,15 @@ object CastHub {
     data class Media(
         val url: String, val title: String, val subtitle: String = "", val mime: String? = null, val live: Boolean = false,
         val image: String = "", val positionMs: Long = 0, val headers: Map<String, String> = emptyMap(),
+        /** (7.32) Napisy zewnętrzne (wtyczki Stremio) – odbiornik dostaje je jako ścieżki tekstowe (WebVTT / SRT z [CastProxy]). */
+        val subs: List<Sub> = emptyList(),
+        /** Adres napisów włączonych lokalnie przed przesłaniem (null – wyłączone / wbudowane). */
+        val activeSub: String? = null,
+        /** Język ścieżki audio wybranej lokalnie („pl”, „pol”…) – odbiornik wybiera tę samą, jeśli zgłasza ścieżki. */
+        val audioLang: String = "",
     )
+    /** (7.32) Napisy zewnętrzne materiału: adres (SRT / VTT), kod języka, podpis w pilocie. */
+    data class Sub(val url: String, val lang: String, val label: String)
 
     /** Odtwarzanie lokalne ekranu, z którego przesyłamy. */
     interface Local {
@@ -51,6 +59,10 @@ object CastHub {
         /** (7.28) Lista do wyboru w pilocie (kanały, odcinki sezonu, kolejka) – wybór podmienia materiał w tej samej sesji. */
         fun items(): List<Item> = emptyList()
         val itemsTitle: String get() = "Lista"
+        /** (7.32) Live TV: przełączenie na kanał o numerze [n] (klawiatura cyfr pilota); false – brak takiego kanału / nie dotyczy. */
+        fun number(n: Int): Boolean = false
+        /** Pilot pokazuje klawiaturę cyfr. */
+        val hasNumbers: Boolean get() = false
     }
 
     /** (7.28) Pozycja listy pilota Cast. */

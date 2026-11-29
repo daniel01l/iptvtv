@@ -1,6 +1,6 @@
 {
-  "versionCode": 91,
-  "versionName": "7.31",
+  "versionCode": 92,
+  "versionName": "7.32",
   "apk": "D-iptv-Player.apk",
-  "notes": "Fix: Live TV on the Auto (Media3) / Media3 player starts again (in 7.30 only LibVLC worked). From 7.30: huge playlists (Live TV + VOD + series) load without freezing, Xtream player_api, choice Live TV / VOD, Live TV player choice with built-in LibVLC, per-channel audio delay. / Poprawka: Live TV na odtwarzaczu Auto (Media3) / Media3 znowu startuje (w 7.30 dzialal tylko LibVLC). Z 7.30: ogromne listy (Live TV + VOD + seriale) bez zawieszania, Xtream player_api, wybor Live TV / VOD, wybor odtwarzacza Live TV z wbudowanym LibVLC, przesuniecie dzwieku osobno dla kanalu."
+  "notes": "Live TV channels (Media3) start as fast as in 7.29 again. Audio delay: apply to this channel / to all channels. Add-list wizard no longer blocks or freezes on huge playlists. Goal notification always shows, with a loading border. Catch-up works with LibVLC. Cast remote: tidy buttons, stays above the bottom bar, channel number keypad, subtitles from add-ons on the receiver. VOD: search window with filters (genre, year, Polish audio / subtitles), genre grid, VOD in the v1 theme, playlist sources in Stremio. / Kanaly Live TV (Media3) znowu startuja tak szybko jak w 7.29. Przesuniecie dzwieku: dla tego kanalu / dla wszystkich. Kreator dodawania listy nie blokuje sie i nie zawiesza przy ogromnej liscie. Powiadomienie o bramce zawsze, z ladujacym sie obramowaniem. Archiwum dziala z LibVLC. Pilot przesylania: rowne przyciski, nad dolna belka, klawiatura numeru kanalu, napisy z wtyczek na odbiorniku. VOD: okno wyszukiwania z filtrami (gatunek, rok, polski dzwiek / napisy), siatka gatunkow, VOD w motywie v1, zrodla z listy w Stremio."
 }

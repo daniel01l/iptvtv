@@ -796,10 +796,17 @@ object Playback {
     private val avPeriod = androidx.media3.common.Timeline.Period()
     /** Ostatnia wyświetlana klatka (czas okresu) – wątek odtwarzania, bez alokacji. */
     private val avFrames = androidx.media3.exoplayer.video.VideoFrameMetadataListener { pts, _, _, _ -> avPtsUs = pts; avPtsAtNs = System.nanoTime() }
-    /** Błąd synchronizacji ujścia dźwięku (np. nieciągłość znaczników) – resync zegara. */
+    /**
+     * Błąd ujścia dźwięku – tylko licznik i dziennik. (7.32) Dawniej (7.30–7.31) każdy taki błąd robił resync (przewinięcie w
+     * miejscu), a nieciągłość znaczników dźwięku jest na kanałach IPTV zwykła tuż po starcie: strumień bez przewijania łączył się
+     * wtedy od nowa i kanał ruszał wyraźnie później niż w 7.29. Ujście samo wyrównuje zegar po nieciągłości – resync zostaje
+     * wyłącznie dla mierzonego opóźnienia obrazu ([checkAvSync], po [AV_GRACE_MS] od startu).
+     */
+    @Volatile var audioSinkErrors = 0; private set
     private val avErrors = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
         override fun onAudioSinkError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioSinkError: Exception) {
-            main.post { player?.let { if (it.isCurrentMediaItemLive) requestAvResync(it, "błąd synchronizacji dźwięku: ${audioSinkError.javaClass.simpleName}") } }
+            audioSinkErrors++
+            android.util.Log.i("Playback", "ujście dźwięku: ${audioSinkError.javaClass.simpleName} (bez resyncu)")
         }
     }
 

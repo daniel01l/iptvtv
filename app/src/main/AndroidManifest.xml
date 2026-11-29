@@ -102,6 +102,7 @@
         <activity android:name=".ui.GuideActivity" android:screenOrientation="behind" />
         <!-- Stremio: tablica i wyszukiwarka, szczegóły ze źródłami, wtyczki, odtwarzacz -->
         <activity android:name=".ui.StremioActivity" android:screenOrientation="behind" android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity android:name=".ui.VodSearchActivity" android:screenOrientation="behind" android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity android:name=".ui.StremioDetailActivity" android:screenOrientation="behind" />
         <activity android:name=".ui.StremioAddonsActivity" android:screenOrientation="behind" />
         <!-- (7.5) obraz w obrazie na telefonach / tabletach (pływające okno, film gra dalej) -->

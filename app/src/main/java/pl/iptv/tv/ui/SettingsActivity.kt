@@ -1859,7 +1859,7 @@ class SettingsActivity : BaseActivity() {
         toast("Wczytywanie listy „${p.name}”…")
         lifecycleScope.launch {
             try {
-                val n = Repository.switchPlaylist(p.id, ::logProgressAlways) { live, vod -> PlaylistLoadUi.chooseScope(this@SettingsActivity, live, vod) }
+                val n = Repository.switchPlaylist(p.id, ::logProgressAlways, choose = { live, vod -> PlaylistLoadUi.chooseScope(this@SettingsActivity, live, vod) })
                 toast("Aktywna lista: ${p.name} ($n kanałów)")
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (t: Throwable) {

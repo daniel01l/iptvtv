@@ -121,6 +121,15 @@ object M3uVod {
 
     fun yearOf(t: String): String = YEAR.find(t)?.groupValues?.get(1).orEmpty()
 
+    /**
+     * (7.32) Oznaczenia języka pozycji VOD z nazwy i grupy listy („Lektor PL”, „Dubbing PL”, „Audio PL”, „Napisy PL”, „PL”) –
+     * te same reguły co dla źródeł Stremio ([StremioStreams.polishTags]). Samo „PL” = polska wersja dźwiękowa (tak listy
+     * oznaczają lektora / dubbing); „Napisy PL” – tylko napisy.
+     */
+    fun langTags(c: Channel): List<String> = StremioStreams.polishTags(StremioStreams.tokens(c.name + " " + c.group))
+    fun hasPolishAudio(c: Channel): Boolean = langTags(c).any { it == "Lektor PL" || it == "Dubbing PL" || it == "Audio PL" || it == "PL" }
+    fun hasPolishSubs(c: Channel): Boolean = "Napisy PL" in langTags(c)
+
     /** Słowa usuwane z nazw gatunków (grupy w stylu „VOD | Filmy PL – Akcja”). */
     private val NOISE = setOf("vod", "film", "filmy", "movie", "movies", "serial", "seriale", "series", "tv", "show", "shows", "pl", "pol",
         "polska", "polskie", "polski", "eng", "en", "hd", "fhd", "uhd", "4k", "sd", "lektor", "napisy", "dubbing", "kino", "cinema", "nowości", "new", "all",
@@ -155,6 +164,35 @@ object M3uVod {
     /** Źródło odtwarzacza Stremio dla pozycji z listy (adres i nagłówki User-Agent / Referer kanału). */
     fun stream(c: Channel): StremioStream = StremioStream("Lista M3U", "m3u", name = "Lista M3U", title = c.name, url = c.url.substringBefore('|'),
         headers = buildMap { c.userAgent.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }; c.referrer.takeIf { it.isNotBlank() }?.let { put("Referer", it) } })
+
+    /** (7.32) Klucz porównania tytułów: bez jakości / roku, małe litery, bez znaków diakrytycznych i interpunkcji. */
+    fun matchKey(t: String): String = java.text.Normalizer.normalize(cleanTitle(t).lowercase().replace('ł', 'l'), java.text.Normalizer.Form.NFD)
+        .replace(Regex("""\p{M}+"""), "").replace(Regex("""[^a-z0-9]"""), "")
+
+    /** Nazwa grupy źródeł z listy M3U w szczegółach Stremio (ostatnia, po rozdzielczościach). */
+    const val LIST_GROUP = "Lista"
+
+    /**
+     * (7.32) Źródła tytułu Stremio z listy M3U: film – pozycje o tym samym tytule ([names] – nazwa polska i oryginalna; rok zgodny
+     * ±1, gdy oba znane), serial – odcinek [season] × [episode] seriali o tym tytule. Kolejność: najpierw z polskim dźwiękiem /
+     * napisami albo znalezione po polskiej (przetłumaczonej) nazwie [polishName], potem pozostałe. Seriale z API Xtream bez
+     * pobranych odcinków są pomijane (odcinki pobierane dopiero w module VOD).
+     */
+    fun listSources(cat: VodCatalog, names: List<String>, year: String = "", season: Int = 0, episode: Int = 0, series: Boolean = false,
+                    polishName: String = ""): List<StremioStream> {
+        val keys = names.map(::matchKey).filter { it.length >= 2 }.toSet()
+        if (keys.isEmpty() || cat.isEmpty) return emptyList()
+        val plKey = matchKey(polishName).takeIf { it.isNotEmpty() && names.map(::matchKey).distinct().size > 1 }
+        val y = year.take(4).toIntOrNull()
+        val hits: List<Pair<Channel, String>> = if (!series) keys.flatMap { k -> cat.moviesByKey[k].orEmpty().map { it to k } }
+            .filter { (m, _) -> val my = m.year.toIntOrNull(); y == null || my == null || kotlin.math.abs(my - y) <= 1 }.map { (m, k) -> m.channel to k }
+        else keys.flatMap { k -> cat.showsByKey[k].orEmpty().map { it to k } }.mapNotNull { (s, k) ->
+            s.episodes.firstOrNull { it.season == season && it.episode == episode }?.channel?.takeIf { Xtream.seriesId(it.url) == null }?.let { it to k }
+        }
+        return hits.distinctBy { it.first.url }
+            .sortedWith(compareBy({ (c, k) -> if (hasPolishAudio(c) || hasPolishSubs(c) || k == plKey) 0 else 1 }, { it.first.name.lowercase() }))
+            .map { (c, _) -> stream(c).copy(name = LIST_GROUP + (langTags(c).takeIf { it.isNotEmpty() }?.joinToString(", ", " • ") ?: "")) }
+    }
 
     /** „S1E2 · Tytuł odcinka”. */
     fun episodeLabel(e: Episode) = "S${e.season}E${e.episode}" + (e.title.takeIf { it.isNotBlank() && it != "Odcinek ${e.episode}" }?.let { " · $it" } ?: "")
@@ -195,6 +233,9 @@ object M3uVod {
 /** Filmy i seriale z listy M3U; [genres] – „Wszystkie”, gatunki alfabetycznie, „Pozostałe” na końcu. */
 data class VodCatalog(val movies: List<M3uVod.Movie> = emptyList(), val series: List<M3uVod.Show> = emptyList(), val version: Int = -1) {
     val isEmpty get() = movies.isEmpty() && series.isEmpty()
+    /** (7.32) Indeksy tytułów ([M3uVod.matchKey]) – wyszukiwanie pozycji listy dla tytułu Stremio; budowane przy pierwszym użyciu. */
+    val moviesByKey: Map<String, List<M3uVod.Movie>> by lazy { movies.groupBy { M3uVod.matchKey(it.title) } }
+    val showsByKey: Map<String, List<M3uVod.Show>> by lazy { series.groupBy { M3uVod.matchKey(it.title) } }
     private val byId: Map<String, Any> by lazy { HashMap<String, Any>().apply { movies.forEach { put(it.id, it) }; series.forEach { s -> put(s.id, s); s.episodes.forEach { put(it.id, it) } } } }
 
     /** Gatunki filtra dla [type] („movie” / „series” / null – oba). */

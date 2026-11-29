@@ -861,8 +861,19 @@ class StremioPlayerActivity : AppCompatActivity() {
         if (!::stream.isInitialized || stream.url.isBlank()) return null
         val name = intent.getStringExtra(EXTRA_NAME).orEmpty()
         return CastHub.Media(stream.url, name.ifBlank { stream.title }, label, live = false, image = intent.getStringExtra(EXTRA_POSTER).orEmpty(),
-            positionMs = player?.currentPosition ?: 0, headers = stream.headers)
+            positionMs = player?.currentPosition ?: 0, headers = stream.headers,
+            // (7.32) napisy z wtyczek (polskie pierwsze) i język wybranej ścieżki audio – odbiornik dostaje to samo, co grało lokalnie
+            subs = addonSubs.sortedWith(compareBy({ !StremioDecoders.isPolishSubtitle(it.lang) }, { it.lang })).take(12)
+                .map { CastHub.Sub(it.url, it.lang, StremioSubs.langName(it.lang) + (if (it.addon.isNotBlank()) "  ·  ${it.addon}" else "")) },
+            activeSub = externalSub?.url?.takeIf { !subsOff },
+            audioLang = selectedAudioLanguage())
     }
+
+    /** Język ścieżki audio grającej lokalnie („pl”, „pol”, „en”…); pusty – nieznany. */
+    private fun selectedAudioLanguage(): String = runCatching {
+        player?.currentTracks?.groups?.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it).language } }
+    }.getOrNull().orEmpty().let { if (it == "und") "" else it }
 
     private fun castClick() { CastHub.click(this, CastHub.Kind.STREMIO, castLocal) { castMedia() } }
     override fun onDestroy() { failureDialog?.dismiss(); releasePlayer(); handler.removeCallbacksAndMessages(null); super.onDestroy() }

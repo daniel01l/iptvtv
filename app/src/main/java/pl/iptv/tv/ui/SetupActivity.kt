@@ -369,20 +369,37 @@ class SetupActivity : BaseActivity() {
             "append" to "append (doklejany szablon)", "flussonic" to "Flussonic", "xc" to "Xtream Codes")
         choice("Typ archiwum dla kanałów bez informacji", types.map { it.second },
             { types.indexOfFirst { it.first == Prefs.catchupDefaultType }.coerceAtLeast(0) }) {
-            Prefs.catchupDefaultType = types[it].first; Playlists.captureActive(); Repository.reapply()
+            Prefs.catchupDefaultType = types[it].first; Playlists.captureActive(); reapplyInBackground()
         }
         if (Prefs.catchupDefaultType in listOf("default", "append")) row("Szablon", Prefs.catchupDefaultSource.ifBlank { "nie ustawiono" }) {
             Dialogs.input(this, "Szablon catch-up", Prefs.catchupDefaultSource, "?utc={utc}&lutc={lutc}") { v ->
-                Prefs.catchupDefaultSource = v; Playlists.captureActive(); Repository.reapply(); build()
+                Prefs.catchupDefaultSource = v; Playlists.captureActive(); reapplyInBackground(); build()
             }
         }
         if (Prefs.catchupDefaultType.isNotBlank()) {
             val days = listOf(1, 2, 3, 5, 7, 14)
             choice("Długość archiwum", days.map { "$it dni" }, { days.indexOf(Prefs.catchupDefaultDays).coerceAtLeast(0) }) {
-                Prefs.catchupDefaultDays = days[it]; Playlists.captureActive(); Repository.reapply()
+                Prefs.catchupDefaultDays = days[it]; Playlists.captureActive(); reapplyInBackground()
             }
-            toggle("Nadpisz również kanały z catch-up w liście", { Prefs.catchupForce }) { Prefs.catchupForce = it; Playlists.captureActive(); Repository.reapply() }
-            statusLine("Kanały z archiwum po zmianie: ${Repository.allChannels.count { it.hasCatchup }}/${all.size}")
+            toggle("Nadpisz również kanały z catch-up w liście", { Prefs.catchupForce }) { Prefs.catchupForce = it; Playlists.captureActive(); reapplyInBackground() }
+            statusLine(if (reapplying) "Zapisywanie ustawień archiwum…" else "Kanały z archiwum po zmianie: ${Repository.allChannels.count { it.hasCatchup }}/${all.size}")
+        }
+    }
+
+    /**
+     * (7.32) Zmiana ustawień catch-up: przebudowa listy poza głównym wątkiem (ogromna lista – sekundy; dawniej zawieszała kreator).
+     * „Dalej” / WSTECZ działają od razu; wynik w linii stanu, jeśli krok jest jeszcze na ekranie.
+     */
+    private var reapplying = false
+    private var reapplyJob: kotlinx.coroutines.Job? = null
+    private fun reapplyInBackground() {
+        reapplying = true
+        reapplyJob?.cancel()
+        reapplyJob = lifecycleScope.launch {
+            runCatching { Repository.reapplyAsync() }
+            reapplying = false
+            if (!isFinishing && !isDestroyed && step == 3 && !busy && Prefs.catchupDefaultType.isNotBlank())
+                setStatus("Kanały z archiwum po zmianie: ${Repository.allChannels.count { it.hasCatchup }}/${Repository.allChannels.size}")
         }
     }
 
@@ -472,7 +489,7 @@ class SetupActivity : BaseActivity() {
                     val p = Playlists.add(fieldName?.text?.toString()?.trim().orEmpty(), src, "",
                         Playlists.parseDate(fieldExpiry?.text?.toString().orEmpty()) ?: 0L)
                     newId = p.id
-                    Repository.switchPlaylist(p.id, progress, choose)
+                    Repository.switchPlaylist(p.id, progress, choose, epgInBackground = true)
                 } else Repository.loadPlaylist(src, progress, choose)
                 ok = true
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }

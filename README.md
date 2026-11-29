@@ -103,6 +103,20 @@
 
 Kanał trafia do „ostatnio oglądanych” po co najmniej 1 minucie odtwarzania.
 
+**v7.32** (29.11.2026):
+- **Start kanałów Live TV (Media3) jak w 7.29**: strażnik synchronizacji A/V z 7.30 po każdym zgłoszeniu nieciągłości dźwięku (zwykłe tuż po starcie kanału IPTV) robił przewinięcie w miejscu – strumień łączył się od nowa i kanał ruszał później. Teraz takie zgłoszenie nie przerywa odtwarzania (resync zostaje tylko dla zmierzonego opóźnienia obrazu).
+- **Przesunięcie dźwięku** (Audio i napisy → Synchronizacja dźwięku): zamiast „Gotowe” dwa przyciski – „Zastosuj dla tego kanału” i „Zastosuj dla wszystkich kanałów” (wartość globalna; zapisy poszczególnych kanałów są wtedy usuwane).
+- **Kreator „Dodaj listę”** (Ustawienia → Listy): program TV pobiera się w tle – po wczytaniu kanałów od razu można przejść do kroku Catch-up; wybór typu catch-up nie zawiesza już aplikacji przy ogromnej liście (przebudowa listy poza głównym wątkiem – także w Ustawieniach).
+- **Powiadomienie o bramce**: pokazuje się także tuż po uruchomieniu aplikacji (dawniej odtwarzacz przez pierwsze 10 minut nie odświeżał wyników), przerwane powiadomienie nie blokuje następnych, bramka cofnięta i strzelona ponownie jest zgłaszana; nowe ładujące się obramowanie – pełne obramowanie to chwila zniknięcia powiadomienia.
+- **Archiwum przy odtwarzaczu LibVLC**: archiwum (zawsze przez Media3) uruchomione w trakcie oglądania kanału na LibVLC dostaje od razu obraz – dawniej nowy odtwarzacz nie był podłączony do widoku.
+- **Pilot przesyłania (Cast / DLNA)**: równe przyciski z ikonami na środku, panel stoi nad dolną belką odtwarzacza (belka jest dostępna), w Live TV klawiatura cyfr „123” – numer kanału jak na pilocie telewizora.
+- **Napisy i dźwięk przy przesyłaniu**: napisy z wtyczek Stremio trafiają na odbiornik (Google Cast – ścieżki WebVTT, DLNA – SRT w metadanych), włączone przed przesłaniem są włączone od razu, w pilocie można je zmienić / wyłączyć; jeśli odbiornik zgłasza ścieżki audio, wybierana jest ta w języku ustawionym przed przesłaniem. Ograniczenie: plik (np. MKV) z kilkoma ścieżkami audio odbiornik odtwarza z domyślną – aplikacja nie może jej przełączyć, a napisów wbudowanych w plik nie da się przesłać.
+- **VOD w motywie Nowoczesny (v1)**: pozycja „VOD” w pasku nawigacji pulpitu, jak zakładka w v2.
+- **Wyszukiwarka VOD** – osobne okno z filtrami: typ, gatunek, rok, polski dźwięk, polskie napisy; wyniki także bez wpisywania frazy (np. sam gatunek i rok). Gatunki i lata wybiera się z siatki („Gatunki ▾” także na tablicy VOD) zamiast przewijania długiego rzędu.
+- **Źródła w Stremio – grupa „Lista”**: jeśli film / odcinek jest w Twojej liście M3U, pojawia się pod rozdzielczościami; pierwsze pozycje z polskim dźwiękiem / napisami albo z polskim tytułem.
+- **Telefon w poziomie (v2)**: karta wyróżnionego tytułu na tablicy Stremio / VOD zwija się przy przewijaniu plakatów.
+
+
 **v7.31** (29.11.2026):
 - Poprawka: Live TV na odtwarzaczu „Auto (Media3)” / „Media3 / ExoPlayer” znowu startuje – w 7.30 nowy moduł przesunięcia dźwięku zgłaszał błąd przy pustym buforze audio i żaden kanał się nie uruchamiał (działał tylko LibVLC).
 

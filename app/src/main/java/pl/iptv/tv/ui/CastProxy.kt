@@ -97,10 +97,58 @@ object CastProxy {
     fun stop() {
         runCatching { server?.close() }; server = null
         pool?.shutdownNow(); pool = null
-        entries.clear()
+        entries.clear(); subUrls.clear(); subLines.clear()
     }
 
     fun isHls(url: String): Boolean { val u = url.lowercase().substringBefore('?'); return u.endsWith(".m3u8") || u.endsWith(".m3u") }
+
+    // ---------------- (7.32) napisy zewnętrzne dla odbiornika ----------------
+
+    private val subUrls = ConcurrentHashMap<String, String>()
+    private val subLines = ConcurrentHashMap<String, List<pl.iptv.tv.data.StremioSubs.Line>>()
+
+    /**
+     * Adres napisów [url] (SRT / VTT z wtyczki) dla odbiornika: `/t/<id>.vtt` (WebVTT – Google Cast, z nagłówkami CORS) albo
+     * `/t/<id>.srt` (DLNA). Treść pobierana przy pierwszym żądaniu (kodowanie jak w odtwarzaczu Stremio). null – proxy niedostępne.
+     */
+    @Synchronized
+    fun subtitleUrl(url: String, vtt: Boolean): String? {
+        if (!enabled || !start()) return null
+        val ip = runCatching { pl.iptv.tv.remote.RemoteServer.localIps().firstOrNull() }.getOrNull() ?: return null
+        val id = subUrls.entries.firstOrNull { it.value == url }?.key ?: "t${++counter}".also { subUrls[it] = url }
+        return "http://$ip:$port/t/$id" + if (vtt) ".vtt" else ".srt"
+    }
+
+    private fun stamp(ms: Long, sep: Char): String {
+        val h = ms / 3_600_000; val m = ms / 60_000 % 60; val s = ms / 1000 % 60; val f = ms % 1000
+        return String.format(java.util.Locale.US, "%02d:%02d:%02d%c%03d", h, m, s, sep, f)
+    }
+
+    /** WebVTT z wierszy napisów. */
+    fun toVtt(lines: List<pl.iptv.tv.data.StremioSubs.Line>): String = buildString {
+        append("WEBVTT\n\n")
+        lines.forEach { l -> append(stamp(l.startMs, '.')).append(" --> ").append(stamp(l.endMs, '.')).append('\n').append(l.text).append("\n\n") }
+    }
+
+    /** SRT z wierszy napisów. */
+    fun toSrt(lines: List<pl.iptv.tv.data.StremioSubs.Line>): String = buildString {
+        lines.forEachIndexed { i, l -> append(i + 1).append('\n').append(stamp(l.startMs, ',')).append(" --> ").append(stamp(l.endMs, ',')).append('\n').append(l.text).append("\n\n") }
+    }
+
+    private fun serveSub(out: OutputStream, head: Boolean, path: String) {
+        val name = path.removePrefix("/t/").substringBefore('?')
+        val id = name.substringBefore('.'); val vtt = !name.endsWith(".srt")
+        val src = subUrls[id] ?: run { write(out, "HTTP/1.1 404 Not Found\r\n${CORS_HEADERS}Content-Length: 0\r\nConnection: close\r\n\r\n"); return }
+        val lines = subLines[id] ?: runCatching {
+            pl.iptv.tv.data.StremioSubs.parse(kotlinx.coroutines.runBlocking { pl.iptv.tv.data.StremioApi.subtitleText(src) })
+        }.getOrNull()?.also { subLines[id] = it }
+        if (lines == null) { write(out, "HTTP/1.1 502 Bad Gateway\r\n${CORS_HEADERS}Content-Length: 0\r\nConnection: close\r\n\r\n"); return }
+        val body = (if (vtt) toVtt(lines) else toSrt(lines)).toByteArray(Charsets.UTF_8)
+        write(out, "HTTP/1.1 200 OK\r\n${CORS_HEADERS}Content-Type: ${if (vtt) "text/vtt" else "application/x-subrip"}; charset=utf-8\r\n" +
+            "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n")
+        if (!head) out.write(body)
+        out.flush()
+    }
 
     private fun serve(c: Socket) {
         c.use { sock ->
@@ -121,6 +169,7 @@ object CastProxy {
                 val out = sock.getOutputStream()
                 if (method == "OPTIONS") { write(out, "HTTP/1.1 204 No Content\r\n${CORS_HEADERS}Content-Length: 0\r\nConnection: close\r\n\r\n"); return }
                 if (method != "GET" && method != "HEAD") { write(out, "HTTP/1.1 405 Method Not Allowed\r\n${CORS_HEADERS}Content-Length: 0\r\nConnection: close\r\n\r\n"); return }
+                if (path.startsWith("/t/")) { serveSub(out, method == "HEAD", path); return }
                 val (entry, target) = resolve(path) ?: run { write(out, "HTTP/1.1 404 Not Found\r\n${CORS_HEADERS}Content-Length: 0\r\nConnection: close\r\n\r\n"); return }
                 proxy(out, method == "HEAD", entry, target, reqHeaders["range"], path.substringAfter("/s/").substringBefore('.').substringBefore('/'))
             } catch (_: Exception) { }
