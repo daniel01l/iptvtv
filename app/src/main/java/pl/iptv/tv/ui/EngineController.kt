@@ -102,6 +102,8 @@ class AudioDelayProcessor : androidx.media3.common.audio.BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: java.nio.ByteBuffer) {
+        // pusty bufor (potok Media3 podaje wspólny EMPTY_BUFFER, ten sam, który zwraca replaceOutputBuffer(0)) – nic do zrobienia
+        if (!inputBuffer.hasRemaining()) return
         if (bpf <= 0 || rate <= 0) { val o = replaceOutputBuffer(inputBuffer.remaining()); o.put(inputBuffer); o.flip(); return }
         val target = pl.iptv.tv.data.AudioDelay.liveMs.toLong() * rate / 1000
         val diff = target - applied
@@ -116,7 +118,9 @@ class AudioDelayProcessor : androidx.media3.common.audio.BaseAudioProcessor() {
         drop -= skip
         inputBuffer.position(inputBuffer.position() + skip * bpf)
         val sil = silence.toInt(); silence = 0
-        val out = replaceOutputBuffer(sil * bpf + inputBuffer.remaining())
+        val size = sil * bpf + inputBuffer.remaining()
+        if (size == 0) return                                      // cały bufor pominięty (ujemne przesunięcie)
+        val out = replaceOutputBuffer(size)
         if (sil > 0) out.put(ByteArray(sil * bpf))
         out.put(inputBuffer)
         out.flip()

@@ -1,6 +1,6 @@
 {
-  "versionCode": 90,
-  "versionName": "7.30",
+  "versionCode": 91,
+  "versionName": "7.31",
   "apk": "D-iptv-Player.apk",
-  "notes": "Huge playlists (Live TV + VOD + series) load without freezing: fully streamed loading from a link or a file (.m3u, .m3u8, .gz, .xspf, .txt, .json) with live progress, clear error reasons and Try again; Xtream get.php links use the fast player_api (automatic fallback to M3U); for mixed lists a choice: Live TV first / Live TV only / VOD only / everything, plus the button Load VOD for this list. Live TV player choice: Media3, built-in LibVLC or an external player, also per channel. Per-channel audio delay and an A/V sync guard. Smoother dashboard, STube, Stremio, Settings and Live TV. / Ogromne listy (Live TV + VOD + seriale) bez zawieszania: w pelni strumieniowe wczytywanie z linku i z pliku (.m3u, .m3u8, .gz, .xspf, .txt, .json) z postepem na zywo, konkretna przyczyna bledu i Sprobuj ponownie; adresy Xtream get.php przez szybkie player_api (automatyczny powrot do M3U); dla list mieszanych wybor: Najpierw Live TV / Tylko Live TV / Tylko VOD / Wszystko oraz przycisk Dociagnij VOD dla tej listy. Wybor odtwarzacza Live TV: Media3, wbudowany LibVLC albo zewnetrzny, takze osobno dla kanalu. Przesuniecie dzwieku osobno dla kanalu i straznik synchronizacji A/V. Plynniejszy pulpit, STube, Stremio, Ustawienia i Live TV."
+  "notes": "Fix: Live TV on the Auto (Media3) / Media3 player starts again (in 7.30 only LibVLC worked). From 7.30: huge playlists (Live TV + VOD + series) load without freezing, Xtream player_api, choice Live TV / VOD, Live TV player choice with built-in LibVLC, per-channel audio delay. / Poprawka: Live TV na odtwarzaczu Auto (Media3) / Media3 znowu startuje (w 7.30 dzialal tylko LibVLC). Z 7.30: ogromne listy (Live TV + VOD + seriale) bez zawieszania, Xtream player_api, wybor Live TV / VOD, wybor odtwarzacza Live TV z wbudowanym LibVLC, przesuniecie dzwieku osobno dla kanalu."
 }

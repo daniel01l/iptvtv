@@ -103,6 +103,9 @@
 
 Kanał trafia do „ostatnio oglądanych” po co najmniej 1 minucie odtwarzania.
 
+**v7.31** (29.11.2026):
+- Poprawka: Live TV na odtwarzaczu „Auto (Media3)” / „Media3 / ExoPlayer” znowu startuje – w 7.30 nowy moduł przesunięcia dźwięku zgłaszał błąd przy pustym buforze audio i żaden kanał się nie uruchamiał (działał tylko LibVLC).
+
 **v7.30** (29.11.2026):
 - **Ogromne listy (Live TV + VOD + seriale) bez zawieszania**: wczytywanie z linku i z pliku (`.m3u`, `.m3u8`, `.m3u.gz`, `.xspf`, `.txt`, `.json`, pamięć urządzenia / USB) w pełni strumieniowe, z postępem na żywo („Pobieranie listy… (X MB)”, „Przetwarzanie: X kanałów TV, Y VOD…”); błąd pokazuje konkretną przyczynę (kod HTTP, limit czasu, brak dostępu do pliku, zły format) i przycisk „Spróbuj ponownie”; wskaźnik ładowania zamyka się zawsze.
 - **Adresy Xtream (`get.php`) przez szybkie API**: kanały, filmy i seriale pobierane osobno przez `player_api.php` (kategorie, logo, EPG, archiwum), odcinki serialu dopiero po jego otwarciu; gdy API nie działa – automatycznie zwykła lista M3U z tego samego adresu.
