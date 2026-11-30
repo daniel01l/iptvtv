@@ -659,7 +659,7 @@ class ModernHomeActivity : BaseActivity() {
 
     /** (7.17) „Szukaj” – uniwersalna wyszukiwarka (kanały, program EPG, STube, Stremio), filtr wg bieżącej sekcji. */
     private fun search() {
-        val f = when (section) { 1 -> SearchActivity.F_CHANNELS; 2 -> SearchActivity.F_STUBE; 3 -> SearchActivity.F_STREMIO; else -> SearchActivity.F_ALL }
+        val f = when (section) { 1 -> SearchActivity.F_CHANNELS; 2 -> SearchActivity.F_STUBE; 3 -> SearchActivity.F_STREMIO; SECTION_VOD -> SearchActivity.F_VOD; else -> SearchActivity.F_ALL }
         startActivity(Intent(this, SearchActivity::class.java).putExtra(SearchActivity.EXTRA_FILTER, f))
     }
 
@@ -1081,7 +1081,7 @@ class ModernHomeActivity : BaseActivity() {
             // (7.5) zaznaczenie sekcji – podgląd jej rzędów; OK / dotknięcie – od razu ta zakładka (Domek – kursor na „Ostatnio oglądane”)
             NAV.forEachIndexed { i, n -> RailItem("nav:s$i", n.icon, n.label, selected = section == i, onFocus = { schedulePreview(i) }) { openSection(i) } }
             // (7.32) VOD z list M3U (filmy i seriale) – jak zakładka „VOD” w Nowoczesnym v2; widoczna, gdy lista ma VOD
-            if (vodTabShown) RailItem(NAV_VOD, X25Icons.PLAY, TAB_VOD) { startActivity(StremioActivity.vodIntent(this@ModernHomeActivity)) }
+            if (vodTabShown) RailItem(NAV_VOD, ModernIcons.VOD, TAB_VOD) { startActivity(StremioActivity.vodIntent(this@ModernHomeActivity)) }
             Spacer(Modifier.weight(1f))
             RailItem("nav:settings", X25Action.SETTINGS, "Ustawienia") { X25Actions.run(this@ModernHomeActivity, X25Action(X25Action.SETTINGS)) }
             // launcher: ekran główny się nie zamyka – bez „Wyjścia”

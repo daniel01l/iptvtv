@@ -65,9 +65,13 @@ class SearchActivity : BaseActivity() {
         /** Filtr na starcie ([F_ALL] … [F_STREMIO]). */
         const val EXTRA_FILTER = "filter"
         const val F_ALL = 0; const val F_CHANNELS = 1; const val F_EPG = 2; const val F_STUBE = 3; const val F_STREMIO = 4
-        val FILTERS = listOf("Wszystko", "Kanały TV", "Program EPG", "STube", "Stremio")
+        /** (7.33) Sam VOD – filmy i seriale ze wszystkich dodanych list M3U. */
+        const val F_VOD = 5
+        val FILTERS = listOf("Wszystko", "Kanały TV", "Program EPG", "STube", "Stremio", "VOD")
         /** Limit czasu jednej wtyczki / zapytania sieciowego. */
         const val NET_TIMEOUT_MS = 8_000L
+        /** (7.33) Rząd wyników z list M3U i limit pozycji. */
+        const val VOD_ROW = "VOD – filmy i seriale z Twoich list"; const val VOD_MAX = 40
         /** Źródło wyszukiwania STube (w testach podmieniane). */
         var stube: suspend (String) -> List<YtVideo> = { q -> YtKeyless.search(q) }
     }
@@ -80,6 +84,8 @@ class SearchActivity : BaseActivity() {
         val epg: List<Repository.Hit> = emptyList(),
         val stube: List<YtVideo> = emptyList(),
         val stremio: List<StremioMetaPreview> = emptyList(),
+        /** (7.33) Filmy i seriale z dodanych list M3U (wszystkie listy – [pl.iptv.tv.data.VodLibrary.allLists]). */
+        val vod: List<StremioMetaPreview> = emptyList(),
         val loading: Boolean = false,
     )
 
@@ -128,6 +134,8 @@ class SearchActivity : BaseActivity() {
                 epg = if (f == F_ALL || f == F_EPG) Repository.searchProgrammes(q, inDesc = false, w = Repository.When.ALL, limit = 40) else emptyList())
         }
         r = local; send(r)
+        // (7.33) VOD z list M3U – ze wszystkich dodanych list, bez sieci
+        if (f == F_ALL || f == F_STREMIO || f == F_VOD) { r = r.copy(vod = vodSearch(q)); send(r) }
         val stube = if ((f == F_ALL || f == F_STUBE) && pl.iptv.tv.BuildConfig.FULL_EDITION)
             async { runCatching { withTimeoutOrNull(NET_TIMEOUT_MS) { stube(q) } }.getOrNull().orEmpty().take(30) } else null
         val stremio = if (f == F_ALL || f == F_STREMIO) async { stremioSearch(q) } else null
@@ -137,6 +145,16 @@ class SearchActivity : BaseActivity() {
     }
 
     /** Stremio: katalogi wyszukiwania włączonych wtyczek (filmy przed serialami), bez powtórzeń; wtyczki z błędem pomijane. */
+    /** (7.33) Tytuły zawierające [q] w filmach i serialach wszystkich dodanych list (najwyżej [VOD_MAX]). */
+    private suspend fun vodSearch(q: String): List<StremioMetaPreview> = runCatching {
+        val cat = pl.iptv.tv.data.VodLibrary.allLists()
+        withContext(Dispatchers.Default) {
+            val t = q.trim()
+            (cat.movies.asSequence().filter { it.title.contains(t, true) }.map { StremioMetaPreview(it.id, "movie", it.title, it.poster, releaseInfo = it.year, genres = it.genres) } +
+                cat.series.asSequence().filter { it.title.contains(t, true) }.map { StremioMetaPreview(it.id, "series", it.title, it.poster, genres = it.genres) }).take(VOD_MAX).toList()
+        }
+    }.getOrDefault(emptyList())
+
     private suspend fun stremioSearch(q: String): List<StremioMetaPreview> = runCatching {
         val addons = StremioStore.enabledAddons()
         val cats = addons.flatMap { a -> a.searchCatalogs.map { a to it } }.sortedBy { (_, c) -> if (c.type == "movie") 0 else 1 }.take(4)
@@ -225,6 +243,7 @@ class SearchActivity : BaseActivity() {
             ("channels" to "Kanały TV").takeIf { r.channels.isNotEmpty() },
             ("epg" to "Program EPG").takeIf { r.epg.isNotEmpty() },
             ("stube" to "STube").takeIf { r.stube.isNotEmpty() },
+            ("vod" to VOD_ROW).takeIf { r.vod.isNotEmpty() },
             ("stremio" to "Stremio – filmy i seriale").takeIf { r.stremio.isNotEmpty() })
         val ids = sections.map { it.first }
         for (i in rows.childCount - 1 downTo 0) if (rows.getChildAt(i).tag !in ids) rows.removeViewAt(i)
@@ -236,6 +255,9 @@ class SearchActivity : BaseActivity() {
                 "channels" -> (rv.adapter as ChannelCards).submit(r.channels)
                 "epg" -> (rv.adapter as EpgCards).submit(r.epg)
                 "stube" -> (rv.adapter as VideoCards).submit(r.stube)
+                "vod" -> (rv.adapter as StremioPosterAdapter).let { a ->
+                    if (a.items.map { it.meta } != r.vod) { a.items.clear(); a.items += r.vod.map { StremioTile(it) }; a.notifyDataSetChanged() }
+                }
                 "stremio" -> (rv.adapter as StremioPosterAdapter).let { a ->
                     if (a.items.map { it.meta } != r.stremio) { a.items.clear(); a.items += r.stremio.map { StremioTile(it) }; a.notifyDataSetChanged() }
                 }
@@ -262,7 +284,9 @@ class SearchActivity : BaseActivity() {
                 "channels" -> ChannelCards { ch -> X25Actions.playChannel(this@SearchActivity, ch) }
                 "epg" -> EpgCards { h -> ProgrammeActions.menu(this@SearchActivity, h.channel, h.programme, { c, _ -> X25Actions.playChannel(this@SearchActivity, c) }) }
                 "stube" -> VideoCards { v -> X25Actions.playVideo(this@SearchActivity, v) }
-                else -> StremioPosterAdapter().also { a -> a.onClick = { t -> startActivity(StremioDetailActivity.intent(this@SearchActivity, t.meta)) } }
+                else -> StremioPosterAdapter().also { a -> a.onClick = { t ->
+                    if (pl.iptv.tv.data.M3uVod.isM3uId(t.meta.id)) M3uVodUi.open(this@SearchActivity, t.meta.id)
+                    else startActivity(StremioDetailActivity.intent(this@SearchActivity, t.meta)) } }
             }
         }
         addView(rv, LinearLayout.LayoutParams(-1, -2))

@@ -174,13 +174,27 @@ class VodSearchActivity : BaseActivity() {
         refreshChips()
         adapter.onClick = { t -> M3uVodUi.open(this, t.meta.id) }
         status.text = LOADING
-        lifecycleScope.launch {
-            val cat = VodLibrary.current()
+        loadEntries()
+        field.post { if (query.text.isBlank()) typeChips.getOrNull(query.type)?.requestFocus() else field.requestFocus() }
+    }
+
+    /** (7.33) Szukanie we wszystkich dodanych listach ([VodLibrary.allLists]) zamiast samej listy VOD – zapamiętane. */
+    var allLists = pl.iptv.tv.data.Prefs.vodSearchAll; private set
+    private var allChip: TextView? = null
+    private var loadJob: Job? = null
+
+    fun setAllLists(on: Boolean) { allLists = on; pl.iptv.tv.data.Prefs.vodSearchAll = on; refreshChips(); loadEntries() }
+
+    /** Pozycje katalogu (jedna lista albo wszystkie) – poza głównym wątkiem; potem filtrowanie z bieżącymi warunkami. */
+    private fun loadEntries() {
+        loadJob?.cancel(); status.text = LOADING
+        loadJob = lifecycleScope.launch {
+            val cat = if (allLists) VodLibrary.allLists() else VodLibrary.current()
             all = withContext(Dispatchers.Default) { VodSearch.entries(cat) }
             if (query.genre !in VodSearch.genres(all, query.type)) query = query.copy(genre = M3uVod.ALL)
+            if (query.year != VodSearch.ANY_YEAR && query.year !in VodSearch.years(all, query.type)) query = query.copy(year = VodSearch.ANY_YEAR)
             refreshChips(); run(0)
         }
-        field.post { if (query.text.isBlank()) typeChips.getOrNull(query.type)?.requestFocus() else field.requestFocus() }
     }
 
     private fun build(): View {
@@ -207,6 +221,8 @@ class VodSearchActivity : BaseActivity() {
         yearChip = MobilePortraitScaffold.chip(this, "", false) { pickYear() }.also { add(it, "year") }
         audioChip = MobilePortraitScaffold.chip(this, POLISH_AUDIO, false) { query = query.copy(polishAudio = !query.polishAudio); refreshChips(); run(0) }.also { add(it, "audio") }
         subsChip = MobilePortraitScaffold.chip(this, POLISH_SUBS, false) { query = query.copy(polishSubs = !query.polishSubs); refreshChips(); run(0) }.also { add(it, "subs") }
+        // (7.33) więcej niż jedna dodana lista – przełącznik „Wszystkie listy”
+        if (pl.iptv.tv.data.Playlists.all().size > 1) allChip = MobilePortraitScaffold.chip(this, ALL_LISTS, false) { setAllLists(!allLists) }.also { add(it, "lists") }
         add(MobilePortraitScaffold.chip(this, CLEAR, false) { clear() }, "clear")
         root.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; clipToPadding = false; addView(chips) }, LinearLayout.LayoutParams(-1, -2))
         status = TextView(this).apply { tag = "text2"; textSize = 14f; setPadding(Ui.dp(4), Ui.dp(2), 0, Ui.dp(6)) }
@@ -246,6 +262,7 @@ class VodSearchActivity : BaseActivity() {
         genreChip.text = "$GENRE: ${query.genre} ▾"; genreChip.isSelected = query.genre != M3uVod.ALL
         yearChip.text = "$YEAR: ${query.year} ▾"; yearChip.isSelected = query.year != VodSearch.ANY_YEAR
         audioChip.isSelected = query.polishAudio; audioChip.text = (if (query.polishAudio) "✓ " else "") + POLISH_AUDIO
+        allChip?.let { it.isSelected = allLists; it.text = (if (allLists) "✓ " else "") + ALL_LISTS }
         subsChip.isSelected = query.polishSubs; subsChip.text = (if (query.polishSubs) "✓ " else "") + POLISH_SUBS
     }
 
@@ -280,6 +297,7 @@ class VodSearchActivity : BaseActivity() {
         const val GENRE = "Gatunek"; const val YEAR = "Rok"
         const val POLISH_AUDIO = "Polski dźwięk"; const val POLISH_SUBS = "Polskie napisy"
         const val CLEAR = "✕ Wyczyść filtry"
+        const val ALL_LISTS = "Wszystkie listy"
         const val LOADING = "Przygotowanie katalogu…"
         const val NO_RESULTS = "Brak pozycji dla wybranych filtrów."
         const val EMPTY_CATALOG = "Lista nie zawiera filmów ani seriali."

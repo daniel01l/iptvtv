@@ -1,6 +1,6 @@
 {
-  "versionCode": 92,
-  "versionName": "7.32",
+  "versionCode": 93,
+  "versionName": "7.33",
   "apk": "D-iptv-Player.apk",
-  "notes": "Live TV channels (Media3) start as fast as in 7.29 again. Audio delay: apply to this channel / to all channels. Add-list wizard no longer blocks or freezes on huge playlists. Goal notification always shows, with a loading border. Catch-up works with LibVLC. Cast remote: tidy buttons, stays above the bottom bar, channel number keypad, subtitles from add-ons on the receiver. VOD: search window with filters (genre, year, Polish audio / subtitles), genre grid, VOD in the v1 theme, playlist sources in Stremio. / Kanaly Live TV (Media3) znowu startuja tak szybko jak w 7.29. Przesuniecie dzwieku: dla tego kanalu / dla wszystkich. Kreator dodawania listy nie blokuje sie i nie zawiesza przy ogromnej liscie. Powiadomienie o bramce zawsze, z ladujacym sie obramowaniem. Archiwum dziala z LibVLC. Pilot przesylania: rowne przyciski, nad dolna belka, klawiatura numeru kanalu, napisy z wtyczek na odbiorniku. VOD: okno wyszukiwania z filtrami (gatunek, rok, polski dzwiek / napisy), siatka gatunkow, VOD w motywie v1, zrodla z listy w Stremio."
+  "notes": "Switching the active playlist shows its channels in Live TV right away. Separate playlist for VOD. Search movies / series across all added playlists. Stremio / VOD: custom row order per tab, Library in VOD. Own VOD icon in the v1 theme, Cast remote button borders. / Zmiana aktywnej listy od razu pokazuje jej kanaly w Live TV. Osobna lista dla VOD. Szukanie filmow i seriali we wszystkich dodanych listach. Stremio / VOD: wlasna kolejnosc rzedow dla kazdej zakladki, Biblioteka w VOD. Wlasna ikona VOD w motywie v1, obramowania przyciskow pilota przesylania."
 }

@@ -340,7 +340,10 @@ object Repository {
             val real = withToken(src)
             val id = Prefs.activePlaylist
             val saved = PlaylistState.get(id)?.takeIf { it.source == src }
-            val tmp = File(playlistCache.path + ".part")
+            // (7.33) kopia listy, dla której zaczęto wczytywanie – nie „bieżącej w chwili zakończenia” (odświeżanie starej listy
+            // w tle, kończące się po przełączeniu, nadpisywało kanały, kopię i adres nowej listy)
+            val cache = File(app.filesDir, "playlist${suffix(id)}.m3u")
+            val tmp = File(cache.path + ".part")
             try {
                 var api = false
                 var scope = PlaylistScope.ALL
@@ -377,8 +380,10 @@ object Repository {
                 }
                 val list = pl ?: throw IOException("Lista nie zawiera kanałów")
                 if (list.channels.isEmpty()) throw PlaylistFormatException("Lista nie zawiera kanałów")
-                if (!tmp.renameTo(playlistCache)) { playlistCache.delete(); if (!tmp.renameTo(playlistCache)) { tmp.copyTo(playlistCache, true); tmp.delete() } }
+                if (!tmp.renameTo(cache)) { cache.delete(); if (!tmp.renameTo(cache)) { tmp.copyTo(cache, true); tmp.delete() } }
                 PlaylistState.put(id, PlaylistState.Entry(src, scope, api))
+                // w trakcie wczytywania aktywna stała się inna lista: kopia tej zapisana, ale pamięć i ustawienia należą do nowej
+                if (Prefs.activePlaylist != id) { staleLoads++; return@withLock list.channels.size }
                 Prefs.playlistSource = source
                 Playlists.syncActive(source)
                 applyPlaylist(list)
@@ -387,6 +392,40 @@ object Repository {
         }
     }
 
+    // ---------------- (7.33) VOD z innych list (osobna lista VOD, szukanie we wszystkich listach) ----------------
+
+    private fun cacheOf(id: String) = File(app.filesDir, "playlist${suffix(id)}.m3u")
+    /** Kopia listy [id] jest na urządzeniu (lista była już wczytana). */
+    fun hasListCache(id: String): Boolean = ::app.isInitialized && cacheOf(id).exists()
+    /** Znacznik kopii listy [id] (zmienia się po odświeżeniu) – klucz pamięci katalogów innych list. */
+    fun listStamp(id: String): Long = if (::app.isInitialized) cacheOf(id).let { it.lastModified() xor it.length() } else 0L
+
+    /** Filmy i seriale z kopii listy [id] (parser z zakresem VOD – bez kanałów Live TV); brak kopii – pusto. Wywoływać poza głównym wątkiem. */
+    fun vodChannelsOf(id: String): List<Channel> {
+        if (!hasListCache(id)) return emptyList()
+        return runCatching { reader(cacheOf(id)).use { M3uParser.parse(it, PlaylistScope.VOD) }.channels }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Pobiera kopię listy [id], jeśli jej nie ma (lista dodana, ale nigdy nieaktywna) – bez zmiany aktywnej listy, kanałów w pamięci
+     * i ustawień. Zwykłe pobranie strumieniowe ([PlaylistSource.fetch]: M3U / GZIP / XSPF / JSON).
+     */
+    suspend fun ensureListCache(id: String, progress: ((String) -> Unit)? = null): Boolean = withContext(Dispatchers.IO) {
+        if (hasListCache(id)) return@withContext true
+        val p = Playlists.all().firstOrNull { it.id == id } ?: return@withContext false
+        if (p.source.isBlank()) return@withContext false
+        playlistLock.withLock {
+            val tmp = File(cacheOf(id).path + ".part")
+            try {
+                PlaylistSource.fetch(app, p.source.trim().replace("{token}", p.token), tmp, PlaylistProgress(progress))
+                if (!tmp.renameTo(cacheOf(id))) { tmp.copyTo(cacheOf(id), true); tmp.delete() }
+                true
+            } finally { tmp.delete() }
+        }
+    }
+
+    /** (7.33) Wczytania zakończone po zmianie aktywnej listy (wynik nie trafił do pamięci) – diagnostyka i testy. */
+    @Volatile var staleLoads = 0; private set
     /** Jedno wczytywanie listy naraz (kreator, Ustawienia, odświeżanie w tle, dociąganie VOD) – wspólny plik tymczasowy. */
     private val playlistLock = kotlinx.coroutines.sync.Mutex()
 
@@ -468,12 +507,15 @@ object Repository {
     }
 
     suspend fun loadPlaylistFromCache(progress: ((String) -> Unit)? = null): Boolean = withContext(Dispatchers.IO) {
-        if (!playlistCache.exists()) return@withContext false
+        val id = Prefs.activePlaylist
+        val cache = playlistCache
+        if (!cache.exists()) return@withContext false
         // kopia zwykłej listy jest pełna – zakres nakłada parser; kopia z API Xtream zawiera tylko pobrane sekcje
         val scope = PlaylistState.get()?.takeIf { !it.api }?.scope ?: PlaylistScope.ALL
-        val pl: Playlist = try { parseFile(playlistCache, scope, progress?.let { PlaylistProgress(it) }) }
+        val pl: Playlist = try { parseFile(cache, scope, progress?.let { PlaylistProgress(it) }) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Throwable) { return@withContext false }
+        if (Prefs.activePlaylist != id) { staleLoads++; return@withContext true }      // (7.33) w międzyczasie aktywna inna lista
         applyPlaylist(pl)
         true
     }

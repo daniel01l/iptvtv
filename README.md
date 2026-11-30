@@ -103,6 +103,18 @@
 
 Kanał trafia do „ostatnio oglądanych” po co najmniej 1 minucie odtwarzania.
 
+**v7.33** (30.11.2026):
+- **Zmiana aktywnej listy**: Live TV od razu pokazuje kategorie i kanały nowej listy – dawniej odświeżanie poprzedniej listy w tle, kończące się po przełączeniu, nadpisywało kanały nowej (pomagało dopiero ponowne uruchomienie aplikacji).
+- **Osobna lista dla VOD** (Ustawienia → Listy → „Lista dla VOD”): Live TV z aktywnej listy, a filmy i seriale z innej dodanej listy.
+- **Szukanie we wszystkich listach**: wyszukiwarka ogólna ma rząd „VOD – filmy i seriale z Twoich list” (wszystkie dodane listy), a wyszukiwarka VOD przełącznik „Wszystkie listy”.
+- **Stremio / VOD – kolejność rzędów**: ikona ołówka → „Kolejność rzędów” (wyżej / niżej, przywrócenie domyślnej), zapamiętywana osobno dla zakładek Odkrywaj, Filmy, Seriale i Biblioteka.
+- **Biblioteka w VOD**: zakładka z rzędami „Kontynuuj oglądanie”, „Do obejrzenia” i „Obejrzane” dla pozycji z list (dodawanie: przytrzymanie OK / palca na plakacie).
+- **Motyw Nowoczesny (v1)**: pozycja VOD w pasku ma własną ikonę (klaps filmowy).
+- **Pilot przesyłania**: obramowania przycisków nie są ucinane.
+- **Start kanałów**: poprzedni strumień jest zamykany przed otwarciem nowego (Media3 i LibVLC), a „cichy” start ponawiany wcześniej – przy dostawcach z limitem jednego połączenia kanał nie powinien już co jakiś czas czekać kilku sekund.
+- **Kolejność rzędów**: działa też „Na początek”, „Na koniec” i „Ukryj / Pokaż”.
+- **Wyszukiwarka z pulpitu**: filtr „VOD” i rząd filmów / seriali ze wszystkich dodanych list.
+
 **v7.32** (29.11.2026):
 - **Start kanałów Live TV (Media3) jak w 7.29**: strażnik synchronizacji A/V z 7.30 po każdym zgłoszeniu nieciągłości dźwięku (zwykłe tuż po starcie kanału IPTV) robił przewinięcie w miejscu – strumień łączył się od nowa i kanał ruszał później. Teraz takie zgłoszenie nie przerywa odtwarzania (resync zostaje tylko dla zmierzonego opóźnienia obrazu).
 - **Przesunięcie dźwięku** (Audio i napisy → Synchronizacja dźwięku): zamiast „Gotowe” dwa przyciski – „Zastosuj dla tego kanału” i „Zastosuj dla wszystkich kanałów” (wartość globalna; zapisy poszczególnych kanałów są wtedy usuwane).

@@ -280,4 +280,33 @@ class V732Test {
         assertFalse(a.castLocal.number(9999))
         c.pause().stop().destroy()
     }
+
+    // ---------------- (7.33) osobna lista VOD, wszystkie listy, kolejność rzędów ----------------
+
+    @Test fun vodFromAnotherListAndSearchAcrossAllLists() {
+        pl.iptv.tv.data.VodLibrary.resetForTest(); Prefs.vodPlaylist = ""
+        // aktywna lista: kanały + jeden film
+        val a = File(ctx.filesDir, "v733a.m3u").apply { writeText("#EXTM3U\n#EXTINF:-1 group-title=\"TV\",Kanał A\nhttp://v733/a.ts\n#EXTINF:-1 tvg-type=\"movie\" group-title=\"VOD | Akcja\",Film A (2020)\nhttp://v733/movie/a.mkv\n") }
+        runBlocking { Repository.loadPlaylist(a.absolutePath) }
+        // druga dodana lista (nieaktywna) – jej kopia na urządzeniu
+        val other = pl.iptv.tv.data.Playlists.add("Druga", "http://v733/other.m3u", "", 0L)
+        File(ctx.filesDir, "playlist_${other.id}.m3u").writeText("#EXTM3U\n#EXTINF:-1 tvg-type=\"movie\" group-title=\"VOD | Dramat\",Film B (2021)\nhttp://v733/movie/b.mkv\n#EXTINF:-1 group-title=\"TV\",Kanał B\nhttp://v733/b.ts\n")
+        assertTrue(Repository.hasListCache(other.id))
+        runBlocking {
+            val V = pl.iptv.tv.data.VodLibrary
+            assertEquals(listOf("Film A"), V.current().movies.map { it.title })
+            // wyszukiwarki: wszystkie listy
+            assertEquals(setOf("Film A", "Film B"), V.allLists().movies.map { it.title }.toSet())
+            val b = V.allLists().movies.first { it.title == "Film B" }
+            assertNotNull(V.catalogWith(b.id).movie(b.id))                  // pozycja z innej listy da się otworzyć
+            // VOD z listy „Druga”, Live TV dalej z aktywnej
+            Prefs.vodPlaylist = other.id; V.refresh()
+            assertEquals(other.id, V.separateList())
+            assertEquals(listOf("Film B"), V.current().movies.map { it.title })
+            assertTrue(Repository.channels.any { it.name == "Kanał A" }); assertFalse(Repository.channels.any { it.name == "Kanał B" })
+            Prefs.vodPlaylist = ""; V.refresh()
+            assertEquals(listOf("Film A"), V.current().movies.map { it.title })
+        }
+        pl.iptv.tv.data.Playlists.remove(other.id); Prefs.playlistsJson = "[]"
+    }
 }

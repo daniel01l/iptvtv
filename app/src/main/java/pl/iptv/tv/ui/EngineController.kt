@@ -175,6 +175,8 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
     private var reconnects = 0
     private var last: Triple<Channel, String, EffectivePlaybackConfig>? = null
     private var fpsReported = false
+    /** Adres strumienia ustawionego w odtwarzaczu (null – nic). */
+    private var playingUrl: String? = null
 
     val active get() = player != null
 
@@ -200,6 +202,10 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
                 p.attachViews(lay, null, false, false)
                 p.setEventListener { e -> onEvent(p, e) }
             }
+            // (7.33) inny kanał: najpierw zatrzymanie poprzedniego strumienia (połączenie zamknięte), potem nowy – dostawcy z
+            // limitem jednego połączenia wstrzymywali nowy kanał, gdy stary jeszcze trwał (start po kilku sekundach zamiast od razu)
+            if (playingUrl != null && playingUrl != url) runCatching { mp.stop() }
+            playingUrl = url
             val m = org.videolan.libvlc.Media(lib, Uri.parse(url))
             val ua = ch.userAgent.ifBlank { pl.iptv.tv.data.Repository.userAgent }
             m.addOption(":http-user-agent=$ua")
@@ -252,7 +258,7 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
     }
 
     private fun releaseNative() {
-        player?.let { p -> runCatching { p.stop() }; runCatching { p.detachViews() }; runCatching { p.release() } }; player = null
+        player?.let { p -> runCatching { p.stop() }; runCatching { p.detachViews() }; runCatching { p.release() } }; player = null; playingUrl = null
         libVlc?.let { runCatching { it.release() } }; libVlc = null; libHw = null
     }
 

@@ -72,6 +72,10 @@ object Prefs {
     var playerEngine: Int get() = int("engine", 0); set(v) = putInt("engine", v)
     /** (7.29+) Odtwarzacz Live TV: 0 = Auto (Media3), 1 = Media3, 2 = LibVLC (wbudowany), 3 = odtwarzacz zewnętrzny. */
     var playerKind: Int get() = int("player_kind", 0).coerceIn(0, 3); set(v) = putInt("player_kind", v.coerceIn(0, 3))
+    /** (7.33) Lista dla VOD (identyfikator); pusty – ta sama co Live TV (aktywna). */
+    var vodPlaylist: String get() = str("vod_playlist", ""); set(v) = put("vod_playlist", v)
+    /** (7.33) Wyszukiwarka VOD: szukanie we wszystkich dodanych listach. */
+    var vodSearchAll: Boolean get() = bool("vod_search_all", false); set(v) = putBool("vod_search_all", v)
     /** Kolejka dekodera: 0 = automatycznie (system), 1 = asynchroniczna (szybsza na nowszych urządzeniach), 2 = synchroniczna (gdy obraz zamarza). */
     var asyncDecoder: Int get() = int("async_dec", 0); set(v) = putInt("async_dec", v)
     /** Niskie opóźnienie na żywo: mniejszy bufor startowy i bliżej krawędzi transmisji. */
@@ -219,6 +223,8 @@ object Prefs {
     var stremioGuest: Boolean get() = bool("stremio_guest", false); set(v) = putBool("stremio_guest", v)
     /** (7.17) Biblioteka Stremio (tytuły dodane przyciskiem „Dodaj do biblioteki”) – JSON, [StremioLibrary]. */
     var stremioLibrary: String get() = str("stremio_library"); set(v) = put("stremio_library", v)
+    /** (7.33) Kolejność rzędów tablicy Stremio / VOD – JSON {klucz zakładki: [tytuły rzędów]} (osobno Odkrywaj / Filmy / Seriale). */
+    var stremioRowOrder: String get() = str("stremio_row_order"); set(v) = put("stremio_row_order", v)
     /** (7.20) Co ile godzin rzędy „Top 10” Stremio są pobierane od nowa (domyślnie 96 h = 4 dni). */
     var stremioTop10Hours: Int get() = int("stremio_top10_h", pl.iptv.tv.data.StremioTop10.DEFAULT_HOURS); set(v) = putInt("stremio_top10_h", v)
     /** (7.22) Platformy z widocznymi rzędami Top 10 (klucze [StremioTop10.Platform.key]); null – nie wybierano (domyślne). */

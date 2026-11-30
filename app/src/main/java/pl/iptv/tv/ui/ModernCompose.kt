@@ -136,7 +136,7 @@ class ModernOption(val label: String, val sub: String = "", val switch: Boolean?
 object ModernIcons {
     const val HOME = "m:home"; const val EXIT = "m:exit"; const val PLAYLIST = "m:playlist"; const val INFO = "m:info"
     /** (v2) Górny pasek START i skróty: przypomnienia (dzwonek), nagrywanie. */
-    const val BELL = "m:bell"; const val REC = "m:rec"
+    const val BELL = "m:bell"; const val REC = "m:rec"; const val VOD = "m:vod"
 
     fun draw(s: DrawScope, kind: String, c: Color) = with(s) {
         val m = minOf(size.width, size.height); val ox = (size.width - m) / 2; val oy = (size.height - m) / 2
@@ -172,6 +172,13 @@ object ModernIcons {
             REC -> {
                 drawCircle(c, 0.38f * m, p(0.5f, 0.5f), style = st)
                 drawCircle(c, 0.2f * m, p(0.5f, 0.5f))
+            }
+            // (7.33) VOD – klaps filmowy (inna niż „odtwórz” STube): tabliczka z ukośnymi pasami u góry
+            VOD -> {
+                drawRoundRect(c, p(0.14f, 0.4f), Size(0.72f * m, 0.46f * m), androidx.compose.ui.geometry.CornerRadius(0.06f * m), style = st)
+                drawLine(c, p(0.14f, 0.36f), p(0.84f, 0.16f), st.width, StrokeCap.Round)
+                for (i in 0..2) drawLine(c, p(0.26f + i * 0.2f, 0.33f), p(0.34f + i * 0.2f, 0.21f), st.width, StrokeCap.Round)
+                drawLine(c, p(0.14f, 0.56f), p(0.86f, 0.56f), st.width, StrokeCap.Round)
             }
             else -> X25Icons.draw(this, kind, c)
         }

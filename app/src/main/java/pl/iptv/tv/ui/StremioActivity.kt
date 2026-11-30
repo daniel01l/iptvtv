@@ -87,6 +87,8 @@ class StremioActivity : BaseActivity() {
         const val M3U_MOVIES_ROW = "Filmy z Twojej listy"; const val M3U_SERIES_ROW = "Seriale z Twojej listy"
         const val M3U_GENRE_TAG = "m3u_genre:"; const val M3U_GENRES_TAG = "m3u_genres"
         /** (7.32) Pigułki przed gatunkami: okno wyszukiwania z filtrami i wszystkie gatunki w siatce. */
+        const val ROW_ORDER_TITLE = "Kolejność rzędów"
+        const val VOD_LIBRARY_EMPTY = "Biblioteka VOD jest pusta – przytrzymaj OK (albo palec) na plakacie i wybierz „Do obejrzenia”; tu pojawią się też rozpoczęte i obejrzane pozycje z Twoich list."
         const val M3U_FILTERS = "🔎 Szukaj z filtrami"; const val M3U_FILTERS_TAG = "m3u_filters"
         const val M3U_ALL_GENRES = "Gatunki ▾"; const val M3U_GENRE_GRID_TAG = "m3u_genre_grid"
         const val M3U_EMPTY_GENRE = "Brak pozycji w tym gatunku"
@@ -173,7 +175,7 @@ class StremioActivity : BaseActivity() {
     /** Pigułki filtrów w pionie telefonu – kolory aktywnego motywu ([MobilePortraitScaffold.chip]). */
     private fun buildPortraitFilters(): LinearLayout {
         val bar = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL; clipChildren = false; clipToPadding = false; setPadding(0, Ui.dp(6), 0, Ui.dp(6)) }
-        FILTER_NAMES.forEachIndexed { i, name -> if (vodOnly && i == FILTER_LIBRARY) return@forEachIndexed   // (v2) moduł VOD – bez Biblioteki Stremio
+        FILTER_NAMES.forEachIndexed { i, name ->      // (7.33) moduł VOD też ma Bibliotekę (pozycje z list M3U)
             val p = MobilePortraitScaffold.chip(this, name, i == filter) { setFilter(i) }
             filterPills += p
             bar.addView(p, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(8) })
@@ -185,7 +187,7 @@ class StremioActivity : BaseActivity() {
     private fun buildFilterBar(): LinearLayout {
         val O = pl.iptv.tv.ui.theme.ObsidianViews
         val bar = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
-        FILTER_NAMES.forEachIndexed { i, name -> if (vodOnly && i == FILTER_LIBRARY) return@forEachIndexed   // (v2) moduł VOD – bez Biblioteki Stremio
+        FILTER_NAMES.forEachIndexed { i, name ->      // (7.33) moduł VOD też ma Bibliotekę (pozycje z list M3U)
             val p = TextView(this).apply {
                 text = name; textSize = 15f; maxLines = 1; isSingleLine = true; tag = "keepcolor nozoom"; isFocusable = true; isClickable = true; gravity = android.view.Gravity.CENTER
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -251,7 +253,7 @@ class StremioActivity : BaseActivity() {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> { if (down) (items.getOrNull(i - 1) ?: query).requestFocus(); return true }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> { if (down) items.getOrNull(i + 1)?.requestFocus(); return true }
-                KeyEvent.KEYCODE_DPAD_DOWN -> { if (down) (rows.firstOrNull { it.adapter.items.isNotEmpty() }?.let { rowRv(it).getChildAt(0) } ?: filterPills.getOrNull(filter))?.requestFocus(); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { if (down) (rows.firstOrNull { it.adapter.items.isNotEmpty() && it.view.visibility == View.VISIBLE }?.let { rowRv(it).getChildAt(0) } ?: filterPills.getOrNull(filter))?.requestFocus(); return true }
                 KeyEvent.KEYCODE_DPAD_UP -> return true
             }
             return false
@@ -343,6 +345,7 @@ class StremioActivity : BaseActivity() {
         }
         searchBar.addView(query, LinearLayout.LayoutParams(0, -2, 1f))
         searchBar.addView(icon(PlayerIcon.SEARCH, "Szukaj") { if (query.text.isBlank()) showKeyboard() else search(query.text.toString()) }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(6) })
+        searchBar.addView(icon(PlayerIcon.EDIT, ROW_ORDER_TITLE) { editRowOrder() }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(6) })
         root.addView(searchBar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(8) })
         filterBar = buildPortraitFilters()
         root.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipToPadding = false; addView(filterBar) },
@@ -549,6 +552,9 @@ class StremioActivity : BaseActivity() {
         // (7.21) własny klucz TMDB (Top 10, polskie opisy, części filmów) – wpisanie pilotem albo z telefonu (kod QR)
         searchBar.addView(StremioUi.button(this, "", PlayerIcon.STAR) { TmdbKeyUi.show(this, onTop10Changed = { applyTop10Selection() }) { build(searchQuery) } }.apply { contentDescription = TmdbKeyUi.TITLE },
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(8) })
+        // (7.33) kolejność rzędów bieżącej zakładki
+        searchBar.addView(StremioUi.button(this, "", PlayerIcon.EDIT) { editRowOrder() }.apply { contentDescription = ROW_ORDER_TITLE },
+            LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(8) })
         account = StremioUi.button(this, "", PlayerIcon.USER) { accountMenu() }
         if (obsidian) {
             // (7.17) „Obsidian Stream”: przyciski nagłówka w pasku nawigacji (nad treścią), u góry pigułki filtrów i wyszukiwarka
@@ -564,6 +570,7 @@ class StremioActivity : BaseActivity() {
             buttons.getOrNull(1)?.let { (it as TextView).text = ""; it.contentDescription = "Wtyczki"; railBox.addView(it, LinearLayout.LayoutParams(-1, -2)) }
             buttons.getOrNull(2)?.let { railBox.addView(it, LinearLayout.LayoutParams(-1, -2)) }
             buttons.getOrNull(3)?.let { railBox.addView(it, LinearLayout.LayoutParams(-1, -2)) }        // (7.21) Klucz TMDB
+            buttons.getOrNull(4)?.let { railBox.addView(it, LinearLayout.LayoutParams(-1, -2)) }        // (7.33) Kolejność rzędów
             railBox.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
             railBox.addView(StremioUi.button(this, "", PlayerIcon.CLOSE) { leaveScreen() }.apply { contentDescription = "Zamknij" }, LinearLayout.LayoutParams(-1, -2))
             filterBar = buildFilterBar()
@@ -805,7 +812,7 @@ class StremioActivity : BaseActivity() {
         rows[ri].lastPos = pos
         val step = if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1
         var j = ri + step
-        while (j in rows.indices && rows[j].adapter.items.isEmpty()) j += step
+        while (j in rows.indices && (rows[j].adapter.items.isEmpty() || rows[j].view.visibility != View.VISIBLE)) j += step
         if (j !in rows.indices) {
             // (7.17) ▲ z pierwszego rzędu – z powrotem na wybraną zakładkę (np. „Filmy”), nie na pierwszą
             if (step < 0 && obsidian) filterPills.getOrNull(filter)?.takeIf { it.isShown }?.let { p -> if (event.action == KeyEvent.ACTION_DOWN) p.requestFocus(); return true }
@@ -855,12 +862,12 @@ class StremioActivity : BaseActivity() {
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> if (inRail(f)) {
                 if (down) (railReturn?.get()?.takeIf { it.isShown && it.isAttachedToWindow } ?: filterPills.getOrNull(filter)?.takeIf { it.isShown }
-                    ?: rows.firstOrNull { it.adapter.items.isNotEmpty() }?.let { rowRv(it).getChildAt(0) })?.requestFocus()
+                    ?: rows.firstOrNull { it.adapter.items.isNotEmpty() && it.view.visibility == View.VISIBLE }?.let { rowRv(it).getChildAt(0) })?.requestFocus()
                 return true
             }
             // (7.17) ▼ z zakładek – pierwszy plakat pierwszego rzędu (nigdy pasek nawigacji); brak rzędów – zostaje na zakładce
             KeyEvent.KEYCODE_DPAD_DOWN -> if (f in filterPills) {
-                if (down) rows.firstOrNull { it.adapter.items.isNotEmpty() }?.let { r -> rowRv(r).focusPosition(0) }
+                if (down) rows.firstOrNull { it.adapter.items.isNotEmpty() && it.view.visibility == View.VISIBLE }?.let { r -> rowRv(r).focusPosition(0) }
                 return true
             } else if (inRail(f)) {
                 if (down) { val items = railItems(); items.getOrNull(items.indexOf(f) + 1)?.requestFocus() }
@@ -899,7 +906,7 @@ class StremioActivity : BaseActivity() {
         jobs += lifecycleScope.launch {
             // (v2) moduł VOD z pulpitu START (zakładka „VOD”): wyłącznie filmy i seriale z list M3U (Filmy / Seriale, pigułki gatunków,
             // serial → sezony → odcinki) – bez katalogów wtyczek, Top 10 i konta Stremio
-            if (vodOnly) {
+            if (vodOnly && !(q == null && f == FILTER_LIBRARY)) {
                 addM3uRows(q, type)
                 if (!m3uRowsShown) {
                     val pending = q == null && pl.iptv.tv.data.Repository.vodPending()
@@ -922,7 +929,8 @@ class StremioActivity : BaseActivity() {
                 fillContinue(addRow(CONTINUE_ROW))
                 fillLibrary(addRow(LIBRARY_ROW))
                 fillWatched(addRow(WATCHED_ROW))
-                if (rows.isEmpty()) rowsBox.addView(StremioUi.text(this@StremioActivity, "Biblioteka jest pusta – dodaj tytuł przyciskiem „Do obejrzenia” w jego opisie albo przytrzymaj OK na plakacie.", 16f, "text2")
+                if (rows.isEmpty() && vodOnly) rowsBox.addView(StremioUi.text(this@StremioActivity, VOD_LIBRARY_EMPTY, 16f, "text2").apply { setPadding(Ui.dp(6), Ui.dp(20), 0, 0) })
+                else if (rows.isEmpty()) rowsBox.addView(StremioUi.text(this@StremioActivity, "Biblioteka jest pusta – dodaj tytuł przyciskiem „Do obejrzenia” w jego opisie albo przytrzymaj OK na plakacie.", 16f, "text2")
                     .apply { setPadding(Ui.dp(6), Ui.dp(20), 0, 0) })
                 return@launch
             }
@@ -1198,7 +1206,92 @@ class StremioActivity : BaseActivity() {
         adapter.onFocus = { t -> showInfo(t); if (scrolledTo !== box) { scrolledTo = box; scroll.post { scroll.smoothScrollTo(0, (box.top - Ui.dp(4)).coerceAtLeast(0)) } } }
         rowsBox.addView(box); rows += r; rowTitles += title
         Ui.style(box)
+        applyRowOrder()
         return r
+    }
+
+    // ---------------- (7.33) własna kolejność rzędów (osobno dla każdej zakładki) ----------------
+
+    /** Klucz zapisu kolejności: zakładka (Odkrywaj / Filmy / Seriale / Biblioteka), osobno dla modułu VOD. */
+    private val rowOrderKey get() = (if (vodOnly) "v" else "s") + filter
+
+    private fun savedRowOrder(): List<String> = runCatching {
+        org.json.JSONObject(Prefs.stremioRowOrder.ifBlank { "{}" }).optJSONArray(rowOrderKey)?.let { a -> (0 until a.length()).map { a.getString(it) } }
+    }.getOrNull().orEmpty()
+
+    private fun saveRowOrder(order: List<String>?) {
+        val o = runCatching { org.json.JSONObject(Prefs.stremioRowOrder.ifBlank { "{}" }) }.getOrDefault(org.json.JSONObject())
+        if (order == null) { o.remove(rowOrderKey); o.remove(rowOrderKey + "h") } else o.put(rowOrderKey, org.json.JSONArray(order))
+        Prefs.stremioRowOrder = o.toString()
+    }
+
+    /** Rzędy ukryte w bieżącej zakładce (tytuły; zapis pod kluczem zakładki z „h”). */
+    fun hiddenRows(): Set<String> = runCatching {
+        org.json.JSONObject(Prefs.stremioRowOrder.ifBlank { "{}" }).optJSONArray(rowOrderKey + "h")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
+    }.getOrNull().orEmpty()
+
+    /** Ukrycie / pokazanie rzędu [title] w bieżącej zakładce (ostatniego widocznego nie da się ukryć). */
+    fun toggleRowHidden(title: String) {
+        val h = hiddenRows().toMutableSet()
+        if (title in h) h -= title
+        else {
+            if (rows.count { it.title !in h } <= 1) { I18n.makeToast(this, "Musi zostać co najmniej jeden rząd", Toast.LENGTH_SHORT).show(); return }
+            h += title
+        }
+        val o = runCatching { org.json.JSONObject(Prefs.stremioRowOrder.ifBlank { "{}" }) }.getOrDefault(org.json.JSONObject())
+        if (h.isEmpty()) o.remove(rowOrderKey + "h") else o.put(rowOrderKey + "h", org.json.JSONArray(h.toList()))
+        Prefs.stremioRowOrder = o.toString()
+        applyRowOrder()
+    }
+
+    /**
+     * Rzędy na ekranie ustawione wg zapisanej kolejności zakładki (rzędy spoza zapisu – np. nowa wtyczka – za nimi, w kolejności
+     * dodania). Wywoływane po każdym dodaniu rzędu (rzędy dochodzą stopniowo) – przestawiane są same widoki, bez przebudowy;
+     * kursor zostaje na tym samym plakacie. Wyniki wyszukiwania – zawsze w kolejności domyślnej.
+     */
+    private fun applyRowOrder() {
+        if (searchQuery != null) return
+        // ukryte rzędy zakładki: widok schowany (rząd zostaje na liście – okno kolejności pozwala go przywrócić)
+        val hidden = hiddenRows()
+        var lostFocus = false
+        rows.forEach { r ->
+            val want = if (r.title in hidden) View.GONE else View.VISIBLE
+            if (r.view.visibility != want) { if (want == View.GONE && r.view.hasFocus()) lostFocus = true; r.view.visibility = want }
+        }
+        if (lostFocus) rows.firstOrNull { it.adapter.items.isNotEmpty() && it.view.visibility == View.VISIBLE }?.let { focusRow(it) }
+        if (rows.size < 2) return
+        val order = savedRowOrder()
+        if (order.isEmpty()) return
+        val sorted = rows.withIndex().sortedBy { (i, r) -> order.indexOf(r.title).let { if (it < 0) 10_000 + i else it } }.map { it.value }
+        if (sorted == rows.toList()) return
+        val focused = window.decorView.findFocus()?.takeIf { f -> rows.any { rowRv(it).findContainingItemView(f) != null } }
+        val first = rows.minOf { rowsBox.indexOfChild(it.view) }.coerceAtLeast(0)
+        rows.forEach { rowsBox.removeView(it.view) }
+        sorted.forEachIndexed { i, r -> rowsBox.addView(r.view, (first + i).coerceAtMost(rowsBox.childCount)) }
+        rows.clear(); rows += sorted
+        rowTitles.clear(); rowTitles += sorted.map { it.title }
+        focused?.requestFocus()
+    }
+
+    /** Okno „Kolejność rzędów” bieżącej zakładki: wyżej / niżej, „Przywróć domyślną”; zmiana widoczna od razu. */
+    fun editRowOrder() {
+        if (rows.size < 2) { I18n.makeToast(this, "Za mało rzędów do ustawienia kolejności", Toast.LENGTH_SHORT).show(); return }
+        var reset = false
+        Dialogs.orderEditor(this, ROW_ORDER_TITLE + " – " + FILTER_NAMES.getOrElse(filter) { "" },
+            ids = { rows.map { it.title } }, label = { it }, hidden = { it in hiddenRows() }, toggle = { toggleRowHidden(it) },
+            move = { id, d -> moveRow(id, d) },
+            reset = { saveRowOrder(null); reset = true },
+            onDone = { if (reset) build(searchQuery) })
+    }
+
+    /** Przesunięcie rzędu [title] o [d] pozycji (−1 wyżej, +1 niżej) i zapis kolejności zakładki. */
+    fun moveRow(title: String, d: Int) {
+        val t = rows.map { it.title }.toMutableList()
+        // „Na początek” / „Na koniec” – przesunięcie o dużą wartość, przycinane do krańców listy
+        val i = t.indexOf(title); val j = (i + d).coerceIn(0, t.lastIndex)
+        if (i < 0 || j == i) return
+        t.add(j, t.removeAt(i))
+        saveRowOrder(t); applyRowOrder()
     }
 
     /** Usunięcie pustego rzędu; zaznaczony rząd zostaje na swoim miejscu u góry (bez przesuwania widoku pod kursorem). */
@@ -1213,14 +1306,18 @@ class StremioActivity : BaseActivity() {
         return v
     }
 
-    private fun focusRow(r: Row) { (r.view as LinearLayout).getChildAt(2).let { it as RecyclerView }.focusPosition(0) }
+    private fun focusRow(r: Row) { if (r.view.visibility != View.VISIBLE) return; focusRowNow(r) }
+    private fun focusRowNow(r: Row) { (r.view as LinearLayout).getChildAt(2).let { it as RecyclerView }.focusPosition(0) }
 
     /** (7.17) Typ katalogów dla filtru (Filmy – „movie”, Seriale – „series”, inne – wszystkie). */
     private val typeFilter: String? get() = when (filter) { FILTER_MOVIES -> "movie"; FILTER_SERIES -> "series"; else -> null }
 
     /** (7.17) „Do obejrzenia” (7.20; dawniej „Moja biblioteka”): tytuły dodane w szczegółach lub z menu plakatu ([pl.iptv.tv.data.StremioLibrary]), najnowsze pierwsze. */
+    /** (7.33) Biblioteka modułu VOD – tylko pozycje z list M3U; Stremio – wszystkie (jak dotąd). */
+    private fun inThisModule(id: String) = !vodOnly || pl.iptv.tv.data.M3uVod.isM3uId(id)
+
     private fun fillLibrary(r: Row) {
-        val tiles = pl.iptv.tv.data.StremioLibrary.all().map { StremioTile(it) }
+        val tiles = pl.iptv.tv.data.StremioLibrary.all().filter { inThisModule(it.id) }.map { StremioTile(it) }
         if (tiles.isEmpty()) { removeRow(r); return }
         if (tiles == r.adapter.items) return
         r.adapter.items.clear(); r.adapter.items += tiles; r.adapter.notifyDataSetChanged(); r.status.visibility = View.GONE
@@ -1229,7 +1326,7 @@ class StremioActivity : BaseActivity() {
 
     private suspend fun fillContinue(r: Row) {
         val type = typeFilter
-        val list = StremioStore.progress().filter { !it.finished && (type == null || it.type == type) }
+        val list = StremioStore.progress().filter { !it.finished && (type == null || it.type == type) && inThisModule(it.metaId) }
         if (list.isEmpty()) { removeRow(r); return }
         val tiles = list.map { p -> StremioTile(StremioMetaPreview(p.metaId, p.type, p.name, p.poster), p) }
         if (tiles == r.adapter.items) return                         // bez zmian – bez przebudowy (zaznaczenie zostaje)
@@ -1246,9 +1343,9 @@ class StremioActivity : BaseActivity() {
      * i pasek na plakacie pokazują procent obejrzanego sezonu (zaliczone odcinki / odcinki sezonu) – liczony po wczytaniu opisu serialu.
      */
     private suspend fun fillWatched(r: Row) {
-        val movies = StremioStore.progress(200).filter { it.type == "movie" && it.finished }
+        val movies = StremioStore.progress(200).filter { it.type == "movie" && it.finished && inThisModule(it.metaId) }
             .map { it.updatedAt to StremioTile(StremioMetaPreview(it.metaId, "movie", it.name, it.poster), note = "Film · obejrzany", fraction = 1f) }
-        val byMeta = StremioStore.allWatched().groupBy { it.metaId }
+        val byMeta = StremioStore.allWatched().filter { inThisModule(it.metaId) }.groupBy { it.metaId }
         val series = byMeta.map { (id, list) ->
             val last = list.maxByOrNull { it.watchedAt }!!
             last.watchedAt to StremioTile(StremioMetaPreview(id, "series", last.name, last.poster), note = "${list.size} " + StremioUi.plural(list.size, "odcinek", "odcinki", "odcinków"))

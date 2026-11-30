@@ -280,18 +280,73 @@ object VodLibrary {
     private suspend fun rebuild(): VodCatalog = mutex.withLock {
         val v = wanted; val ch = source
         val cur = _catalog.value
-        if (cur.version == v) return cur
-        val built = withContext(Dispatchers.Default) { runCatching { M3uVod.build(ch, v) }.getOrElse { VodCatalog(version = v) } }
-        if (wanted == v) _catalog.value = built
+        val vodList = separateList()
+        if (cur.version == v && builtFor == vodList) return cur
+        // (7.33) osobna lista VOD: filmy i seriale z kopii wskazanej listy (Live TV – dalej z aktywnej)
+        val built = withContext(Dispatchers.Default) {
+            runCatching { M3uVod.build(if (vodList != null) Repository.vodChannelsOf(vodList) else ch, v) }.getOrElse { VodCatalog(version = v) }
+        }
+        if (wanted == v) { _catalog.value = built; builtFor = vodList }
         built
     }
 
+    /** Lista, z której bieżący katalog wziął VOD (null – aktywna lista Live TV). */
+    @Volatile private var builtFor: String? = null
+
+    /**
+     * (7.33) Osobna lista dla VOD ([Prefs.vodPlaylist]): identyfikator innej niż aktywna, istniejącej listy z kopią na urządzeniu;
+     * null – VOD z aktywnej listy (jak dotąd).
+     */
+    fun separateList(): String? = runCatching {
+        Prefs.vodPlaylist.takeIf { it.isNotBlank() && it != Prefs.activePlaylist && Playlists.all().any { p -> p.id == it } && Repository.hasListCache(it) }
+    }.getOrNull()
+
+    /** Zmiana ustawienia „Lista dla VOD” / odświeżenie jej kopii – katalog od nowa (w tle). */
+    fun refresh() { pending?.cancel(); pending = scope.launch { mutex.withLock { builtFor = "\u0000" }; rebuild() } }
+
+    // ---- wszystkie dodane listy (wyszukiwarki) ----
+    @Volatile private var allKey = ""
+    @Volatile private var allCat: VodCatalog? = null
+    private val allMutex = Mutex()
+
+    /**
+     * (7.33) Filmy i seriale ze wszystkich dodanych list (bieżący katalog + kopie pozostałych list, bez powtórzeń tego samego
+     * adresu). Budowany na żądanie w tle i pamiętany do zmiany którejkolwiek listy. Listy bez kopii (nigdy niewczytane) pominięte.
+     */
+    suspend fun allLists(): VodCatalog {
+        val cur = current()
+        val used = separateList() ?: Prefs.activePlaylist
+        val others = runCatching { Playlists.all().map { it.id }.filter { it != used && Repository.hasListCache(it) } }.getOrDefault(emptyList())
+        if (others.isEmpty()) return cur
+        val key = "${cur.version}|$used|" + others.joinToString(",") { "$it:${Repository.listStamp(it)}" }
+        allCat?.takeIf { allKey == key }?.let { return it }
+        return allMutex.withLock {
+            allCat?.takeIf { allKey == key }?.let { return it }
+            val built = withContext(Dispatchers.Default) {
+                val extra = others.map { runCatching { M3uVod.build(Repository.vodChannelsOf(it)) }.getOrElse { VodCatalog() } }
+                val seen = HashSet<String>(); cur.movies.forEach { seen += it.id }; cur.series.forEach { seen += it.id }
+                VodCatalog(cur.movies + extra.flatMap { it.movies }.filter { seen.add(it.id) }, cur.series + extra.flatMap { it.series }.filter { seen.add(it.id) }, cur.version)
+            }
+            allCat = built; allKey = key
+            built
+        }
+    }
+
+    /** Katalog zawierający pozycję [id]: bieżący, a gdy jej tam nie ma (pozycja z innej listy) – wszystkie listy. */
+    suspend fun catalogWith(id: String): VodCatalog {
+        val cur = current()
+        fun has(c: VodCatalog) = c.movie(id) != null || c.show(id) != null || c.episode(id) != null
+        if (has(cur)) return cur
+        allCat?.takeIf { has(it) }?.let { return it }
+        return allLists().takeIf { has(it) } ?: cur
+    }
+
     /** Katalog dla bieżącej listy (budowa w tle, gdy jeszcze nieaktualny). */
-    suspend fun current(): VodCatalog = if (_catalog.value.version == wanted) _catalog.value else rebuild()
+    suspend fun current(): VodCatalog = if (_catalog.value.version == wanted && builtFor == separateList()) _catalog.value else rebuild()
 
     /** Ma filmy lub seriale (wartość już zbudowana – bez czekania). */
     val hasContent: Boolean get() = !_catalog.value.isEmpty
 
     /** Testy. */
-    fun resetForTest() { pending?.cancel(); wanted = -1; source = emptyList(); _catalog.value = VodCatalog() }
+    fun resetForTest() { pending?.cancel(); wanted = -1; source = emptyList(); _catalog.value = VodCatalog(); builtFor = null; allCat = null; allKey = "" }
 }

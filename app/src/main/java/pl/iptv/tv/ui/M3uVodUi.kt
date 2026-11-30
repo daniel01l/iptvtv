@@ -28,7 +28,7 @@ object M3uVodUi {
      * (gdy jest ich kilka), potem odcinka (Tytuł → Sezony → Odcinki). Katalog z [VodLibrary] (bez konta Stremio).
      */
     fun open(a: androidx.activity.ComponentActivity, id: String) = a.lifecycleScope.launch {
-        val cat = VodLibrary.current()
+        val cat = VodLibrary.catalogWith(id)      // (7.33) także pozycja z innej listy (wyszukiwarki „wszystkie listy”)
         if (a.isFinishing || a.isDestroyed) return@launch
         cat.movie(id)?.let { m -> a.startActivity(playIntent(a, m)); return@launch }
         cat.episode(id)?.let { e -> cat.showOf(id)?.let { s -> a.startActivity(playIntent(a, s, e)); return@launch } }

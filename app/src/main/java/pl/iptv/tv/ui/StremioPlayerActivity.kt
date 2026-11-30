@@ -172,7 +172,7 @@ class StremioPlayerActivity : AppCompatActivity() {
             val explicit = intent.getStringExtra(EXTRA_VIDEO).orEmpty()
             // (7.23) film / odcinek z listy M3U – adres z katalogu listy (bez wtyczek i bez konta Stremio)
             if (pl.iptv.tv.data.M3uVod.isM3uId(metaId)) {
-                val cat = pl.iptv.tv.data.VodLibrary.current()
+                val cat = pl.iptv.tv.data.VodLibrary.catalogWith(explicit.ifBlank { metaId })
                 val vid = explicit.ifBlank { p?.videoId.orEmpty() }.ifBlank { cat.show(metaId)?.episodes?.firstOrNull()?.id ?: metaId }
                 val ch = cat.channelFor(vid)
                 if (isFinishing) return@launch

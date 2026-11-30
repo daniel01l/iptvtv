@@ -1809,8 +1809,32 @@ class SettingsActivity : BaseActivity() {
         }
         row("Dodaj listę (kreator)…") { startActivity(Intent(this, SetupActivity::class.java).putExtra(SetupActivity.EXTRA_ADD_LIST, true)) }
         note("Program TV, logo kanałów, token i archiwum są zapisywane osobno dla każdej listy.")
+        // (7.33) Live TV z aktywnej listy, a filmy i seriale (VOD) z innej dodanej listy
+        if (lists.size > 1) {
+            val vod = lists.firstOrNull { it.id == Prefs.vodPlaylist && it.id != active }
+            row(VOD_LIST_TITLE, vod?.name ?: VOD_LIST_SAME, key = "vodlist") { pickVodList() }
+            note(VOD_LIST_NOTE)
+        }
         buildReceive()
         buildSend()
+    }
+
+    /** (7.33) Wybór listy dla VOD: „ta sama co Live TV” albo inna dodana lista (kopia pobierana raz, bez zmiany aktywnej listy). */
+    private fun pickVodList() {
+        val others = Playlists.all().filter { it.id != Prefs.activePlaylist }
+        val cur = others.indexOfFirst { it.id == Prefs.vodPlaylist }.let { if (it < 0) 0 else it + 1 }
+        Dialogs.choiceCards(this, VOD_LIST_TITLE, listOf(VOD_LIST_SAME) + others.map { it.name }, cur, onDismiss = { build(keepFocus = true) }) { i ->
+            val p = others.getOrNull(i - 1)
+            if (p == null) { Prefs.vodPlaylist = ""; pl.iptv.tv.data.VodLibrary.refresh(); return@choiceCards }
+            lifecycleScope.launch {
+                if (!Repository.hasListCache(p.id)) toast("Pobieranie listy „${p.name}”…")
+                val ok = runCatching { Repository.ensureListCache(p.id, ::logProgressAlways) }.getOrDefault(false)
+                if (!ok) { toast("Nie udało się pobrać listy „${p.name}”"); return@launch }
+                Prefs.vodPlaylist = p.id; pl.iptv.tv.data.VodLibrary.refresh()
+                toast("VOD z listy: ${p.name}")
+                if (!isFinishing) build(keepFocus = true)
+            }
+        }
     }
 
     /** Włącza odbiór i pokazuje dane do wysłania listy z telefonu. */
@@ -2171,6 +2195,10 @@ class SettingsActivity : BaseActivity() {
         /** (7.22) Ustawienia → Odtwarzanie → Silnik odtwarzania i akceleracja oraz okno silnika w odtwarzaczu. */
         /** (7.29+) Odtwarzacz Live TV (Media3 / LibVLC / zewnętrzny) – Ustawienia → Odtwarzanie. */
         const val PLAYER_KIND_TITLE = "Odtwarzacz Live TV"
+        /** (7.33) Listy → osobna lista dla VOD. */
+        const val VOD_LIST_TITLE = "Lista dla VOD (filmy i seriale)"
+        const val VOD_LIST_SAME = "Ta sama co Live TV"
+        const val VOD_LIST_NOTE = "Live TV zawsze z aktywnej listy. Tu możesz wskazać inną dodaną listę jako źródło filmów i seriali w module VOD."
         const val PLAYER_KIND_VLC_NOTE = "LibVLC: tunelowanie, kolejka dekodera, powierzchnia obrazu i bufor Media3 nie są używane – działają dekoder HW / SW (akceleracja sprzętowa), AFR i opóźnienie dźwięku. Archiwum (catch-up) zawsze w Media3."
         const val PLAYER_KIND_EXT_NOTE = "Aplikacja zewnętrzna otwiera się raz na kanał – po powrocie nie uruchamia się ponownie; archiwum (catch-up) zawsze w Media3."
         const val MAX_VIDEO_TITLE = "Maksymalna rozdzielczość obrazu"

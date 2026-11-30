@@ -105,7 +105,7 @@ object CastRemotePanel {
         /** Rodzaj narysowanej ikony ([PlayerIcon]); null – przycisk z podpisem. */
         var kind: String? = null; private set
         init {
-            isFocusable = true; isClickable = true
+            isFocusable = true; isClickable = true; tag = "keepcolor nozoom noclip"      // bez stylu / przycinania / powiększenia motywu
             minimumHeight = Ui.dp(BUTTON_H_DP); minimumWidth = Ui.dp(BUTTON_H_DP)
             background = bg(pal)
             label.setTextColor(colors); label.isDuplicateParentStateEnabled = true; image.isDuplicateParentStateEnabled = true
@@ -123,7 +123,10 @@ object CastRemotePanel {
         companion object {
             fun bg(pal: CardSheet.Palette) = android.graphics.drawable.StateListDrawable().apply {
                 val r = Ui.dp(BUTTON_H_DP).toFloat()
-                fun f(fill: Int, stroke: Int, w: Int) = GradientDrawable().apply { cornerRadius = r; setColor(fill); setStroke(Ui.dp(w), stroke) }
+                // (7.33) kapsuła 1,5 dp wewnątrz granic widoku – obramowanie (także grubsze przy fokusie) nigdy nie jest ucinane
+                // przez sąsiada ani krawędź rzędu
+                fun f(fill: Int, stroke: Int, w: Int): android.graphics.drawable.Drawable = android.graphics.drawable.InsetDrawable(
+                    GradientDrawable().apply { cornerRadius = r; setColor(fill); setStroke(Ui.dp(w), stroke) }, Ui.dp(2))
                 val ring = if (ModernV2.active) pl.iptv.tv.ui.theme.ObsidianGlass.FOCUS_RING else pal.accent
                 addState(intArrayOf(android.R.attr.state_pressed), f(Ui.withAlpha(ring, 0x55), ring, 2))
                 addState(intArrayOf(android.R.attr.state_focused), f(Ui.withAlpha(ring, 0x38), ring, 2))
@@ -296,8 +299,8 @@ object CastRemotePanel {
 
     /** Rząd równych przycisków (ta sama szerokość i wysokość, odstęp 4 dp z każdej strony). */
     private fun row(a: Activity, vararg views: View) = LinearLayout(a).apply {
-        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-        views.forEach { addView(it, LinearLayout.LayoutParams(0, Ui.dp(BUTTON_H_DP), 1f).apply { setMargins(Ui.dp(4), Ui.dp(8), Ui.dp(4), 0) }) }
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; clipChildren = false; clipToPadding = false
+        views.forEach { addView(it, LinearLayout.LayoutParams(0, Ui.dp(BUTTON_H_DP), 1f).apply { setMargins(Ui.dp(3), Ui.dp(6), Ui.dp(3), 0) }) }
     }
 
     private fun text(a: Activity, pal: CardSheet.Palette, label: String, onClick: () -> Unit) = Btn(a, pal).apply { text(label); setOnClickListener { onClick() } }

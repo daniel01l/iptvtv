@@ -157,12 +157,15 @@ object Playback {
         }
         // (7.24) błąd ładowania – Media3 sam ponawia (polityka błędów ładowania); kontrolowane ponowienie startu tylko dla „cichych” połączeń
         override fun onLoadError(t: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, l: androidx.media3.exoplayer.source.LoadEventInfo,
-                                 m: androidx.media3.exoplayer.source.MediaLoadData, e: java.io.IOException, wasCanceled: Boolean) { if (!wasCanceled) loadFailed = true }
+                                 m: androidx.media3.exoplayer.source.MediaLoadData, e: java.io.IOException, wasCanceled: Boolean) { if (!wasCanceled && !canceledByUs(e)) loadFailed = true }
         // (7.20) nowa sesja dźwięku (np. po zmianie ścieżki / tunelowaniu) – efekt wyrównywania głośności na nowej sesji
         override fun onAudioSessionIdChanged(t: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, audioSessionId: Int) {
             ChannelLoudness.attach(audioSessionId)
         }
     }
+
+    /** (7.33) Żądanie przerwane przez nas (zamknięcie połączeń poprzedniego kanału – OkHttp „Canceled”), nie błąd strumienia. */
+    fun canceledByUs(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(6).any { it.message.equals("Canceled", true) }
 
     /** (7.20) Po zmianie przełącznika „Wyrównywanie głośności kanałów” – od razu na bieżącej sesji. */
     fun applyLoudness() { player?.let { ChannelLoudness.attach(it.audioSessionId) } ?: ChannelLoudness.release() }
@@ -1245,12 +1248,14 @@ object Playback {
         val previousCalls = calls
         val streamCalls = StreamCalls(streamHttp); calls = streamCalls
         lastState = androidx.media3.common.Player.STATE_IDLE          // buforowanie po przełączeniu to nie przycięcie
+        // (7.33) NAJPIERW zamknięcie połączeń poprzedniego kanału, potem nowe źródło. Dawniej odwrotnie: nowy strumień otwierał
+        // się, gdy stary jeszcze trwał – dostawcy z limitem jednego połączenia co jakiś czas wstrzymywali nowe (kanał, który
+        // ruszał w pół sekundy, czekał wtedy na ponowienie po kilku sekundach). Przerwane żądania starego źródła nie są błędem
+        // nowego ([canceledByUs] w pomiarze), a stare źródło jest zwalniane w tej samej turze wątku.
+        previousCalls?.close()
         p.setMediaSource(mediaSource(c, ch, streamUrl, mimeFor(streamUrl, mime, profile), streamCalls))
         p.playWhenReady = true
         p.prepare()
-        // po podmianie źródła: stare połączenia przerwane od razu (stare źródło jest już zwolnione, więc przerwanie
-        // nie zgłosi błędu) – nowy kanał nie czeka, aż dostawca zwolni miejsce po poprzednim
-        previousCalls?.close()
         android.util.Log.i(TAG, "start ${ch.name}${if (clean) " (czysty start)" else ""}")
         starts++
         if (streamUrl != url) {
@@ -1265,7 +1270,7 @@ object Playback {
         // (7.24) kontrolowane ponowienie, gdy strumień nie dał żadnych danych (martwe połączenie z puli, zawieszony adres)
         dataSeen = false; loadFailed = false; startRetries = 0
         main.removeCallbacks(startRetry)
-        if (streamUrl == ch.url) main.postDelayed(startRetry, START_RETRY_MS)
+        if (streamUrl == ch.url) main.postDelayed(startRetry, START_RETRY_FIRST_MS)
         // po błędzie: świeża powierzchnia obrazu (to samo, co wcześniej dawało dopiero otwarcie menu)
         if (freshSurface) main.post { target?.let { v -> if (v.player === p) { v.player = null; v.player = p } } }
         // kanał na żywo: kontrola startu (pierwsze klatki w [START_CHECK_MS]) – inaczej dobór silnika w tle
@@ -1311,6 +1316,8 @@ object Playback {
      */
     const val START_RETRY_MS = 3_500L
     const val START_RETRY_MAX = 2
+    /** (7.33) Pierwsze ponowienie wcześniej (kanał zwykle daje dane w < 1 s) – „cichy” start trwa krócej; kolejne po [START_RETRY_MS]. */
+    const val START_RETRY_FIRST_MS = 2_500L
     /** Ponowienia startu bieżącego kanału / wszystkie w procesie (diagnostyka i testy). */
     @Volatile var startRetries = 0; private set
     @Volatile var startRetriesTotal = 0; private set
