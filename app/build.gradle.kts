@@ -14,10 +14,10 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "pl.iptv.tv"
-        minSdk = 21
+        minSdk = 26
         targetSdk = 34
-        versionCode = 93
-        versionName = "7.33"
+        versionCode = 94
+        versionName = "7.34"
         // konto YouTube (OAuth 2.0 Device Flow): klient typu „TV i urządzenia z ograniczonym wejściem” z Google Cloud Console.
         // Plik keystore/youtube_oauth.properties (poza repozytorium): client_id=…, client_secret=…, api_key=… (klucz – trendy bez logowania).
         val yt = Properties().apply { rootProject.file("keystore/youtube_oauth.properties").takeIf { it.exists() }?.reader()?.use { load(it) } }
@@ -95,7 +95,9 @@ android {
     // (7.29+) LibVLC: osobne APK dla armeabi-v7a / arm64-v8a + uniwersalne (wszystkie ABI – też emulatory x86_64)
     splits { abi { isEnable = true; reset(); include("armeabi-v7a", "arm64-v8a"); isUniversalApk = true } }
     // LibVLC i FFmpeg (Jellyfin) – różne biblioteki (libvlc.so / libffmpegJNI.so); wspólny runtime C++ tylko raz
-    packaging { jniLibs { pickFirsts += listOf("**/libc++_shared.so") } }
+    // (7.34) minSdk 26: od API 23 biblioteki natywne są domyślnie pakowane bez kompresji (APK uniwersalny 212 MB zamiast 99 MB) –
+    // useLegacyPackaging zachowuje dotychczasowe, skompresowane pakowanie (mniejsze pobieranie aktualizacji)
+    packaging { jniLibs { pickFirsts += listOf("**/libc++_shared.so"); useLegacyPackaging = true } }
     sourceSets["main"].java.srcDir("../shared")    // wersja full (release) zawsze jako D-iptv-Player.apk
     applicationVariants.all {
         if (flavorName == "full" && buildType.name == "release") {

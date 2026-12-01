@@ -147,7 +147,7 @@ class STubeTest {
         assertEquals(listOf("Dla Ciebie", "Na czasie", "Muzyka", "Na żywo", "Biblioteka / Playlisty"), a.rows.map { it.title })
         val login = a.rows[0].tiles.single() as STubeTile.Action
         assertEquals(STubeScreen.ACT_LOGIN, login.id)
-        assertEquals(8, a.rows[1].tiles.size); assertEquals(5, a.rows[2].tiles.size)
+        assertEquals(8, a.rows[1].tiles.size); assertEquals(6, a.rows[2].tiles.size)   // (7.34) + karta „Kreator playlisty”
         val music = requests.first { "videoCategoryId=10" in it.path!! }
         assertTrue("key=KEY1" in music.path!! && "regionCode=PL" in music.path!!)
         // kafelek: tytuł, kanał, czas
@@ -192,7 +192,7 @@ class STubeTest {
         key(a, KeyEvent.KEYCODE_DPAD_DOWN); key(a, KeyEvent.KEYCODE_DPAD_DOWN); key(a, KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals(4, focusedRow(a).first)
         repeat(7) { key(a, KeyEvent.KEYCODE_DPAD_RIGHT) }
-        assertEquals(4 to 1, focusedRow(a))
+        assertEquals(4 to 2, focusedRow(a))
         // ▲ z pierwszego rzędu → pigułki biblioteki → wyszukiwarka; ▼ z wyszukiwarki → pigułki → pierwszy rząd
         repeat(5) { key(a, KeyEvent.KEYCODE_DPAD_UP) }
         assertTrue(a.window.decorView.findFocus() in a.chipViews)
@@ -248,7 +248,7 @@ class STubeTest {
         val a = open().get()
         // bez klucza i konta: listy publiczne bez API (Na czasie, Muzyka, Na żywo) – bez zapytań do YouTube Data API
         assertEquals(YtKeyless.PODCASTS + "-1", (a.rows[1].tiles[0] as STubeTile.Video).v.id)
-        assertEquals(YtKeyless.MUSIC + "-1", (a.rows[2].tiles[0] as STubeTile.Video).v.id)
+        assertEquals(YtKeyless.MUSIC + "-1", (a.rows[2].tiles[1] as STubeTile.Video).v.id)
         assertEquals(YtKeyless.LIVE + "-1", (a.rows[3].tiles[0] as STubeTile.Video).v.id)
         assertTrue(requests.none { it.path!!.startsWith("/yt/") })
         assertEquals(View.GONE, a.findViewById<View>(R.id.stInfo).visibility)
@@ -257,7 +257,7 @@ class STubeTest {
     @Test fun apiErrorFallsBackToKeyless() {
         quotaExceeded = true
         val a = open().get()
-        assertEquals(YtKeyless.MUSIC + "-1", (a.rows[2].tiles[0] as STubeTile.Video).v.id)
+        assertEquals(YtKeyless.MUSIC + "-1", (a.rows[2].tiles[1] as STubeTile.Video).v.id)
         assertTrue(requests.any { "videoCategoryId=10" in it.path!! })
     }
 

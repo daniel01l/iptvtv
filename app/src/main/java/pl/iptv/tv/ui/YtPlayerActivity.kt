@@ -457,7 +457,7 @@ class YtPlayerActivity : AppCompatActivity() {
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) status.visibility = View.GONE }
-        override fun onIsPlayingChanged(isPlaying: Boolean) { keepScreen(); updateAutoPip(); if (isPlaying) hideAmbient(); if (::stage.isInitialized) stage.updatePlay() }
+        override fun onIsPlayingChanged(isPlaying: Boolean) { keepScreen(); updateAutoPip(); if (isPlaying && !ambientMusic) hideAmbient(); if (::stage.isInitialized) stage.updatePlay() }
         override fun onTracksChanged(tracks: Tracks) { applySavedQuality(); updateButtons() }
     }
 
@@ -885,6 +885,8 @@ class YtPlayerActivity : AppCompatActivity() {
         if (want && was && stage.findFocus() == null && panel?.isOpen != true && fallbackDialog?.isShowing != true) stage.focusDefault()
         // (7.22) panel pionowy: tytuł, kanał, lista „Następne wideo”
         if (portraitActive) portraitPanel?.bind(titleView.text.toString(), (current?.channel?.ifBlank { null } ?: video.channel), videoId)
+        // muzyka ↔ teledysk: system (Android 12+) od razu wie, czy przy wyjściu z aplikacji wejść w okno, czy grać w tle
+        updateAutoPip()
     }
 
     /** Przełącznik widoku: muzyka (okładka, kolejka, tekst) ↔ teledysk (zwykły odtwarzacz wideo z paskiem). */
@@ -935,6 +937,13 @@ class YtPlayerActivity : AppCompatActivity() {
                 if (q.isVideo) playNow(q.toVideo()) else { QueueUi.play(this@YtPlayerActivity, q); YtEngine.stop(); finish() }
             } else e.video?.let { playNow(it) }
         }
+        override fun playNext(e: YtMusicStage.Entry) {
+            val item = e.queue ?: e.video?.let { QueueItem.of(it) } ?: return
+            lifecycleScope.launch {
+                StubeQueue.add(item, next = true)                             // ta sama operacja co „Odtwórz jako następny” w menu
+                toast("Odtworzy się następnie: ${e.title}")
+                stageSig = ""; updateStage(); updateButtons() }
+        }
         override fun remove(e: YtMusicStage.Entry) {
             val q = e.queue; val v = e.video
             lifecycleScope.launch {
@@ -951,8 +960,11 @@ class YtPlayerActivity : AppCompatActivity() {
         override fun entries(): List<YtMusicStage.Entry> {
             val cur = YtMusicStage.Entry(titleView.text.toString(), stageArtist(), stageThumb(), video, current = true)
             val queued = StubeQueue.cached.filter { !(it.isVideo && it.ref == videoId) }.map { YtMusicStage.Entry(it.title, it.subtitle, it.thumb, if (it.isVideo) it.toVideo() else null, it) }
-            val rest = queued.ifEmpty { suggestions.take(25).map { YtMusicStage.Entry(it.title, it.channel, it.thumb, it) } }
-            return listOf(cur) + rest
+            // (7.34) kolejka, a pod nią propozycje (bez pozycji już w kolejce) – dodanie utworu „jako następny” nie chowa reszty listy;
+            // kolejność zgodna z odtwarzaniem: najpierw kolejka, po niej propozycje
+            val inQueue = queued.mapNotNullTo(HashSet()) { it.video?.id }
+            val rest = suggestions.filter { it.id != videoId && it.id !in inQueue }.take(25).map { YtMusicStage.Entry(it.title, it.channel, it.thumb, it) }
+            return listOf(cur) + queued + rest
         }
         override fun wantLyrics() {
             val id = videoId; val title = titleView.text.toString(); val ch = stageArtist()
@@ -1125,6 +1137,9 @@ class YtPlayerActivity : AppCompatActivity() {
     private val portraitHost = object : YtPortraitPanel.Host {
         override fun entries() = stageHost.entries()
         override fun pick(e: YtMusicStage.Entry) = stageHost.pick(e)
+        override fun playNext(e: YtMusicStage.Entry) = stageHost.playNext(e)
+        override fun remove(e: YtMusicStage.Entry) = stageHost.remove(e)
+        override fun next() = stageHost.next()
         override fun openMusic() = setMusicView(true)
         override fun positionMs() = player?.currentPosition ?: 0L
         override fun seekTo(ms: Long) { player?.seekTo(ms) }
@@ -1160,7 +1175,13 @@ class YtPlayerActivity : AppCompatActivity() {
         if (autoPipAllowed()) enterPip()
     }
 
-    private fun autoPipAllowed() = !trailerMode && pipSupported && !Tutorial.isTv(this) && !YtEngine.audioOnly && !isInPip && player?.isPlaying == true
+    /**
+     * Tryb muzyczny na ekranie (okładka / tekst / kolejka) – wyjście z aplikacji = samo odtwarzanie w tle (usługa +
+     * powiadomienie), bez pływającego okna; okno tylko w trybie teledysku (zwykły odtwarzacz wideo).
+     */
+    private val musicMode get() = stageShown || stageWanted
+
+    private fun autoPipAllowed() = !trailerMode && pipSupported && !Tutorial.isTv(this) && !YtEngine.audioOnly && !musicMode && !isInPip && player?.isPlaying == true
 
     /** Android 12+: płynne przejście w okno przy wyjściu z aplikacji (system animuje przejście zamiast przełączenia). */
     private fun updateAutoPip() {
@@ -1326,6 +1347,7 @@ class YtPlayerActivity : AppCompatActivity() {
                 toast("SponsorBlock " + if (Prefs.sbEnabled) "włączony (od następnego filmu)" else "wyłączony (od następnego filmu)")
             })
             add(YtMusicStage.Opt(PlayerIcon.INFO, "Wygaszacz teraz") { showAmbient() })
+            add(YtMusicStage.Opt(PlayerIcon.INFO, StubeSaver.STYLE_TITLE, StubeSaver.style.label) { saverStyleMenu() })
             add(YtMusicStage.Opt(PlayerIcon.STOP, "Zatrzymaj odtwarzanie") { YtEngine.stop(); finish() })
         }
         // (7.23) przycisk „Opcje odtwarzania” (pasek w pionie) – to samo okno także nad zwykłym wideo
@@ -1347,6 +1369,7 @@ class YtPlayerActivity : AppCompatActivity() {
             add("🔁 " + autoplayLabel() to { toggleAutoplay() })
             if (pipSupported) add("⧉ Obraz w obrazie (PiP)" to { enterPip(); Unit })
             add("📺 Wygaszacz teraz" to { showAmbient() })
+            add("🎚 ${StubeSaver.STYLE_TITLE}: ${StubeSaver.style.label}" to { saverStyleMenu() })
             // (v2) systemowe udostępnianie linku YouTube (z bieżącą pozycją)
             if (videoId.isNotBlank()) add("↗ ${ShareLinks.TITLE}" to { ShareLinks.share(this@YtPlayerActivity, titleView.text.toString(), ShareLinks.youtube(videoId, YtEngine.player?.currentPosition ?: 0)); Unit })
             add("⏹ Zatrzymaj odtwarzanie" to { YtEngine.stop(); finish() })
@@ -1423,48 +1446,62 @@ class YtPlayerActivity : AppCompatActivity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    /** Wygaszacz pokazany podczas odtwarzania muzyki (nie w pauzie) – zmiana utworu / wznowienie go nie chowa. */
+    private var ambientMusic = false
+
+    /** (7.34) Stan odtwarzacza dla wygaszacza: przy przesyłaniu (Cast) lokalny odtwarzacz stoi – equalizer z symulacji. */
+    private val saverSource = object : StubeScreensaver.Source {
+        override val videoId get() = this@YtPlayerActivity.videoId
+        override val title get() = titleView.text.toString()
+        override val artist get() = stageArtist()
+        override val thumb get() = stageThumb()
+        override val positionMs get() = player?.currentPosition ?: 0L
+        override val durationMs get() = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+        override val playing get() = player?.isPlaying == true || CastHub.casting
+    }
+
     /**
-     * Po [Prefs.ytAmbientMin] min pauzy bez pilota: czarny ekran z zegarem, tytułem i podpowiedzią (przyciemnione, przesuwane
-     * co minutę – bez wypalania matrycy OLED). Dowolny klawisz wraca do odtwarzacza.
+     * (7.34) Wygaszacz STube z equalizerem ([StubeScreensaver]): po [Prefs.ytAmbientMin] min bez pilota / dotyku – w pauzie
+     * (jak dotąd) oraz podczas muzyki w trybie muzycznym ([Prefs.ytSaverMusic]). Styl equalizera: [StubeSaver.style].
+     * Napisy przesuwają się co 45 s (bez wypalania matrycy). Dowolny klawisz / dotknięcie wraca do odtwarzacza, muzyka gra dalej.
      */
     fun showAmbient() {
         if (ambient != null || isFinishing || isInPip) return
         val root = findViewById<ViewGroup>(android.R.id.content)
-        val box = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); isClickable = true; setOnClickListener { hideAmbient() } }
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; alpha = 0.55f; gravity = Gravity.CENTER_HORIZONTAL }
-        col.addView(TextView(this).apply { setTextColor(Color.WHITE); textSize = 64f; tag = "clock" })
-        col.addView(TextView(this).apply { setTextColor(Color.WHITE); textSize = 20f; text = titleView.text.ifBlank { "STube" }; maxLines = 2; gravity = Gravity.CENTER; maxWidth = Ui.dp(640) })
-        col.addView(TextView(this).apply { setTextColor(0xFFAAAAAA.toInt()); textSize = 15f; text = "⏸ Wstrzymano  •  dowolny klawisz – powrót"; setPadding(0, Ui.dp(10), 0, 0) })
-        box.addView(col, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        ambientMusic = player?.isPlaying == true
+        val box = StubeScreensaver(this, saverSource) { hideAmbient() }
         root.addView(box, FrameLayout.LayoutParams(-1, -1))
         ambient = box
         playerView.hideController()
-        updateAmbient()
     }
 
     fun hideAmbient() {
         val v = ambient ?: return
         (v.parent as? ViewGroup)?.removeView(v)
-        ambient = null
+        ambient = null; ambientMusic = false
         lastInput = android.os.SystemClock.uptimeMillis()
     }
 
-    private fun updateAmbient() {
-        val box = ambient as? FrameLayout ?: return
-        val col = box.getChildAt(0)
-        (col as? LinearLayout)?.findViewWithTag<TextView>("clock")?.text = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
-        // co minutę inne miejsce (ochrona przed wypaleniem)
-        val m = (System.currentTimeMillis() / 60_000L).toInt()
-        col.translationX = ((m * 37) % 200 - 100) * resources.displayMetrics.density
-        col.translationY = ((m * 23) % 120 - 60) * resources.displayMetrics.density
+    private fun updateAmbient() { (ambient as? StubeScreensaver)?.refresh() }
+
+    /** (7.34) Wybór stylu equalizera wygaszacza (opcje odtwarzacza); otwarty wygaszacz zmienia styl od razu. */
+    private fun saverStyleMenu() {
+        val styles = StubeSaver.Style.values()
+        Dialogs.menu(this, StubeSaver.STYLE_TITLE, styles.map { s ->
+            (if (s == StubeSaver.style) "✔ " else "") + s.label to { Prefs.ytSaverStyle = s.ordinal; (ambient as? StubeScreensaver)?.applyStyle(s); showAmbient() }
+        })
     }
+
+    /** Wygaszacz należy się teraz: pauza albo (tryb muzyczny + muzyka gra + włączone w Ustawieniach). */
+    private fun ambientDue(p: Player): Boolean =
+        !p.playWhenReady || (Prefs.ytSaverMusic && p.isPlaying && stageShown)
 
     private val idleTick = object : Runnable {
         override fun run() {
             val p = player
             val min = Prefs.ytAmbientMin
             if (ambient != null) updateAmbient()
-            else if (p != null && min > 0 && !p.playWhenReady && panel?.isOpen != true && fallbackDialog?.isShowing != true &&
+            else if (p != null && min > 0 && ambientDue(p) && panel?.isOpen != true && fallbackDialog?.isShowing != true &&
                 android.os.SystemClock.uptimeMillis() - lastInput >= min * 60_000L) showAmbient()
             if (playerView.isControllerFullyVisible) { updateChapterLabel(); updateUpNext() }
             handler.postDelayed(this, AMBIENT_TICK_MS)
@@ -1539,6 +1576,8 @@ class YtPlayerActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        // (7.34) dotyk liczy się jak pilot: wygaszacz nie włącza się w trakcie obsługi ekranu
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN && ambient == null) lastInput = android.os.SystemClock.uptimeMillis()
         if (!Tutorial.isTv(this)) doubleTap.onTouchEvent(ev)
         return super.dispatchTouchEvent(ev)
     }

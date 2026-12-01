@@ -128,7 +128,7 @@ class V717StremioTest {
         key(a, KeyEvent.KEYCODE_DPAD_DOWN); idle(300)
         assertTrue("▼ – plakaty", inside(focus(a), a.rowsBox))
         // plakat 2:3, ocena w rogu (tylko gdy jest), pod plakatem tytuł i rok
-        val rv = recyclers(a.rowsBox).first { (it.adapter?.itemCount ?: 0) > 0 }
+        val rv = recyclers(a.rowsBox).first { (it.adapter as? StremioPosterAdapter)?.items?.firstOrNull()?.meta?.id?.startsWith("taste:") == false }   // (7.34) pierwszy rząd z plakatami (za „Dopasowane dla Ciebie”)
         val tile = rv.getChildAt(0) as android.view.ViewGroup
         val frame = tile.getChildAt(0)
         assertEquals(frame.layoutParams.width * 3 / 2, frame.layoutParams.height)
@@ -138,13 +138,15 @@ class V717StremioTest {
         assertTrue("stałe id pozycji", (rv.adapter as StremioPosterAdapter).hasStableIds())
         // fokus na plakacie: ► – następny, skala 1,07 (warstwa GPU)
         assertTrue(inside(focus(a), a.rowsBox))
+        rv.focusPosition(0); idle(300)                                      // (7.34) ▼ trafia na kartę „Dopasowane dla Ciebie” – dalej rząd plakatów
         key(a, KeyEvent.KEYCODE_DPAD_RIGHT); idle(300)
         val focused = focus(a)!!
         assertEquals(StremioUi.POSTER_FOCUS_SCALE, focused.scaleX, 0.01f)
         // ▲ z pierwszego (najwyższego) rzędu – pigułki filtrów / wyszukiwarka (katalogi wczytują się w dowolnej kolejności –
         // kursor startowy bywa w niższym rzędzie, z którego ▲ słusznie prowadzi rząd wyżej)
         recyclers(a.rowsBox).first { (it.adapter?.itemCount ?: 0) > 0 }.focusPosition(0); idle(400)
-        key(a, KeyEvent.KEYCODE_DPAD_UP)
+        key(a, KeyEvent.KEYCODE_DPAD_UP)                                    // (7.34) z karty „Dopasowane dla Ciebie” najpierw pigułki rzędu, potem zakładki
+        if (focus(a) !== a.filterViews[StremioActivity.FILTER_ALL]) key(a, KeyEvent.KEYCODE_DPAD_UP)
         assertSame("▲ z pierwszego rzędu – wybrana zakładka", a.filterViews[StremioActivity.FILTER_ALL], focus(a))
         // ◄ z pierwszej pigułki – pasek nawigacji (rozwinięty), ► wraca na tę samą pigułkę
         a.filterViews[0].requestFocus(); idle()
@@ -166,6 +168,7 @@ class V717StremioTest {
         key(a, KeyEvent.KEYCODE_DPAD_DOWN); idle(300)
         assertTrue(inside(focus(a), a.rowsBox))
         key(a, KeyEvent.KEYCODE_DPAD_UP)
+        if (focus(a) !== a.filterViews[StremioActivity.FILTER_SERIES]) key(a, KeyEvent.KEYCODE_DPAD_UP)   // (7.34) pigułki rzędu gustu po drodze
         assertSame(a.filterViews[StremioActivity.FILTER_SERIES], focus(a))
         // ◄ z pierwszego plakatu – pasek nawigacji
         recyclers(a.rowsBox).first { (it.adapter?.itemCount ?: 0) > 0 }.focusPosition(0); idle(400)

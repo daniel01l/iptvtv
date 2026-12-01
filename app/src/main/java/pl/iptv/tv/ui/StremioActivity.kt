@@ -17,6 +17,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.Job
@@ -93,6 +94,15 @@ class StremioActivity : BaseActivity() {
         const val M3U_ALL_GENRES = "Gatunki ▾"; const val M3U_GENRE_GRID_TAG = "m3u_genre_grid"
         const val M3U_EMPTY_GENRE = "Brak pozycji w tym gatunku"
         const val WATCHED_ROW = "Obejrzane"
+        /** (7.34) Rząd rekomendacji wg gustu ([pl.iptv.tv.data.StremioRecommendationEngine]) i jego karty / akcje. */
+        const val TASTE_ROW = "Dopasowane dla Ciebie"
+        const val TASTE_CONFIG = "Dopasuj rekomendacje"
+        const val TASTE_START = "Wybierz 3 ulubione filmy lub seriale, aby odkryć dopasowane propozycje"
+        const val TASTE_DISMISS = "Odrzuć (nie pokazuj)"
+        const val TASTE_EMPTY_FILTER = "Brak propozycji dla tego filtra – OK pokazuje wszystkie"
+        const val TASTE_RETRY = "Nie udało się dobrać propozycji – OK, aby spróbować ponownie"
+        const val TASTE_SETUP_ID = "taste:setup"; const val TASTE_EMPTY_ID = "taste:empty"; const val TASTE_RETRY_ID = "taste:retry"
+        const val TASTE_CHIP_TAG = "taste_chip:"; const val TASTE_CONFIG_TAG = "taste_config"
         /** (7.17) Katalog techniczny wtyczki (nazwa, id wtyczki i katalogu, adres) – bez rzędu na tablicy. */
         fun isHiddenCatalog(a: StremioAddon, c: StremioAddon.Catalog): Boolean =
             HIDDEN_CATALOGS.containsMatchIn(listOf(a.name, a.id, c.name, c.id, a.transportUrl.substringBefore("?").substringAfter("://").substringBefore("/")).joinToString(" "))
@@ -288,6 +298,10 @@ class StremioActivity : BaseActivity() {
         // (7.22) zakładka z dolnego paska telefonu (Stremio / Do obejrzenia)
         intent.getIntExtra(EXTRA_FILTER, -1).takeIf { it in FILTER_ALL..FILTER_LIBRARY }?.let { filter = it }
         setThemedContent(build())
+        // (7.34) zmiana gustu (konfigurator, ekran szczegółów, odrzucenie) – rząd rekomendacji odświeżany w miejscu
+        pl.iptv.tv.data.StremioRecommendationEngine.init(this)
+        lifecycleScope.launch { repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            pl.iptv.tv.data.StremioTaste.state.collect { p -> if (p != tasteSeen && tasteRow != null) loadTaste() } } }
         hookVodSearch()
         if (obsidian && !ModernV2.active) installRail()      // (v2) ikony w górnym pasku (zamiast bocznego)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -582,7 +596,7 @@ class StremioActivity : BaseActivity() {
                 addState(intArrayOf(), f(O.SPECULAR, O.SURFACE_GLASS, 1))
             }
             query.setPadding(Ui.dp(20), Ui.dp(10), Ui.dp(20), Ui.dp(10))
-            header.addView(searchBar, LinearLayout.LayoutParams(Ui.dp(if (ModernV2.active) 220 else 360), -2).apply { marginStart = Ui.dp(12) })
+            header.addView(searchBar, LinearLayout.LayoutParams(Ui.dp(if (ModernV2.active) 160 else 360), -2).apply { marginStart = Ui.dp(12) })   // (7.34) v2: 160 (było 220) – po dodaniu ikony „Kolejność rzędów” zakładka „Biblioteka” była ucięta
             if (ModernV2.active) v2Dock(header)
         } else {
             header.addView(searchBar, LinearLayout.LayoutParams(0, -2, 1f))
@@ -762,6 +776,7 @@ class StremioActivity : BaseActivity() {
     private fun accountMenu() {
         if (!StremioAccount.loggedIn) { showLogin(); return }
         Dialogs.menu(this, "Konto Stremio – ${StremioAccount.email}", buildList {
+            add("★ $TASTE_CONFIG" to { startActivity(StremioTasteActivity.intent(this@StremioActivity)) })
             add("⟳ Odśwież wtyczki z konta" to { lifecycleScope.launch { runCatching { StremioStore.replaceFromAccount(StremioApi.addonCollection(StremioAccount.authKey)) }; showBoard() } })
             add((if (Prefs.stremioSync == 1) "✔ Synchronizacja historii: włączona" else "✖ Synchronizacja historii: wyłączona") to {
                 Prefs.stremioSync = if (Prefs.stremioSync == 1) 0 else 1
@@ -885,6 +900,7 @@ class StremioActivity : BaseActivity() {
         if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in DPAD_KEYS) userMoved = true
         if (v2DockKey(event)) return true      // (v2) ikony w górnym pasku
         if (railKey(event)) return true
+        if (!loginShown && tasteKey(event)) return true      // (7.34) pigułki nad rzędem „Dopasowane dla Ciebie”
         if (!loginShown && rowsVerticalKey(event)) return true
         return super.dispatchKeyEvent(event)
     }
@@ -895,6 +911,7 @@ class StremioActivity : BaseActivity() {
         jobs.forEach { it.cancel() }; jobs.clear()
         scrolledTo = null
         rowsBox.removeAllViews(); rows.clear(); rowTitles.clear(); heroItems = emptyList(); heroIndex = 0; heroCard = null
+        tasteRow = null; tasteHeader = null; tasteChips.clear(); tasteConfigBtn = null
         userMoved = false
         // (v2) górny opis z poprzedniej zakładki (np. film po przejściu na „Seriale”) – czyszczony; pierwszy wczytany tytuł
         // pasującego typu trafia do opisu od razu ([primeInfo])
@@ -927,15 +944,18 @@ class StremioActivity : BaseActivity() {
             // (7.17) historia i postęp tylko w Bibliotece: Odkrywaj / Filmy / Seriale zaczynają się od katalogów
             if (q == null && f == FILTER_LIBRARY) {
                 fillContinue(addRow(CONTINUE_ROW))
+                if (!vodOnly) addTasteRow()            // (7.34) tuż pod „Kontynuuj oglądanie”
                 fillLibrary(addRow(LIBRARY_ROW))
                 fillWatched(addRow(WATCHED_ROW))
                 if (rows.isEmpty() && vodOnly) rowsBox.addView(StremioUi.text(this@StremioActivity, VOD_LIBRARY_EMPTY, 16f, "text2").apply { setPadding(Ui.dp(6), Ui.dp(20), 0, 0) })
-                else if (rows.isEmpty()) rowsBox.addView(StremioUi.text(this@StremioActivity, "Biblioteka jest pusta – dodaj tytuł przyciskiem „Do obejrzenia” w jego opisie albo przytrzymaj OK na plakacie.", 16f, "text2")
+                else if (rows.none { it !== tasteRow }) rowsBox.addView(StremioUi.text(this@StremioActivity, "Biblioteka jest pusta – dodaj tytuł przyciskiem „Do obejrzenia” w jego opisie albo przytrzymaj OK na plakacie.", 16f, "text2")
                     .apply { setPadding(Ui.dp(6), Ui.dp(20), 0, 0) })
                 return@launch
             }
             // (7.23) filmy / seriale z listy M3U z filtrem gatunków – przed katalogami wtyczek (bez sieci, katalog z pamięci)
             addM3uRows(q, type)
+            // (7.34) „Dopasowane dla Ciebie” – pierwszy rząd katalogów (w pionie tuż pod kartą „Kontynuuj oglądanie”)
+            if (q == null && !vodOnly) addTasteRow()
             val addons = StremioStore.enabledAddons()
             // (7.12) „Obecnie w kinach” – pierwszy rząd katalogów. (7.22) Z kluczem TMDB – polski repertuar kinowy (now_playing +
             // premiery kinowe z 45 dni, pl-PL, odznaka „W KINACH”); bez klucza albo bez wyników – jak dotąd z Cinemety
@@ -1077,6 +1097,7 @@ class StremioActivity : BaseActivity() {
         title == "Kontynuuj oglądanie" -> PlayerIcon.PLAY
         title == "Obejrzane" -> PlayerIcon.CHECK
         title == IN_CINEMAS -> PlayerIcon.CINEMA
+        title == TASTE_ROW -> PlayerIcon.STAR
         title.startsWith("Popularne") || title.startsWith(CINEMETA_TOP_RATED) -> PlayerIcon.STAR
         title.contains("Seriale", true) || title.contains("serial", true) -> PlayerIcon.TVSET
         title.contains("Filmy", true) || title.contains("film", true) -> PlayerIcon.FILM
@@ -1179,6 +1200,224 @@ class StremioActivity : BaseActivity() {
     /** Pozycja z listy: film – od razu odtwarzacz; serial – wybór odcinka (sezon, odcinek), potem odtwarzacz. */
     // (v2) wspólne z pulpitem START: serial – Sezony → Odcinki ([M3uVodUi.chooseEpisode])
     private fun openM3u(t: StremioTile) = M3uVodUi.open(this, t.meta.id)
+
+    // ---------------- (7.34) „Dopasowane dla Ciebie” – rekomendacje wg gustu ----------------
+
+    private val Reco get() = pl.iptv.tv.data.StremioRecommendationEngine
+    private var tasteRow: Row? = null
+    private var tasteHeader: LinearLayout? = null
+    private val tasteChips = mutableListOf<TextView>()
+    private var tasteConfigBtn: TextView? = null
+    /** Szybki filtr rzędu: Wszystkie / Filmy / Seriale / Ukryte perełki ([pl.iptv.tv.data.StremioRecommendationEngine.FILTER_NAMES]). */
+    var tasteFilter = pl.iptv.tv.data.StremioRecommendationEngine.FILTER_ALL; private set
+    private var tasteItems: List<pl.iptv.tv.data.StremioRecommendationEngine.Recommendation> = emptyList()
+    private var tasteReady = false
+    private var tasteLoaded = false
+    private var tasteSeeds = 0
+    private var tasteJob: Job? = null
+    /** Preferencje, dla których rząd był ostatnio liczony (kolektor [pl.iptv.tv.data.StremioTaste.state] pomija powtórki). */
+    private var tasteSeen: pl.iptv.tv.data.TastePrefs? = null
+    /** Pigułki filtrów i przycisk konfiguratora nad rzędem (testy). */
+    val tasteFilterViews: List<TextView> get() = tasteChips
+    val tasteConfigView: TextView? get() = tasteConfigBtn
+
+    private fun openTasteConfig() = startActivity(StremioTasteActivity.intent(this))
+
+    /**
+     * Rząd „Dopasowane dla Ciebie”: zwykły rząd tablicy ([addRow] – ta sama karta plakatu, fokus, kolejność / ukrywanie rzędów),
+     * z nagłówkiem rozszerzonym o pigułki filtrów i przycisk „Dopasuj rekomendacje” (kolory i fokus aktywnego motywu –
+     * [StremioUi.rowChip]). Rząd ma zawsze co najmniej jedną kartę (propozycje albo karta startowa / informacyjna), więc pilot
+     * zawsze do niego dochodzi; ▲ z plakatu – pigułki, ▼ z pigułek – plakaty ([tasteKey]).
+     */
+    private fun addTasteRow() {
+        val r = addRow(TASTE_ROW)
+        tasteRow = r; tasteChips.clear()
+        val box = r.view as LinearLayout
+        val title = box.getChildAt(0)
+        box.removeViewAt(0)
+        // nagłówek zajmuje miejsce tytułu (indeks 0 – status i lista zostają na swoich pozycjach)
+        val header = LinearLayout(this).apply {
+            orientation = if (portrait) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = if (portrait) android.view.Gravity.START else android.view.Gravity.CENTER_VERTICAL
+            clipChildren = false; clipToPadding = false
+        }
+        header.addView(title, LinearLayout.LayoutParams(-2, -2))
+        val bar = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL; clipChildren = false; clipToPadding = false
+            setPadding(Ui.dp(if (portrait) 4 else 14), Ui.dp(if (portrait) 6 else 0), Ui.dp(4), Ui.dp(2)) }
+        fun reveal(v: View) = v.setOnFocusChangeListener { _, f -> if (f && scrolledTo !== box) { scrolledTo = box; scroll.post { scroll.smoothScrollTo(0, (box.top - Ui.dp(4)).coerceAtLeast(0)) } } }
+        val type = typeFilter
+        Reco.FILTER_NAMES.forEachIndexed { i, name ->
+            // w zakładkach Filmy / Seriale typ jest już wybrany – zostają „Wszystkie” i „Ukryte perełki”
+            if (type != null && (i == Reco.FILTER_MOVIES || i == Reco.FILTER_SERIES)) return@forEachIndexed
+            val chip = StremioUi.rowChip(this, name, i == tasteFilter) { setTasteFilter(i) }
+            chip.setTag(pl.iptv.tv.R.id.row_key, TASTE_CHIP_TAG + i)
+            tasteChips += chip
+            bar.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(8) })
+        }
+        if (type != null && (tasteFilter == Reco.FILTER_MOVIES || tasteFilter == Reco.FILTER_SERIES)) { tasteFilter = Reco.FILTER_ALL; tasteChips.firstOrNull()?.isSelected = true }
+        val config = StremioUi.rowChip(this, TASTE_CONFIG, false) { openTasteConfig() }
+        config.setTag(pl.iptv.tv.R.id.row_key, TASTE_CONFIG_TAG)
+        tasteConfigBtn = config
+        bar.addView(config, LinearLayout.LayoutParams(-2, -2))
+        // telefon w pionie: pigułki przewijane palcem w poziomie (nie mieszczą się w szerokości ekranu)
+        if (portrait) header.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFocusable = false; clipChildren = false; addView(bar) }, LinearLayout.LayoutParams(-1, -2))
+        else header.addView(bar, LinearLayout.LayoutParams(-2, -2))
+        box.addView(header, 0)
+        tasteHeader = bar
+        Ui.style(header)
+        (tasteChips + config).forEach { reveal(it) }       // po stylu motywu – przewinięcie do rzędu przy fokusie pigułki
+        r.status.text = "Dobieranie propozycji…"
+        r.adapter.onClick = { t -> tasteClick(t) }
+        r.adapter.onLongClick = { t -> if (t.meta.id.startsWith("taste:")) tasteClick(t) else tasteMenu(t) }
+        tasteChips.forEach { it.visibility = View.GONE }       // do pierwszego wyniku – sam przycisk konfiguratora
+        // wynik z poprzedniej budowy tablicy (zmiana zakładki) – od razu, bez migania; świeży stan dociąga [loadTaste]
+        if (tasteLoaded) showTaste(r)
+        loadTaste()
+    }
+
+    /** Pobranie / przeliczenie rekomendacji ([pl.iptv.tv.data.StremioRecommendationEngine.recommend] – pamięć 24 h) i pokazanie w rzędzie. */
+    private fun loadTaste(force: Boolean = false) {
+        val r = tasteRow?.takeIf { it in rows } ?: return
+        tasteSeen = pl.iptv.tv.data.StremioTaste.prefs
+        tasteJob?.cancel()
+        val job = lifecycleScope.launch {
+            val res = runCatching { Reco.recommend(force) }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; null }
+            if (r !in rows || isFinishing || isDestroyed) return@launch
+            tasteReady = res?.ready == true; tasteItems = res?.items.orEmpty(); tasteSeeds = res?.seeds?.size ?: 0; tasteLoaded = true
+            showTaste(r)
+        }
+        tasteJob = job; jobs += job
+    }
+
+    private fun infoTile(id: String, text: String, note: String) = StremioTile(StremioMetaPreview(id, "other", TASTE_CONFIG), note = note, cardText = text)
+
+    /** Kafelki rzędu dla bieżącego filtra: propozycje z pigułką „% dopasowania” i tytułem bazowym albo jedna karta informacyjna. */
+    private fun tasteTiles(): List<StremioTile> {
+        val min = pl.iptv.tv.data.StremioTaste.MIN_SEEDS
+        if (!tasteReady) return listOf(infoTile(TASTE_SETUP_ID, TASTE_START, "$tasteSeeds/$min tytułów"))
+        if (tasteItems.isEmpty()) return listOf(infoTile(TASTE_RETRY_ID, TASTE_RETRY, "Spróbuj ponownie"))
+        val type = typeFilter
+        val list = Reco.filter(tasteItems, tasteFilter).filter { type == null || (it.meta.type == "series") == (type == "series") }
+        if (list.isEmpty()) return listOf(infoTile(TASTE_EMPTY_ID, TASTE_EMPTY_FILTER, Reco.FILTER_NAMES.getOrElse(tasteFilter) { "" }))
+        return list.map { rec -> StremioTile(rec.meta, note = "Podobne do: ${rec.seedTitle}", badge = "${rec.percent}% dopasowania",
+            reason = "${rec.percent}% dopasowania · ${rec.reason}") }
+    }
+
+    private fun showTaste(r: Row) {
+        val chipsOn = tasteReady && tasteItems.isNotEmpty()
+        tasteChips.forEach { c ->
+            if (!chipsOn && c.hasFocus()) tasteConfigBtn?.requestFocus()
+            c.visibility = if (chipsOn) View.VISIBLE else View.GONE
+            c.isSelected = c.getTag(pl.iptv.tv.R.id.row_key) == TASTE_CHIP_TAG + tasteFilter
+        }
+        val tiles = tasteTiles()
+        r.status.visibility = View.GONE
+        if (tiles == r.adapter.items) return
+        val rv = rowRv(r)
+        val had = rv.findFocus()?.let { f -> rv.findContainingViewHolder(f)?.bindingAdapterPosition }
+        val old = r.adapter.items.size
+        r.adapter.items.clear(); r.adapter.items += tiles
+        // stałe identyfikatory kafelków (typ + id) – przy zmianie filtra / odświeżeniu te same widoki zostają na miejscu
+        if (old == 0) r.adapter.notifyItemRangeInserted(0, tiles.size) else r.adapter.notifyDataSetChanged()
+        r.lastPos = r.lastPos.coerceAtMost(tiles.size - 1).coerceAtLeast(0)
+        if (had != null && had >= 0) rv.focusPosition(had.coerceAtMost(tiles.size - 1))
+        if (rowsHaveFocus()) anchorFocusedRow()
+    }
+
+    /** Zmiana szybkiego filtra rzędu – kursor zostaje na pigułce, plakaty podmieniane w miejscu. */
+    fun setTasteFilter(f: Int) {
+        tasteFilter = f
+        val r = tasteRow?.takeIf { it in rows } ?: return
+        showTaste(r)
+        rowRv(r).scrollToPosition(0); r.lastPos = 0
+    }
+
+    private fun tasteClick(t: StremioTile) {
+        when (t.meta.id) {
+            TASTE_SETUP_ID -> openTasteConfig()
+            TASTE_EMPTY_ID -> setTasteFilter(Reco.FILTER_ALL)
+            TASTE_RETRY_ID -> {
+                tasteRow?.let { r ->
+                    tasteConfigBtn?.requestFocus()
+                    r.adapter.items.clear(); r.adapter.notifyDataSetChanged(); r.status.text = "Dobieranie propozycji…"; r.status.visibility = View.VISIBLE
+                }
+                loadTaste(force = true)
+            }
+            else -> open(t)
+        }
+    }
+
+    /**
+     * Przytrzymanie OK (albo palca) na rekomendacji: „Odrzuć (nie pokazuj)”, „Dodaj do mojego gustu” i zwykłe menu tytułu –
+     * karty w kolorach motywu ([CardSheet.actions]).
+     */
+    private fun tasteMenu(t: StremioTile) {
+        val m = t.meta
+        val T = pl.iptv.tv.data.StremioTaste
+        val items = buildList {
+            add(CardSheet.Action(TASTE_DISMISS, PlayerIcon.CLOSE, "Nie interesuje mnie / już widziałem", key = "taste_dismiss") { dismissTaste(t) })
+            if (T.canSeed(m.id) && !T.isSeed(m.id)) add(CardSheet.Action(StremioDetailActivity.TASTE_ADD, PlayerIcon.STAR, key = "taste_add") {
+                if (T.addSeed(pl.iptv.tv.data.TasteSeed.of(m))) I18n.makeToast(this@StremioActivity, "Dodano do mojego gustu: ${m.name}", Toast.LENGTH_SHORT).show()
+            })
+            add(CardSheet.Action("Więcej opcji tytułu", PlayerIcon.INFO, key = "taste_more") { titleMenu(t.copy(badge = "", reason = "", note = "")) })
+        }
+        CardSheet.actions(this, m.name, items, subtitle = t.reason)
+    }
+
+    /** Odrzucenie propozycji: znika od razu (sąsiedni plakat przejmuje kursor), zapis w [pl.iptv.tv.data.StremioTaste.dismiss]. */
+    fun dismissTaste(t: StremioTile) {
+        val T = pl.iptv.tv.data.StremioTaste
+        val id = T.baseId(t.meta.id)
+        tasteItems = tasteItems.filter { T.baseId(it.meta.id) != id }
+        T.dismiss(id)
+        tasteSeen = T.prefs        // lista już przefiltrowana – bez ponownego liczenia
+        val r = tasteRow?.takeIf { it in rows } ?: return
+        val rv = rowRv(r)
+        val i = r.adapter.items.indexOfFirst { it.meta.id == t.meta.id }
+        val tiles = tasteTiles()
+        if (i >= 0 && tiles.size == r.adapter.items.size - 1) {
+            r.adapter.items.removeAt(i); r.adapter.notifyItemRemoved(i)
+            rv.post { rv.focusPosition(i.coerceAtMost(r.adapter.items.size - 1)) }
+        } else { showTaste(r); rv.post { rv.focusPosition(0) } }
+        I18n.makeToast(this, "Odrzucono: ${t.meta.name}", Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * Pilot wokół nagłówka rzędu rekomendacji: ▲ z plakatu rzędu – wybrana pigułka filtra (albo „Dopasuj rekomendacje”);
+     * w nagłówku ◄ ► – kolejne pigułki (na końcach kursor zostaje), ▼ – plakaty rzędu, ▲ – poprzedni rząd z plakatami,
+     * a z pierwszego rzędu – zakładki tablicy / zwykła nawigacja do wyszukiwarki.
+     */
+    private fun tasteKey(event: KeyEvent): Boolean {
+        val r = tasteRow?.takeIf { it in rows && it.view.visibility == View.VISIBLE } ?: return false
+        val bar = tasteHeader ?: return false
+        val f = window.decorView.findFocus() ?: return false
+        val down = event.action == KeyEvent.ACTION_DOWN
+        val items = (0 until bar.childCount).map { bar.getChildAt(it) }.filter { it.isFocusable && it.visibility == View.VISIBLE }
+        val rv = rowRv(r)
+        if (f !in items) {
+            // ▲ z plakatu rzędu – do pigułek nad nim
+            if (event.keyCode != KeyEvent.KEYCODE_DPAD_UP || rv.findContainingItemView(f) == null || items.isEmpty()) return false
+            if (down) {
+                rv.findContainingViewHolder(f)?.bindingAdapterPosition?.takeIf { it >= 0 }?.let { r.lastPos = it }
+                (items.firstOrNull { it.isSelected } ?: items.first()).requestFocus()
+            }
+            return true
+        }
+        val i = items.indexOf(f)
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> { if (down) items.getOrNull(i - 1)?.requestFocus(); return true }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> { if (down) items.getOrNull(i + 1)?.requestFocus(); return true }
+            KeyEvent.KEYCODE_DPAD_DOWN -> { if (down && r.adapter.items.isNotEmpty()) rv.focusPosition(r.lastPos.coerceIn(0, r.adapter.items.size - 1)); return true }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                var j = rows.indexOf(r) - 1
+                while (j >= 0 && (rows[j].adapter.items.isEmpty() || rows[j].view.visibility != View.VISIBLE)) j--
+                if (j >= 0) { if (down) rowRv(rows[j]).focusPosition(rows[j].lastPos.coerceIn(0, rows[j].adapter.items.size - 1)); return true }
+                if (obsidian) filterPills.getOrNull(filter)?.takeIf { it.isShown }?.let { p -> if (down) p.requestFocus(); return true }
+                return false
+            }
+        }
+        return false
+    }
 
     private fun addRow(title: String): Row {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, Ui.dp(6), 0, 0) }
@@ -1419,8 +1658,11 @@ class StremioActivity : BaseActivity() {
     /** Opis zaznaczonego tytułu; bez opisu w katalogu – metadane wczytane po chwili. */
     private fun showInfo(t: StremioTile) {
         val m = t.meta
+        // (7.34) karta startowa / informacyjna rzędu rekomendacji – sam tekst, bez zapytań o metadane
+        if (m.id.startsWith("taste:")) { focusJob?.cancel(); backdropJob?.cancel(); infoTitle.text = TASTE_ROW; infoMeta.text = t.note; infoDesc.text = t.cardText; infoId = m.id; return }
+        val lead = t.reason.ifBlank { null }?.let { "$it   ·   " }.orEmpty()      // (7.34) procent dopasowania i uzasadnienie
         infoTitle.text = m.name
-        infoMeta.text = StremioUi.metaLine(m.type, m.releaseInfo, m.imdbRating, m.genres) + (t.progress?.let { p -> "   ·   ▶ " + listOfNotNull(p.videoLabel.ifBlank { null }, StremioUi.fmt(p.positionMs)).joinToString(" ") } ?: "")
+        infoMeta.text = lead + StremioUi.metaLine(m.type, m.releaseInfo, m.imdbRating, m.genres) + (t.progress?.let { p -> "   ·   ▶ " + listOfNotNull(p.videoLabel.ifBlank { null }, StremioUi.fmt(p.positionMs)).joinToString(" ") } ?: "")
         infoDesc.text = m.description
         infoId = m.id
         v2Backdrop?.let { iv -> val url = if (m.id.startsWith("tt")) "https://images.metahub.space/background/medium/${m.id.substringBefore(':')}/img" else m.poster
@@ -1451,7 +1693,7 @@ class StremioActivity : BaseActivity() {
             if (infoId == m.id) {
                 if (polish) infoTitle.text = full.name.ifBlank { m.name }
                 infoDesc.text = full.description.ifBlank { m.description }
-                infoMeta.text = StremioUi.metaLine(m.type, full.releaseInfo, full.imdbRating, full.genres)
+                infoMeta.text = lead + StremioUi.metaLine(m.type, full.releaseInfo, full.imdbRating, full.genres)
             }
         }
     }

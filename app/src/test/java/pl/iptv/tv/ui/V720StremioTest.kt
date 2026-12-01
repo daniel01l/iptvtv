@@ -175,7 +175,7 @@ class V720StremioTest {
 
     private fun board(): StremioActivity {
         val a = Robolectric.buildActivity(StremioActivity::class.java).setup().get()
-        waitFor { recyclers(a.rowsBox).any { (it.adapter?.itemCount ?: 0) > 0 } }
+        waitFor { recyclers(a.rowsBox).any { (it.adapter as? StremioPosterAdapter)?.items?.firstOrNull()?.meta?.id?.startsWith("taste:") == false } }   // (7.34) rząd z plakatami, nie sama karta „Dopasowane dla Ciebie”
         return a
     }
     private fun recyclers(v: View): List<RecyclerView> = all(v).filterIsInstance<RecyclerView>()
@@ -183,7 +183,7 @@ class V720StremioTest {
     @Test fun watchlistFromDetailsHoldOkMenuAndLibrarySection() {
         val a = board(); idle(500)
         // przytrzymanie OK na plakacie – menu kart: „Do obejrzenia”, „Zwiastun” (metadane mają zwiastun), obejrzany
-        val poster = recyclers(a.rowsBox).first { (it.adapter?.itemCount ?: 0) > 0 }.getChildAt(0)
+        val poster = recyclers(a.rowsBox).first { (it.adapter as? StremioPosterAdapter)?.items?.firstOrNull()?.meta?.id?.startsWith("taste:") == false }.getChildAt(0)
         poster.performLongClick(); waitFor { CardSheet.shownActions != null }
         val menu = CardSheet.shownActions!!
         val keys = all(menu.window!!.decorView).mapNotNull { (it.tag as? String)?.takeIf { t -> t.startsWith("action:") } }

@@ -40,6 +40,8 @@ class SidePanel(private val a: Activity, private val tabs: List<Tab>, private va
         val badge: String = "", val progress: Float? = null, val onLong: (() -> Unit)? = null,
         /** (7.20) Pozycja obejrzana – pod tytułem ✓ „Obejrzano” w kolorze akcentu motywu ([WatchedMark]). */
         val watched: Boolean = false,
+        /** (7.34) Gesty dotykowe wiersza ([RowSwipe]): w prawo – „Odtwórz jako następny”, w lewo – „Usuń z kolejki”; null – bez gestu. */
+        val onPlayNext: (() -> Unit)? = null, val onRemove: (() -> Unit)? = null,
         val onClick: () -> Unit,
     )
     class Tab(val title: String, val empty: String, val load: suspend () -> List<Entry>)
@@ -85,6 +87,19 @@ class SidePanel(private val a: Activity, private val tabs: List<Tab>, private va
             isFocusable = false; descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
         panel.addView(list, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = Ui.dp(8) })
+        // (7.34) gesty dotykowe wierszy kolejki / propozycji – tylko pozycje z akcjami (inne listy panelu bez zmian)
+        RowSwipe.attach(list, 12, object : RowSwipe.Callback {
+            override fun canPlayNext(pos: Int) = adapter.items.getOrNull(pos)?.onPlayNext != null
+            override fun canRemove(pos: Int) = adapter.items.getOrNull(pos)?.onRemove != null
+            override fun playNext(pos: Int) { adapter.items.getOrNull(pos)?.onPlayNext?.invoke() }
+            override fun remove(pos: Int) {
+                val e = adapter.items.getOrNull(pos) ?: return
+                adapter.items = adapter.items.toMutableList().also { it.removeAt(pos) }
+                adapter.notifyItemRemoved(pos)
+                emptyView.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
+                e.onRemove?.invoke()
+            }
+        })
         panel.addView(TextView(a).apply {
             tag = "text2"; textSize = 13f; setPadding(Ui.dp(6), Ui.dp(6), 0, 0)
             text = "OK – odtwórz  •  długie OK / MENU – opcje  •  ◄► zakładki  •  WSTECZ – zamknij"
@@ -271,16 +286,19 @@ object QueueUi {
                 "🗑 Wyczyść kolejkę" to { Dialogs.confirm(a, "Wyczyścić kolejkę?", "Usunąć wszystkie pozycje z kolejki odtwarzania?") { scope.launch { StubeQueue.clear(); onChanged() } } },
             ))
         }
+        // (7.34) gesty dotykowe – te same operacje kolejki co pozycje menu
+        val playNext = { scope.launch { StubeQueue.add(q, next = true); toast(a, "Następny w kolejce"); onChanged() }; Unit }
+        val remove = { scope.launch { StubeQueue.remove(q.id); onChanged() }; Unit }
         if (q.isVideo) {
             return SidePanel.Entry("q${q.id}", q.title, q.subtitle, q.thumb, "▶", STubeScreen.duration(q.duration),
-                StubeHistory.fractionOf(q.ref), onLong = menu) { onPlay(q) }
+                StubeHistory.fractionOf(q.ref), onLong = menu, onPlayNext = playNext, onRemove = remove) { onPlay(q) }
         }
         val ch = Repository.byKey(q.ref)
         val now = System.currentTimeMillis()
         val prog = ch?.let { Repository.current(it, now) }
         val sub = "📺 " + (prog?.let { "${it.title} • ${Fmt.time(it.start)}–${Fmt.time(it.end)}" } ?: (ch?.group ?: "Kanał niedostępny na liście"))
         val progress = prog?.let { ((now - it.start).toFloat() / (it.end - it.start).coerceAtLeast(1)).coerceIn(0f, 1f) }
-        return SidePanel.Entry("q${q.id}", q.title, sub, ch?.logo ?: q.thumb, "📺", "NA ŻYWO", progress, onLong = menu) { onPlay(q) }
+        return SidePanel.Entry("q${q.id}", q.title, sub, ch?.logo ?: q.thumb, "📺", "NA ŻYWO", progress, onLong = menu, onPlayNext = playNext, onRemove = remove) { onPlay(q) }
     }
 
     suspend fun entries(a: Activity, onChanged: () -> Unit, onPlay: (QueueItem) -> Unit): List<SidePanel.Entry> =
@@ -296,7 +314,7 @@ object QueueUi {
                 "＋ Dodaj do kolejki" to { scope.launch { StubeQueue.add(QueueItem.of(v)); toast(a, "Dodano do kolejki"); onChanged() }; Unit },
                 "🕘 Do obejrzenia później" to { scope.launch { StubeHistory.addWatchLater(v); toast(a, "Dodano do „Do obejrzenia później”") }; Unit },
             ))
-        }) { onPlay(v) }
+        }, onPlayNext = { scope.launch { StubeQueue.add(QueueItem.of(v), next = true); toast(a, "Następny w kolejce"); onChanged() }; Unit }) { onPlay(v) }
     }
 
     /** Kanał TV na żywo jako propozycja (bieżący program, postęp). */

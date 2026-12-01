@@ -61,6 +61,10 @@ class StremioDetailActivity : BaseActivity() {
         /** (7.20) Przycisk „Do obejrzenia” (BookmarkAdd) / po dodaniu „✓ Na liście do obejrzenia” (BookmarkAdded). */
         const val WATCHLIST_ADD = "Do obejrzenia"
         const val WATCHLIST_ADDED = "✓ Na liście do obejrzenia"
+        /** (7.34) Wzorzec gustu rekomendacji („Dopasowane dla Ciebie”) – [pl.iptv.tv.data.StremioTaste]. */
+        const val TASTE_ADD = "Dodaj do mojego gustu"
+        const val TASTE_ADDED = "W ulubionym wzorcu"
+        const val TASTE_TAG = "taste_title"
         const val EXTRA_TYPE = "type"; const val EXTRA_ID = "id"; const val EXTRA_NAME = "name"; const val EXTRA_POSTER = "poster"; const val EXTRA_VIDEO = "video"
         fun intent(c: Context, m: StremioMetaPreview, videoId: String? = null) = Intent(c, StremioDetailActivity::class.java)
             .putExtra(EXTRA_TYPE, m.type).putExtra(EXTRA_ID, m.id).putExtra(EXTRA_NAME, m.name).putExtra(EXTRA_POSTER, m.poster).putExtra(EXTRA_VIDEO, videoId)
@@ -72,6 +76,10 @@ class StremioDetailActivity : BaseActivity() {
         const val EPISODE_THUMB_W = 112
         /** (v2) Tag przycisku „Udostępnij” (link IMDb / Stremio). */
         const val SHARE_TAG = "share_title"
+        /** (7.34) Rozmiar przycisku „Udostępnij” (ikona). */
+        const val SHARE_DP = 40
+        /** (7.34) Znacznik źródła już pobranego w chmurze debrid (start od razu). */
+        const val CACHED_BADGE = "⚡ Gotowe (Chmura)"
     }
 
     private val type get() = intent.getStringExtra(EXTRA_TYPE).orEmpty()
@@ -140,6 +148,8 @@ class StremioDetailActivity : BaseActivity() {
         super.onResume()
         // odświeżenie postępu bez przebudowy listy (te same widoki – fokus zostaje na odcinku)
         if (meta != null) lifecycleScope.launch { progress = StremioStore.progressOf(metaId); updateResume(); episodeAdapter.notifyItemRangeChanged(0, episodeAdapter.itemCount); refreshWatched() }
+        // (7.34) reguły wtyczek zmienione w Menedżerze Wtyczek – stare wyniki odrzucone, źródła według nowych reguł
+        if (meta != null && rulesVersion != pl.iptv.tv.data.AddonSearchRules.version && (meta?.isSeries != true || videoId.isNotBlank())) loadSources()
     }
 
     // ---------------- (7.17) „Obsidian Stream” – kinowy widok szczegółów ----------------
@@ -152,6 +162,8 @@ class StremioDetailActivity : BaseActivity() {
     var watchBtn: TextView? = null; private set
     var trailerBtn: TextView? = null; private set
     var libraryBtn: TextView? = null; private set
+    /** (7.34) „Dodaj do mojego gustu” / „W ulubionym wzorcu” (testy). */
+    var tasteBtn: TextView? = null; private set
 
     /** Pigułka CTA: główna – akcent `#3B82F6`, pozostałe – szkło; zaznaczona – biała z ciemnym tekstem. */
     private fun ctaPill(text: String, icon: String, primary: Boolean, onClick: () -> Unit): TextView {
@@ -191,6 +203,10 @@ class StremioDetailActivity : BaseActivity() {
 
     /** (7.20) „Do obejrzenia” (lista na urządzeniu – [pl.iptv.tv.data.StremioLibrary]; rząd „Do obejrzenia” w Bibliotece). */
     /** (v2) Systemowe udostępnianie tytułu: nazwa + link IMDb i strona Stremio (pozycje z listy M3U – sam tytuł, bez adresu). */
+    /** (7.34) „Udostępnij” jako kompaktowa ikona w stylu motywu (wysokość [SHARE_DP], szerokość wg treści) – nie zajmuje miejsca list. */
+    private fun shareIcon(): View = StremioUi.button(this, "", PlayerIcon.SHARE) { shareTitle() }.apply {
+        contentDescription = ShareLinks.TITLE; minimumHeight = 0; minHeight = 0; setPadding(Ui.dp(12), 0, Ui.dp(12), 0) }
+
     private fun shareTitle() {
         val name = meta?.name ?: intent.getStringExtra(EXTRA_NAME).orEmpty()
         ShareLinks.share(this, name, ShareLinks.stremio(name, type, metaId))
@@ -202,7 +218,34 @@ class StremioDetailActivity : BaseActivity() {
         I18n.makeToast(this, if (now) "Dodano do listy do obejrzenia" else "Usunięto z listy do obejrzenia", android.widget.Toast.LENGTH_SHORT).show()
     }
 
+    /** (7.34) Jedno kliknięcie: tytuł trafia do wzorca gustu (albo z niego wypada), a rekomendacje przeliczają się od razu w tle. */
+    private fun toggleTaste() {
+        val T = pl.iptv.tv.data.StremioTaste
+        if (!T.canSeed(metaId)) return
+        val was = T.isSeed(metaId)
+        val now = T.toggleSeed(preview())
+        updateTasteButton()
+        I18n.makeToast(this, when { now -> "Dodano do mojego gustu – rekomendacje zostaną przeliczone"; was -> "Usunięto z mojego gustu"
+            else -> "Wzorzec jest pełny (najwyżej ${T.MAX_SEEDS} tytułów)" }, android.widget.Toast.LENGTH_SHORT).show()
+        pl.iptv.tv.data.StremioRecommendationEngine.init(this)
+        pl.iptv.tv.data.StremioRecommendationEngine.refreshInBackground()
+    }
+
+    private fun updateTasteButton() {
+        val b = tasteBtn ?: return
+        val T = pl.iptv.tv.data.StremioTaste
+        if (!T.canSeed(metaId)) { b.visibility = View.GONE; return }       // pozycja z listy M3U – poza katalogami rekomendacji
+        val on = T.isSeed(metaId)
+        val label = if (on) TASTE_ADDED else TASTE_ADD
+        b.contentDescription = label; b.isActivated = on
+        if (!obsidian) b.text = label
+        val size = if (obsidian) 18 else 20
+        b.setCompoundDrawables(PlayerIcon(if (on) PlayerIcon.CHECK else PlayerIcon.STAR, if (obsidian) b.textColors
+            else android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(Ui.focusText, Ui.text))).apply { setBounds(0, 0, Ui.dp(size), Ui.dp(size)) }, null, null, null)
+    }
+
     private fun updateLibraryButton() {
+        updateTasteButton()
         val b = libraryBtn ?: return
         val inLib = pl.iptv.tv.data.StremioLibrary.contains(metaId)
         val label = if (inLib) WATCHLIST_ADDED else WATCHLIST_ADD
@@ -247,9 +290,14 @@ class StremioDetailActivity : BaseActivity() {
         // „Udostępnij”: link IMDb / Stremio – telefon: systemowe udostępnianie, TV: kod QR do zeskanowania ([ShareLinks.share]);
         // (v2) okrągła ikona 46 dp (dawniej podpis łamał się w „SHAR E”), bez linku (pozycje z listy M3U) – ukryta
         val share = ctaPill(ShareLinks.TITLE, PlayerIcon.SHARE, primary = false) { shareTitle() }.apply { tag = "keepcolor nozoom $SHARE_TAG"
-            if (ModernV2.active) { text = ""; contentDescription = ShareLinks.TITLE; compoundDrawablePadding = 0; val p = Ui.dp(14); setPadding(p, p, p, p) }
+            // (7.34) we wszystkich motywach sama ikona w kole SHARE_DP – bez szerokiego prostokąta z podpisem
+            text = ""; contentDescription = ShareLinks.TITLE; compoundDrawablePadding = 0; val p = Ui.dp((SHARE_DP - 18) / 2); setPadding(p, p, p, p)
             if (!metaId.substringBefore(':').startsWith("tt")) visibility = View.GONE }
-        cta.addView(share, if (ModernV2.active) LinearLayout.LayoutParams(Ui.dp(46), Ui.dp(46)) else LinearLayout.LayoutParams(-2, -2))
+        cta.addView(share, LinearLayout.LayoutParams(Ui.dp(SHARE_DP), Ui.dp(SHARE_DP)).apply { gravity = android.view.Gravity.CENTER_VERTICAL })
+        // (7.34) wzorzec gustu rekomendacji: kompaktowa okrągła ikona w stylu pozostałych CTA (podpis w opisie dostępności i w komunikacie)
+        tasteBtn = ctaPill(TASTE_ADD, PlayerIcon.STAR, primary = false) { toggleTaste() }.apply { tag = "keepcolor nozoom $TASTE_TAG"
+            text = ""; compoundDrawablePadding = 0; val p = Ui.dp((SHARE_DP - 18) / 2); setPadding(p, p, p, p) }
+        cta.addView(tasteBtn, LinearLayout.LayoutParams(Ui.dp(SHARE_DP), Ui.dp(SHARE_DP)).apply { gravity = android.view.Gravity.CENTER_VERTICAL; marginStart = Ui.dp(12) })
         hero.addView(cta); hero.addView(resume)
         if (ModernV2.active) root.addView(v2HeroRow(hero, frame), LinearLayout.LayoutParams(-1, -2))      // (v2) plakat w szklanej ramce obok opisu
         else root.addView(hero, LinearLayout.LayoutParams((resources.displayMetrics.widthPixels * 0.62f).toInt(), -2))
@@ -364,8 +412,11 @@ class StremioDetailActivity : BaseActivity() {
         libraryBtn = StremioUi.button(this, WATCHLIST_ADD, PlayerIcon.BOOKMARK_ADD) { toggleLibrary() }
         actions.addView(resume, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = Ui.dp(8) })
         actions.addView(libraryBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        actions.addView(StremioUi.button(this, ShareLinks.TITLE, PlayerIcon.SHARE) { shareTitle() }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = Ui.dp(8) })   // (v2) udostępnij
+        actions.addView(shareIcon(), LinearLayout.LayoutParams(-2, Ui.dp(SHARE_DP)).apply { marginStart = Ui.dp(8); gravity = android.view.Gravity.CENTER_VERTICAL })   // (v2) udostępnij
         body.addView(actions)
+        // (7.34) wzorzec gustu rekomendacji – osobny wiersz na całą szerokość (wygodny dotyk)
+        tasteBtn = StremioUi.button(this, TASTE_ADD, PlayerIcon.STAR) { toggleTaste() }.apply { textSize = 14f }
+        body.addView(tasteBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(8) })
         body.addView(desc)
         // sezony (pigułki przewijane w poziomie) i odcinki z miniaturami – lista bez własnego przewijania (cała kolumna się przewija)
         episodesCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(0, Ui.dp(14), 0, 0) }
@@ -411,7 +462,12 @@ class StremioDetailActivity : BaseActivity() {
         // (7.20) „Do obejrzenia” we wszystkich motywach (w „Obsidian Stream” – pigułka obok OGLĄDAJ / Zwiastun)
         libraryBtn = StremioUi.button(this, WATCHLIST_ADD, PlayerIcon.BOOKMARK_ADD) { toggleLibrary() }
         left.addView(libraryBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(8) })
-        left.addView(StremioUi.button(this, ShareLinks.TITLE, PlayerIcon.SHARE) { shareTitle() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(8) })   // (v2) udostępnij
+        // (v2) udostępnij; (7.34) obok – wzorzec gustu rekomendacji (jeden wiersz – opis nie traci miejsca)
+        tasteBtn = StremioUi.button(this, TASTE_ADD, PlayerIcon.STAR) { toggleTaste() }.apply { textSize = 14f; maxLines = 1; minimumHeight = 0; minHeight = 0; setPadding(Ui.dp(12), 0, Ui.dp(12), 0) }
+        left.addView(LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(shareIcon(), LinearLayout.LayoutParams(-2, Ui.dp(SHARE_DP)))
+            addView(tasteBtn, LinearLayout.LayoutParams(0, Ui.dp(SHARE_DP), 1f).apply { marginStart = Ui.dp(8) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(8) })
         left.addView(descScroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = Ui.dp(8) })
         root.addView(left, LinearLayout.LayoutParams(Ui.dp(290), -1))
         // środek: sezony i odcinki (tylko seriale)
@@ -550,8 +606,12 @@ class StremioDetailActivity : BaseActivity() {
     }
 
     /** Źródła z włączonych wtyczek (równolegle), po [StremioStreams.PER_ADDON] na wtyczkę z każdej rozdzielczości. */
+    /** (7.34) Wersja reguł wtyczek, dla której wczytano listę źródeł – zmiana w Menedżerze Wtyczek = lista od nowa. */
+    private var rulesVersion = pl.iptv.tv.data.AddonSearchRules.version
+
     fun loadSources(delayMs: Long = 0) {
         sourcesJob?.cancel()
+        rulesVersion = pl.iptv.tv.data.AddonSearchRules.version
         val vid = videoId
         val streamType = if (meta?.isSeries == true) "series" else type
         val label = meta?.videos?.firstOrNull { it.id == vid }?.label?.takeIf { meta?.isSeries == true }
@@ -574,7 +634,7 @@ class StremioDetailActivity : BaseActivity() {
             }
             if (videoId != vid) return@launch
             sourceAdapter.listStreams = list
-            val addons = StremioStore.enabledAddons().filter { it.supports("stream", streamType, vid) }
+            val addons = pl.iptv.tv.data.AddonSearchRules.searchable(StremioStore.enabledAddons()).filter { it.supports("stream", streamType, vid) }
             if (addons.isEmpty()) {
                 groups = emptyList()
                 if (list.isNotEmpty()) sourceAdapter.set(emptyList(), null)
@@ -591,7 +651,7 @@ class StremioDetailActivity : BaseActivity() {
                     try {
                         withTimeoutOrNull(StremioApi.STREAMS_TIMEOUT_MS) {
                             val all = StremioApi.streams(a, streamType, vid)
-                            StremioSourceGroup(a, StremioStreams.limit(all), total = all.size)
+                            StremioSourceGroup(a, pl.iptv.tv.data.AddonSearchRules.apply(a.transportUrl, all), total = all.size)
                         } ?: StremioSourceGroup(a, emptyList(), "przekroczono czas oczekiwania")
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { StremioSourceGroup(a, emptyList(), e.message ?: "błąd") }
@@ -876,6 +936,12 @@ class StremioDetailActivity : BaseActivity() {
                     orientation = LinearLayout.VERTICAL; tag = "item"; isFocusable = true; isClickable = true
                     setPadding(Ui.dp(26), Ui.dp(9), Ui.dp(14), Ui.dp(9))
                     addView(StremioUi.text(c, "", 15f, bold = true, lines = 1)); addView(StremioUi.text(c, "", 13f, "text2", lines = 2))
+                    // (7.34) znacznik „gotowe w chmurze debrid” – pigułka w akcencie motywu (v2: #38BDF8), tekst w kolorach wiersza
+                    addView(StremioUi.text(c, CACHED_BADGE, 12f, bold = true, lines = 1).apply {
+                        visibility = View.GONE; setPadding(Ui.dp(10), Ui.dp(2), Ui.dp(10), Ui.dp(2))
+                        val ring = if (ModernV2.active) pl.iptv.tv.ui.theme.ObsidianGlass.FOCUS_RING else Ui.accent
+                        background = GradientDrawable().apply { cornerRadius = Ui.dp(11).toFloat(); setColor(CardSheet.withAlpha(ring, 0x38)); setStroke(Ui.dp(1), ring) }
+                    }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Ui.dp(5) })
                 }
                 // (7.7) „Ładowanie źródeł” – kółko postępu w kolorze akcentu motywu i jeden napis, zaznaczalne
                 3 -> LinearLayout(c).apply {
@@ -911,6 +977,7 @@ class StremioDetailActivity : BaseActivity() {
                     val s = it.s
                     (box.getChildAt(0) as TextView).text = s.badges.ifBlank { s.name.replace('\n', ' ') }
                     (box.getChildAt(1) as TextView).text = "🧩 ${s.addonName}  ·  ${s.headline}"
+                    box.getChildAt(2)?.visibility = if (s.isDebridCached()) View.VISIBLE else View.GONE
                 }
             }
         }

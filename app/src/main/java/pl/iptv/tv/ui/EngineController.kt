@@ -155,7 +155,7 @@ class Media3Engine(private val a: Activity) : UnifiedPlayerEngine {
 
 /**
  * (7.29+) Wbudowany LibVLC 3.6: własny `VLCVideoLayout` wstawiany w miejsce obrazu Media3 (pod nakładki HUD / OSD / panele),
- * nagłówki kanału (User-Agent, Referer), `--network-caching=1200`, usuwanie przeplotu (yadif – płynne 50 kl/s na kanałach
+ * nagłówki kanału (User-Agent, Referer), bufor sieci [CACHING_MS] i stały zegar (bez skoków), usuwanie przeplotu (yadif – płynne 50 kl/s na kanałach
  * sportowych), dekoder HW (`--avcodec-hw=any`) / SW (`none`), opóźnienie dźwięku (`setAudioDelay`), ponowne połączenie po
  * błędzie (Auto-Reconnect, [RECONNECT_MAX] × [RECONNECT_MS]). Brak biblioteki natywnej (np. testy JVM, nieobsługiwane ABI) –
  * [start] zgłasza [onFailure] (kontroler wraca do Media3).
@@ -181,8 +181,19 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
     val active get() = player != null
 
     private fun options(hw: Boolean) = arrayListOf(
-        "--network-caching=1200", "--live-caching=1200", "--deinterlace=1", "--deinterlace-mode=yadif",
+        "--network-caching=$CACHING_MS", "--live-caching=$CACHING_MS", "--clock-synchro=0", "--clock-jitter=0",
+        "--deinterlace=1", "--deinterlace-mode=yadif",
         if (hw) "--avcodec-hw=any" else "--avcodec-hw=none", "--http-reconnect", "--no-stats",
+    )
+
+    /**
+     * Opcje strumienia na obiekcie `Media` (demuxer sieciowy czyta je stąd, nie z instancji) – przed `mp.media = m`.
+     * Zapas [CACHING_MS] – chwilowe wahania serwera nie opróżniają bufora; `clock-synchro=0` + `clock-jitter=0` – bez
+     * resetu zegara i skoku obrazu o 2–3 s po mikro-buforowaniu. `drop-late-frames` / `skip-frames` – domyślne (niewymuszane).
+     */
+    private fun mediaOptions() = listOf(
+        ":network-caching=$CACHING_MS", ":live-caching=$CACHING_MS", ":clock-synchro=0", ":clock-jitter=0",
+        ":http-reconnect", ":deinterlace=1", ":deinterlace-mode=yadif",
     )
 
     override fun start(ch: Channel, url: String, cfg: EffectivePlaybackConfig) {
@@ -210,7 +221,7 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
             val ua = ch.userAgent.ifBlank { pl.iptv.tv.data.Repository.userAgent }
             m.addOption(":http-user-agent=$ua")
             if (ch.referrer.isNotBlank()) m.addOption(":http-referrer=${ch.referrer}")
-            m.addOption(":network-caching=1200")
+            mediaOptions().forEach { m.addOption(it) }
             m.setHWDecoderEnabled(cfg.hwDecoder, false)
             mp.media = m; m.release()
             mp.setAudioDelay(cfg.audioDelayMs * 1000L)
@@ -265,6 +276,8 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
     companion object {
         const val TAG = "LibVlcEngine"
         const val VLC_VIEW_TAG = "vlc_video_layout"
+        /** Bufor sieciowy / strumieni na żywo LibVLC (ms; dawniej 1200 – przycięcia i skoki obrazu przy wahaniach sieci). */
+        const val CACHING_MS = 3000
         const val RECONNECT_MAX = 3
         const val RECONNECT_MS = 2_000L
     }

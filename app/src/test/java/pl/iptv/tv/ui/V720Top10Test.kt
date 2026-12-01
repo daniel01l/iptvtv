@@ -147,7 +147,7 @@ class V720Top10Test {
 
     private fun board(): StremioActivity {
         val a = Robolectric.buildActivity(StremioActivity::class.java).setup().get()
-        waitFor { all(a.rowsBox).filterIsInstance<RecyclerView>().any { (it.adapter?.itemCount ?: 0) > 0 } }
+        waitFor { all(a.rowsBox).filterIsInstance<RecyclerView>().any { (it.adapter as? StremioPosterAdapter)?.items?.firstOrNull()?.meta?.id?.startsWith("taste:") == false } }
         return a
     }
 

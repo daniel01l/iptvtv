@@ -90,6 +90,23 @@ object StremioUi {
     const val RANK_TAG = "rank_badge"
 
     /**
+     * (7.34) Pigułka nad rzędem („Wszystkie / Filmy / Seriale / Ukryte perełki”, „Dopasuj rekomendacje”): w „Obsidian Stream”
+     * (Nowoczesny v1 / v2, poziomo) – ta sama pigułka co zakładki tablicy ([pl.iptv.tv.ui.theme.ObsidianViews.pill]: fokus,
+     * wybrana, spoczynek z tokenów motywu), w pozostałych motywach i w pionie – pigułka z palety motywu ([MobilePortraitScaffold.chip]).
+     */
+    fun rowChip(c: Context, label: String, selected: Boolean, onClick: () -> Unit): TextView {
+        if (!(pl.iptv.tv.ui.theme.ObsidianViews.active && !MobilePortraitScaffold.active(c)))
+            return MobilePortraitScaffold.chip(c, label, selected, onClick).apply { textSize = 13f; setPadding(Ui.dp(14), Ui.dp(6), Ui.dp(14), Ui.dp(6)) }
+        val O = pl.iptv.tv.ui.theme.ObsidianViews
+        return TextView(c).apply {
+            text = label; textSize = 13f; maxLines = 1; isSingleLine = true; tag = "keepcolor nozoom"; isFocusable = true; isClickable = true; gravity = Gravity.CENTER
+            setTypeface(typeface, android.graphics.Typeface.BOLD); setPadding(Ui.dp(16), Ui.dp(6), Ui.dp(16), Ui.dp(6))
+            background = O.pill(rest = 0x1FFFFFFF); setTextColor(O.pillText()); isSelected = selected
+            setOnClickListener { onClick() }
+        }
+    }
+
+    /**
      * (7.22) Subtelna odznaka na plakacie (np. „W KINACH”) i pigułka oceny „★ 7.4”: tło – panel aktywnego motywu (ok. 80 %),
      * tekst – akcent (odznaka) / tekst motywu (ocena), cienka obwódka specular; wewnątrz plakatu (przycinane razem z nim –
      * przy powiększeniu fokusu nic nie wystaje). Te same tokeny w każdym motywie ([CardSheet.palette]).
@@ -187,7 +204,11 @@ data class StremioTile(val meta: StremioMetaPreview, val progress: StremioProgre
                        /** (7.20) Pozycja w rankingu „Top 10” (1–10; 0 – bez odznaki). */
                        val rank: Int = 0,
                        /** (7.22) Odznaka na plakacie (np. [StremioUi.IN_CINEMAS_BADGE]); pusta – bez odznaki. */
-                       val badge: String = "")
+                       val badge: String = "",
+                       /** (7.34) Uzasadnienie rekomendacji do panelu opisu (np. „89% dopasowania · Podobne do: … • Dramat”). */
+                       val reason: String = "",
+                       /** (7.34) Tekst na karcie zamiast plakatu (karta startowa / informacyjna rzędu „Dopasowane dla Ciebie”). */
+                       val cardText: String = "")
 
 /** Rząd plakatów (katalog / wyniki wyszukiwania / „Kontynuuj oglądanie”). */
 class StremioPosterAdapter(val items: MutableList<StremioTile> = mutableListOf()) : RecyclerView.Adapter<StremioPosterAdapter.VH>() {
@@ -290,7 +311,8 @@ class StremioPosterAdapter(val items: MutableList<StremioTile> = mutableListOf()
         h.badge?.let { b -> b.text = t.badge; b.visibility = if (t.badge.isNotBlank()) View.VISIBLE else View.GONE }
         h.root.contentDescription = listOfNotNull(if (t.rank > 0) "#${t.rank}" else null, m.name.takeIf { t.rank > 0 || t.badge.isNotBlank() },
             t.badge.ifBlank { null }?.lowercase()).joinToString(" ").ifBlank { null }
-        h.initials.text = m.name
+        h.initials.text = t.cardText.ifBlank { m.name }
+        h.initials.textSize = if (t.cardText.isNotBlank()) 14f else 20f
         coil.util.CoilUtils.dispose(h.poster)
         h.poster.setImageDrawable(null)
         // dokładny rozmiar 2:3 kafelka (EXACT): plakat 2000×3000 px nie trafia do pamięci w pełnej rozdzielczości
@@ -306,8 +328,23 @@ class StremioPosterAdapter(val items: MutableList<StremioTile> = mutableListOf()
 
 /** Lista wtyczek z przełącznikami (ekran zarządzania). */
 class StremioAddonAdapter(var items: List<Pair<StremioAddon, Boolean>>, private val onToggle: (StremioAddon, Boolean) -> Unit,
-                          private val onLong: (StremioAddon) -> Unit) : RecyclerView.Adapter<StremioAddonAdapter.VH>() {
-    class VH(val root: LinearLayout, val name: TextView, val desc: TextView, val state: TextView) : RecyclerView.ViewHolder(root)
+                          private val onLong: (StremioAddon) -> Unit,
+                          /** (7.34) OK na wtyczce – okno ustawień (reguły źródeł); null – OK przełącza włączenie jak dawniej. */
+                          private val onConfig: ((StremioAddon) -> Unit)? = null) : RecyclerView.Adapter<StremioAddonAdapter.VH>() {
+    class VH(val root: LinearLayout, val name: TextView, val desc: TextView, val state: TextView, val chips: LinearLayout) : RecyclerView.ViewHolder(root)
+
+    /**
+     * (7.34) Pigułka reguły źródeł w wierszu wtyczki – kolory z aktywnego motywu (v2: pierścień #38BDF8, inne: akcent motywu),
+     * tekst w kolorach wiersza (zmienia się z zaznaczeniem); wyłączona – przygaszona, sam obrys.
+     */
+    private fun chip(h: VH, t: String, on: Boolean) = TextView(h.root.context).apply {
+        text = t; textSize = 12f; alpha = if (on) 1f else 0.4f; maxLines = 1
+        setTextColor(h.name.textColors); isDuplicateParentStateEnabled = true
+        setPadding(Ui.dp(10), Ui.dp(3), Ui.dp(10), Ui.dp(3))
+        val ring = if (ModernV2.active) pl.iptv.tv.ui.theme.ObsidianGlass.FOCUS_RING else Ui.accent
+        background = GradientDrawable().apply { cornerRadius = Ui.dp(12).toFloat()
+            setColor(if (on) CardSheet.withAlpha(ring, 0x38) else 0); setStroke(Ui.dp(1), if (on) ring else Ui.text2) }
+    }
     override fun getItemCount() = items.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -321,12 +358,16 @@ class StremioAddonAdapter(var items: List<Pair<StremioAddon, Boolean>>, private 
         val name = StremioUi.text(c, size = 18f, bold = true, lines = 1)
         val desc = StremioUi.text(c, size = 13f, tag2 = "text2", lines = 2)
         col.addView(name); col.addView(desc)
+        val chips = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(6), 0, 0); visibility = View.GONE }
+        col.addView(android.widget.HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; isFocusable = false; addView(chips) })
         root.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
         val state = StremioUi.text(c, size = 16f).apply { gravity = Gravity.END; setPadding(Ui.dp(14), 0, 0, 0) }
         root.addView(state)
-        val vh = VH(root, name, desc, state)
-        root.setOnClickListener { items.getOrNull(vh.bindingAdapterPosition)?.let { (a, on) -> onToggle(a, !on) } }
+        val vh = VH(root, name, desc, state, chips)
+        root.setOnClickListener { items.getOrNull(vh.bindingAdapterPosition)?.let { (a, on) -> onConfig?.invoke(a) ?: onToggle(a, !on) } }
         root.setOnLongClickListener { items.getOrNull(vh.bindingAdapterPosition)?.let { onLong(it.first) }; true }
+        // dotyk na pigułkach reguł (przewijany rząd) działa jak dotknięcie wiersza
+        chips.setOnClickListener { root.performClick() }
         Ui.style(root)
         return vh
     }
@@ -347,6 +388,22 @@ class StremioAddonAdapter(var items: List<Pair<StremioAddon, Boolean>>, private 
             h.state.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null)
         }
         h.state.alpha = if (on) 1f else 0.6f
+        // (7.34) reguły źródeł wtyczki: wyszukiwanie, miejsce w kolejności, rozdzielczości, limit
+        h.chips.removeAllViews()
+        val R = pl.iptv.tv.data.AddonSearchRules
+        val stream = "stream" in a.resourceNames
+        h.chips.visibility = if (stream) View.VISIBLE else View.GONE
+        if (stream) {
+            val r = R.ruleFor(a.transportUrl)
+            val labels = buildList {
+                add((if (r.enabled) "Źródła: wł." else "Źródła: wył.") to r.enabled)
+                if (r.priorityIndex != R.NO_PRIORITY) add("Kolejność: ${r.priorityIndex + 1}" to true)
+                R.RESOLUTIONS.forEach { add(R.label(it) to (it in r.allowedResolutions)) }
+                add("Limit: ${R.limitLabel(r.maxResultsPerResolution)}" to true)
+            }
+            labels.forEach { (t, on2) -> h.chips.addView(chip(h, t, on2 && r.enabled || t.startsWith("Źródła") && on2),
+                LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(6) }) }
+        }
     }
 }
 

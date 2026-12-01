@@ -1521,6 +1521,10 @@ class SettingsActivity : BaseActivity() {
         val ambient = listOf(0, 2, 5, 10, 15, 30)
         choice("Wygaszacz w pauzie", ambient.map { if (it == 0) "Wyłączony" else "po $it min" },
             { ambient.indexOf(Prefs.ytAmbientMin).let { i -> if (i < 0) 2 else i } }, look = false) { Prefs.ytAmbientMin = ambient[it] }
+        // (7.34) wygaszacz z equalizerem: styl i działanie także podczas muzyki (tryb muzyczny)
+        choice(StubeSaver.STYLE_TITLE, StubeSaver.Style.values().map { it.label }, { StubeSaver.style.ordinal }, look = false) { Prefs.ytSaverStyle = it }
+        toggle(StubeSaver.MUSIC_TOGGLE, { Prefs.ytSaverMusic }) { Prefs.ytSaverMusic = it }
+        note(StubeSaver.MUSIC_NOTE)
         toggle("Po końcu filmu – następny z kolejki", { Prefs.queueAutoplay }) { Prefs.queueAutoplay = it }
         note("Kolejka „Następne” jest wspólna dla filmów STube i kanałów TV (panel w odtwarzaczu: „📋 Następne”, w TV – menu ►).")
 

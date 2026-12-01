@@ -477,13 +477,15 @@ class STubeActivity : BaseActivity() {
     private fun buildSubChips(c: STubeScreen.Category) {
         chips.removeAllViews()
         subChips = c.subs.map { s -> Chip(s.title, "", { scheduleLive { if (sub?.id != s.id) showSub(c, s, focusGrid = false) } },
-            { if (sub?.id == s.id) focusGridWhenReady() else showSub(c, s, focusGrid = true) }) }
+            { if (sub?.id == s.id) focusGridWhenReady() else showSub(c, s, focusGrid = true) }) } +
+            // (Po 7.33) kategoria Muzyka: ostatnia pigułka otwiera „Kreator playlisty” (nie jest podkategorią – bez podglądu przy najechaniu)
+            (if (c.id == "cat_music") listOf(Chip(STubeScreen.CREATOR_LABEL, PlayerIcon.SHUFFLE) { openCreator() }) else emptyList())
         fillChips(subChips)
-        chipScroll.visibility = if (c.subs.size > 1) View.VISIBLE else View.GONE
+        chipScroll.visibility = if (subChips.size > 1) View.VISIBLE else View.GONE
         markSubChip()
     }
     private var subChips: List<Chip> = emptyList()
-    private fun markSubChip() { val c = category ?: return; for (i in 0 until chips.childCount) chips.getChildAt(i).isSelected = c.subs.getOrNull(i)?.id == sub?.id }
+    private fun markSubChip() { val c = category ?: return; for (i in 0 until chips.childCount) chips.getChildAt(i).isSelected = c.subs.getOrNull(i)?.let { it.id == sub?.id } ?: false }
 
     /** Zmiana podkategorii bez przebudowy pigułek (kursor zostaje na pigułce). */
     private fun showSub(c: STubeScreen.Category, s: STubeScreen.Sub, focusGrid: Boolean) { openCategory(c, focusGrid, s, rebuildChips = false) }
@@ -742,6 +744,7 @@ class STubeActivity : BaseActivity() {
         if (YouTubeTokens.loggedIn) add(Chip("Polubione", PlayerIcon.INFO) { openLibraryList(pl.iptv.tv.data.YtPlaylist(STubeScreen.PL_LIKED, "Polubione filmy")) })
         else add(Chip("Na później", PlayerIcon.DELAY) { openLibraryList(pl.iptv.tv.data.YtPlaylist(STubeScreen.PL_LATER, "Do obejrzenia później")) })
         if (YouTubeTokens.loggedIn) add(Chip("Subskrypcje", PlayerIcon.RELATED) { jumpTo(if (rows.any { it.id == STubeScreen.ROW_SUBS }) STubeScreen.ROW_SUBS else STubeScreen.ROW_CHANNELS) })
+        add(Chip(STubeScreen.CREATOR_LABEL, PlayerIcon.SHUFFLE) { openCreator() })
     }
 
     /** Pigułki: zaokrąglone do pełna, kolory z motywu (stan zaznaczenia jak w całej aplikacji), treść przycięta do kształtu. */
@@ -884,12 +887,16 @@ class STubeActivity : BaseActivity() {
             is STubeTile.Action -> when (t.id) {
                 STubeScreen.ACT_LOGIN -> openAccount()
                 STubeScreen.ACT_SMARTTUBE_SEARCH -> searchQuery?.let { SmartTubeIntegrationHelper.search(this, it) }
+                STubeScreen.ACT_CREATOR -> openCreator()
                 else -> if (r === categoryRow) category?.let { openCategory(it) } else { r.tiles.clear(); r.adapter.notifyDataSetChanged(); statusOf(r)?.text = "Wczytywanie…"; load(r, null, true) }
             }
         }
     }
 
     private fun playInApp(v: pl.iptv.tv.data.YtVideo) = startActivity(YtPlayerActivity.intent(this, v))
+
+    /** (Po 7.33) „Kreator playlisty” – karta w rzędach Muzyka / Biblioteka, pigułka u góry i w kategorii Muzyka. */
+    fun openCreator() = startActivity(StubePlaylistCreatorActivity.intent(this))
 
     // ---------------- playlisty / kanały (rząd pod rzędem źródłowym) ----------------
 

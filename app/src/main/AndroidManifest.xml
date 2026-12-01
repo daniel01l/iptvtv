@@ -83,6 +83,9 @@
         <!-- (7.17) panel wyszukiwania STube: klawiatura ekranowa D-pad – bez systemowej klawiatury -->
         <activity android:name=".ui.STubeSearchActivity" android:screenOrientation="behind"
             android:windowSoftInputMode="stateAlwaysHidden" />
+        <!-- (Po 7.33) Kreator playlisty STube („Mix na okazję”) -->
+        <activity android:name=".ui.StubePlaylistCreatorActivity" android:screenOrientation="behind"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
         <receiver android:name=".update.InstallReceiver" android:exported="false" />
         <receiver android:name=".update.UpdatedReceiver" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
@@ -105,6 +108,8 @@
         <activity android:name=".ui.VodSearchActivity" android:screenOrientation="behind" android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity android:name=".ui.StremioDetailActivity" android:screenOrientation="behind" />
         <activity android:name=".ui.StremioAddonsActivity" android:screenOrientation="behind" />
+        <!-- (7.34) konfigurator rekomendacji „Dopasowane dla Ciebie” -->
+        <activity android:name=".ui.StremioTasteActivity" android:screenOrientation="behind" android:windowSoftInputMode="adjustResize|stateHidden" />
         <!-- (7.5) obraz w obrazie na telefonach / tabletach (pływające okno, film gra dalej) -->
         <activity android:name=".ui.StremioPlayerActivity" android:theme="@style/PlayerTheme" android:screenOrientation="behind"
             android:supportsPictureInPicture="true" android:resizeableActivity="true"

@@ -189,7 +189,7 @@ class StremioPlayerActivity : AppCompatActivity() {
                 else if (p != null) StremioResume.target(p, meta) else StremioResume.Target(metaId, "", false)
             val vid = target.videoId.ifBlank { metaId }
             val streamType = if (type == "series") "series" else type
-            val addons = StremioStore.enabledAddons().filter { it.supports("stream", streamType, vid) }
+            val addons = pl.iptv.tv.data.AddonSearchRules.searchable(StremioStore.enabledAddons()).filter { it.supports("stream", streamType, vid) }
             var all = kotlinx.coroutines.withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { StremioApi.collectStreams(addons, streamType, vid) }.orEmpty()
             var pick = StremioStreams.pickResume(p?.addonUrl.orEmpty(), p?.bingeGroup.orEmpty(), p?.quality.orEmpty(), all)
             if (pick == null && all.any { it.kind == StremioStream.Kind.TORRENT }) {
@@ -653,7 +653,7 @@ class StremioPlayerActivity : AppCompatActivity() {
                     }
                 }
                 first = false
-                kotlinx.coroutines.delay(pl.iptv.tv.data.DebridResolve.POLL_MS)
+                kotlinx.coroutines.delay(pl.iptv.tv.data.DebridResolve.pollMs(android.os.SystemClock.uptimeMillis() - t0))
             }
         }
     }
@@ -661,13 +661,13 @@ class StremioPlayerActivity : AppCompatActivity() {
     private fun showDebrid(waitedMs: Long) {
         debridWaiting = true
         val v = debridView ?: TextView(this).apply {
-            textSize = 20f; setTextColor(Color.WHITE); gravity = android.view.Gravity.CENTER; setLineSpacing(0f, 1.25f)
-            background = pl.iptv.tv.ui.theme.ObsidianViews.dialogPanel(); setPadding(Ui.dp(32), Ui.dp(24), Ui.dp(32), Ui.dp(24))
+            textSize = 20f; setTextColor(Ui.text); gravity = android.view.Gravity.CENTER; setLineSpacing(0f, 1.25f); tag = "keepcolor"
+            background = Ui.dialogBg(); setPadding(Ui.dp(32), Ui.dp(24), Ui.dp(32), Ui.dp(24))
             (window.decorView as? android.view.ViewGroup)?.addView(this, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER))
         }.also { debridView = it }
         val min = waitedMs / 60_000
-        v.text = "⬇ Debrid pobiera ten tytuł na swój serwer\n" +
-            "Odtwarzanie ruszy samo, gdy plik będzie gotowy (sprawdzam co ${pl.iptv.tv.data.DebridResolve.POLL_MS / 1000} s" +
+        v.text = "⬇ Pobieranie na Debrid w toku…\n" +
+            "Odtwarzanie ruszy samo, gdy tylko plik będzie gotowy do strumieniowania (sprawdzam co ${pl.iptv.tv.data.DebridResolve.pollMs(waitedMs) / 1000} s" +
             (if (min > 0) ", czekasz $min min" else "") + ").\nWSTECZ – wybierz inne źródło"
         v.visibility = View.VISIBLE
     }
@@ -1271,7 +1271,7 @@ class StremioPlayerActivity : AppCompatActivity() {
             // bieżące źródło P2P (przez serwer torrent): następny odcinek też z P2P przez ten sam serwer
             val server = if (prev.infoHash.isNotBlank()) pl.iptv.tv.data.TorrentStreams.find() else null
             // (7.8) najpierw ta sama wtyczka (jak w Stremio – grupa bingeGroup), dalej inne włączone wtyczki; poza głównym wątkiem, z limitem czasu
-            val addons = StremioStore.enabledAddons().filter { it.supports("stream", type, n.id) }.sortedBy { it.transportUrl != prev.addonUrl }
+            val addons = pl.iptv.tv.data.AddonSearchRules.searchable(StremioStore.enabledAddons()).filter { it.supports("stream", type, n.id) }.sortedBy { it.transportUrl != prev.addonUrl }
             val all = kotlinx.coroutines.withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { StremioApi.collectStreams(addons, type, n.id) }.orEmpty()
                 .map { if (server != null && it.kind == pl.iptv.tv.data.StremioStream.Kind.TORRENT) pl.iptv.tv.data.TorrentStreams.asHttp(it, server) else it }
             val pick = StremioStreams.pickResume(prev.addonUrl, prev.bingeGroup, prev.quality, all)

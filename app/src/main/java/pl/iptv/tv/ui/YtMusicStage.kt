@@ -53,6 +53,8 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         fun pick(e: Entry)
         /** (7.14) ► na pozycji listy: utwór usunięty z kolejki / propozycji (odrzucony – gust i kolejka dopasowują się w tle). */
         fun remove(e: Entry)
+        /** (7.34) Gest w prawo na wierszu (dotyk): pozycja zaraz po bieżącym utworze – to samo co „Odtwórz jako następny” z menu. */
+        fun playNext(e: Entry) {}
         fun entries(): List<Entry>
         fun wantLyrics()
         /** (7.16) Ręczna synchronizacja tekstu zmieniona (ms; dodatnie – tekst opóźniony) – do zapamiętania dla utworu. */
@@ -251,6 +253,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         // prawa strefa: zakładki + lista / tekst
         val tabs = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; setPadding(0, 0, 0, dp(8)) }
         tabs.addView(queueTab, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) }); tabs.addView(lyricsTab)
+        attachSwipe()
         list.apply { layoutManager = LinearLayoutManager(c); adapter = this@YtMusicStage.adapter; itemAnimator = null; clipToPadding = false
             setPadding(0, dp(2), dp(4), dp(24)); isFocusable = false; descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS; overScrollMode = OVER_SCROLL_NEVER }
         lyricsText.apply { isFocusable = false; setTextColor(Ui.text); textSize = if (wide) 20f else 17f; setLineSpacing(0f, 1.25f); setPadding(dp(6), dp(6), dp(10), dp(30)) }
@@ -337,6 +340,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_focused), G.focus(20, pl.iptv.tv.ui.DevicePerformanceProfile.uiLow)); addState(intArrayOf(), android.graphics.drawable.ColorDrawable(0)) }
             isClickable = true; setOnClickListener { toggleSync() } }
+        attachSwipe()
         list.apply { adapter = this@YtMusicStage.adapter; itemAnimator = null; clipToPadding = false; overScrollMode = OVER_SCROLL_NEVER
             isFocusable = false; descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             layoutManager = if (wide) androidx.recyclerview.widget.GridLayoutManager(c, QUEUE_SPAN) else LinearLayoutManager(c)
@@ -892,6 +896,21 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
     private fun descendIntoContent() { if (tab == TAB_LYRICS) lyricsScroll.requestFocus() else focusListPos(if (listMemory >= 0) listMemory else 0) }
 
     /** ► na pozycji listy: usuwa ją od razu (lokalnie), kursor zostaje na tej pozycji (następny utwór), a na ostatniej – na poprzednim. */
+    /**
+     * (7.34) Gesty dotykowe na wierszach listy „Następne” ([RowSwipe]): w prawo – „Odtwórz jako następny”, w lewo – usuń
+     * (bieżący utwór: przejście do następnego, gdy jest co odtwarzać). Te same ścieżki co ► / menu pilota ([removeAt], [Host]).
+     */
+    var swipe: RowSwipe? = null; private set
+    private fun attachSwipe() {
+        if (swipe != null) return
+        swipe = RowSwipe.attach(list, 14, object : RowSwipe.Callback {
+            override fun canPlayNext(pos: Int) = items.getOrNull(pos)?.let { !it.current && (it.video != null || it.queue != null) } == true
+            override fun canRemove(pos: Int) = items.getOrNull(pos)?.let { !it.current || items.size > 1 } == true
+            override fun playNext(pos: Int) { items.getOrNull(pos)?.let(host::playNext) }
+            override fun remove(pos: Int) { val e = items.getOrNull(pos) ?: return; if (e.current) host.next() else removeAt(pos) }
+        })
+    }
+
     private fun removeAt(pos: Int) {
         val e = items.getOrNull(pos)?.takeIf { !it.current } ?: return
         items = items.toMutableList().also { it.removeAt(pos) }

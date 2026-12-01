@@ -1,6 +1,6 @@
 {
-  "versionCode": 93,
-  "versionName": "7.33",
+  "versionCode": 94,
+  "versionName": "7.34",
   "apk": "D-iptv-Player.apk",
-  "notes": "Switching the active playlist shows its channels in Live TV right away. Separate playlist for VOD. Search movies / series across all added playlists. Stremio / VOD: custom row order per tab, Library in VOD. Own VOD icon in the v1 theme, Cast remote button borders. / Zmiana aktywnej listy od razu pokazuje jej kanaly w Live TV. Osobna lista dla VOD. Szukanie filmow i seriali we wszystkich dodanych listach. Stremio / VOD: wlasna kolejnosc rzedow dla kazdej zakladki, Biblioteka w VOD. Wlasna ikona VOD w motywie v1, obramowania przyciskow pilota przesylania."
+  "notes": "Requires Android 8.0 or newer (devices with Android 5-7 stay on 7.33). Stremio: 'Matched for you' recommendations based on your titles and watch history. STube: Playlist creator ('Mix for the occasion') from occasion, artists, tracks, genres and decades; swipe a queue row right to play next, left to remove (phone / tablet); screensaver with a real-time equalizer in 4 styles. / Wymagany Android 8.0 lub nowszy (urzadzenia z Androidem 5-7 zostaja na 7.33). Stremio: rekomendacje 'Dopasowane dla Ciebie' na podstawie wskazanych tytulow i historii. STube: Kreator playlisty ('Mix na okazje') z okazji, wykonawcow, utworow, gatunkow i dekad; gesty na liscie kolejki (w prawo - odtworz jako nastepny, w lewo - usun; telefon / tablet); wygaszacz z equalizerem w rytm muzyki w 4 stylach."
 }

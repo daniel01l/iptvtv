@@ -100,6 +100,8 @@ data class StremioMetaPreview(
     val releaseInfo: String = "", val imdbRating: String = "", val genres: List<String> = emptyList(),
     /** (7.12) Data premiery (RRRR-MM-DD), jeśli katalog ją podaje. */
     val released: String = "",
+    /** (7.34) Obsada i twórcy (reżyser / scenarzysta / twórca serialu), jeśli katalog je podaje – silnik rekomendacji. */
+    val cast: List<String> = emptyList(), val director: List<String> = emptyList(),
 )
 
 /** Odcinek / wideo w metadanych. [id] np. „tt0903747:1:2”. */
@@ -115,6 +117,8 @@ data class StremioMeta(
     val runtime: String = "", val videos: List<StremioVideo> = emptyList(),
     /** (7.17) Zwiastuny – identyfikatory filmów YouTube (Cinemeta: `trailers[].source`, `trailerStreams[].ytId`). */
     val trailers: List<String> = emptyList(),
+    /** (7.34) Obsada i twórcy (reżyser, scenarzysta, twórca) – [StremioRecommendationEngine]. */
+    val cast: List<String> = emptyList(), val director: List<String> = emptyList(),
 ) {
     val isSeries get() = type == "series" || videos.size > 1
     /** Sezony (najpierw zwykłe, „0” – dodatki – na końcu). */
@@ -126,7 +130,7 @@ data class StremioMeta(
         val list = videos.filter { (it.season > 0) == (cur.season > 0) }.sortedWith(compareBy({ it.season }, { it.episode }))
         return list.getOrNull(list.indexOf(cur) + 1)
     }
-    fun preview() = StremioMetaPreview(id, type, name, poster, description, releaseInfo, imdbRating, genres)
+    fun preview() = StremioMetaPreview(id, type, name, poster, description, releaseInfo, imdbRating, genres, cast = cast, director = director)
 }
 
 /** Napisy z wtyczki. */
@@ -149,6 +153,9 @@ data class StremioStream(
     // (7.8) wyrażenia regularne raz na źródło (dawniej przy każdym odczycie – sortowanie setek źródeł na głównym wątku blokowało aplikację)
     val quality: String by lazy(LazyThreadSafetyMode.PUBLICATION) { StremioStreams.quality(text) }
     val hdr: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) { StremioStreams.hdr(text) }
+    /** (7.34) Źródło już pobrane w chmurze debrid (start od razu) – [StremioStreams.debridCached]; liczone raz. */
+    private val debridCached: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) { StremioStreams.debridCached(name, title, description) }
+    fun isDebridCached(): Boolean = debridCached
     private val rawLanguages: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) { StremioStreams.languages(text) }
     /** (7.4) Oznaczenia języka; lektor / dubbing PL pomijane, gdy odtwarzacz sprawdził, że źródło nie ma polskiej ścieżki. */
     val languages: List<String> get() = rawLanguages.let { l ->
@@ -324,8 +331,28 @@ object StremioStreams {
      */
     fun limit(l: List<StremioStream>, n: Int = PER_ADDON): List<StremioStream> {
         val byQ = l.groupBy { it.quality }
-        return QUALITY_ORDER.flatMap { q -> byQ[q].orEmpty().sortedBy { polishRank(it) }.take(n) } +
-            byQ.filterKeys { it !in QUALITY_ORDER }.values.flatMap { g -> g.sortedBy { polishRank(it) }.take(n) }
+        // (7.34) najpierw gotowe w chmurze debrid, potem polska wersja – limit obcina już posortowaną listę (zostają gotowe);
+        // sortowanie stabilne: dalej kolejność wtyczki (jakość / rozmiar / seedy)
+        val cmp = compareBy<StremioStream>({ !it.isDebridCached() }, { polishRank(it) })
+        return QUALITY_ORDER.flatMap { q -> byQ[q].orEmpty().sortedWith(cmp).take(n) } +
+            byQ.filterKeys { it !in QUALITY_ORDER }.values.flatMap { g -> g.sortedWith(cmp).take(n) }
+    }
+
+    /**
+     * Znacznik „pobrane w chmurze”: [RD+], TB+, AD+, PM+, DL+, OC+, ED+, PK+ (tylko skróty serwisów debrid – „DD+” / „HDR10+”
+     * to dźwięk i obraz, nie pamięć), piorun albo słowo „cached” / „instant”.
+     */
+    private val CACHED_MARK = Regex("""(?<![a-z0-9])(rd|tb|ad|pm|dl|oc|ed|pk)\+(?![a-z0-9+])|⚡|\bcached\b|\binstant\b""", RegexOption.IGNORE_CASE)
+    /** Znacznik „do pobrania”: [RD download], uncached, downloading, klepsydra / strzałka pobierania. */
+    private val UNCACHED_MARK = Regex("""uncached|not cached|download|⏳|⬇""", RegexOption.IGNORE_CASE)
+
+    /**
+     * (7.34) Czy źródło jest już pobrane w chmurze debrid (Torrentio, MediaFusion, Comet, Debridio, Jackettio, KnightCrawler,
+     * Annatar, StremThru): znacznik z plusem / piorunem / „cached” i brak znacznika pobierania. Zwykły torrent / brak znacznika – false.
+     */
+    fun debridCached(name: String, title: String, description: String): Boolean {
+        val t = "$name\n$title\n$description"
+        return !UNCACHED_MARK.containsMatchIn(t) && CACHED_MARK.containsMatchIn(t)
     }
 
     /**
@@ -513,7 +540,7 @@ object StremioApi {
         return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }.map { m ->
             StremioMetaPreview(m.optString("id").ifBlank { m.optString("imdb_id") }, m.optString("type", c.type), m.optString("name"), m.optString("poster"),
                 m.optString("description"), m.optString("releaseInfo").ifBlank { m.optString("year") }, m.optString("imdbRating"),
-                m.optJSONArray("genres")?.let { g -> (0 until g.length()).map { g.optString(it) } }.orEmpty(), m.optString("released").take(10))
+                genresOf(m), m.optString("released").take(10), people(m, "Cast", "cast"), (people(m, "Directors", "director") + people(m, "Writers", "writer")).distinct())
         }.filter { it.id.isNotBlank() && it.name.isNotBlank() }
     }
 
@@ -525,7 +552,29 @@ object StremioApi {
         } }.orEmpty()
         return StremioMeta(m.optString("id", id), m.optString("type", type), m.optString("name"), m.optString("poster"), m.optString("background"),
             m.optString("logo"), m.optString("description"), m.optString("releaseInfo").ifBlank { m.optString("year") }, m.optString("imdbRating"),
-            m.optJSONArray("genres")?.let { g -> (0 until g.length()).map { g.optString(it) } }.orEmpty(), m.optString("runtime"), videos, trailers(m))
+            genresOf(m), m.optString("runtime"), videos, trailers(m),
+            people(m, "Cast", "cast"), (people(m, "Directors", "director") + people(m, "Writers", "writer")).distinct())
+    }
+
+    /** Gatunki: `genres` (nowsze odpowiedzi) albo `genre` (starsze odpowiedzi Cinemety). */
+    private fun genresOf(m: JSONObject): List<String> =
+        (m.optJSONArray("genres") ?: m.optJSONArray("genre"))?.let { g -> (0 until g.length()).map { g.optString(it) }.filter { it.isNotBlank() } }.orEmpty()
+
+    /** (7.34) Osoby z metadanych: tablica [field] (`cast` / `director` / `writer`) albo `links` kategorii [category]. */
+    private fun people(m: JSONObject, category: String, field: String): List<String> {
+        m.optJSONArray(field)?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }?.takeIf { it.isNotEmpty() }?.let { return it }
+        val links = m.optJSONArray("links") ?: return emptyList()
+        return (0 until links.length()).mapNotNull { links.optJSONObject(it) }.filter { it.optString("category") == category }.map { it.optString("name") }.filter { it.isNotBlank() }
+    }
+
+    /**
+     * (7.34) Katalog wtyczki z filtrem gatunku (Cinemeta: `top` / `imdbRating` + `genre=Drama`, opcjonalnie `skip`) – kandydaci
+     * rekomendacji; pozycje zawierają zwykle gatunki, ocenę, opis, obsadę i reżysera.
+     */
+    suspend fun catalogGenre(a: StremioAddon, type: String, catalogId: String, genre: String, skip: Int = 0): List<StremioMetaPreview> {
+        val extra = "genre=" + enc(genre) + if (skip > 0) "&skip=$skip" else ""
+        val o = get("${a.base}/catalog/$type/${enc(catalogId)}/$extra.json")
+        return withContext(Dispatchers.Default) { parseCatalog(StremioAddon.Catalog(type, catalogId, catalogId), o) }
     }
 
     /** (7.17) Zwiastuny z metadanych: `trailers[].source` (typ „Trailer” najpierw) i `trailerStreams[].ytId`; tylko identyfikatory YouTube. */

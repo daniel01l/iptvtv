@@ -199,8 +199,8 @@ class V722PortraitTest {
         all(bar).first { it.tag == PortraitPlayerUi.ICON_TAG + "lyrics" }.performClick(); waitFor { panel.lyricLines == 3 }
         assertEquals(3, panel.lyricLines); assertEquals(YtPortraitPanel.TAB_LYRICS, panel.tab)
         panel.updateLine(force = true); assertTrue(panel.currentLine >= 0)
-        all(bar).first { it.tag == PortraitPlayerUi.ICON_TAG + "music" }.performClick(); idle()
-        assertTrue(a.stageShown)                                           // tryb muzyczny – pełny odtwarzacz audio
+        all(bar).first { it.tag == PortraitPlayerUi.ICON_TAG + "music" }.performClick(); waitFor { a.stageShown }
+        assertTrue("mv=${Prefs.ytMusicView} wanted=${a.stageWanted} pip=${a.isInPictureInPictureMode} poster=${Prefs.ytStagePoster} casting=${CastHub.casting}", a.stageShown)                                           // tryb muzyczny – pełny odtwarzacz audio
         val player = YtEngine.player; val playable = YtEngine.playable
         // obrót do poziomu: ten sam odtwarzacz i strumień, dawny układ (obraz na cały ekran, panel ukryty), widok muzyczny – układ szeroki
         RuntimeEnvironment.setQualifiers("w800dp-h400dp-land-xhdpi")

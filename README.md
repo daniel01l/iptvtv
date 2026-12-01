@@ -103,6 +103,15 @@
 
 Kanał trafia do „ostatnio oglądanych” po co najmniej 1 minucie odtwarzania.
 
+**v7.34** (1.12.2026):
+- **Wymagany Android 8.0 lub nowszy** (`minSdk` 26; dotąd 5.0). Aplikacja instaluje się na boksach z Androidem 8–14 (np. Allwinner H616 z Androidem 9 / 10) – APK uniwersalny oraz osobne `armeabi-v7a` (32-bit) i `arm64-v8a` (64-bit), każdy z Media3 / FFmpeg i LibVLC. Urządzenia z Androidem 5–7 zostają na wersji 7.33.
+- **Stremio – „Dopasowane dla Ciebie”**: rząd rekomendacji na podstawie wskazanych tytułów (min. 3) i historii oglądania – procent dopasowania, „Podobne do: …”, filtry Wszystkie / Filmy / Seriale / Ukryte perełki, odrzucanie tytułów (przytrzymanie OK). Konfigurator „Dopasuj rekomendacje” (wyszukiwarka tytułów, podgląd gustu, auto-uczenie z obejrzanych); przycisk „Dodaj do mojego gustu” w szczegółach tytułu.
+- **STube – „Kreator playlisty” („Mix na okazję”)**: lista z okazji (Impreza, Trening, W trasę, Relaks, Skupienie, Polskie hity, Retro 80/90), wykonawców, utworów, gatunków i dekad; proporcja „wskazani : odkrycia”, wersje studyjne, 20 / 40 / 75 utworów. Podgląd z wymianą / usuwaniem utworów, „Wymieszaj ponownie”, odtwarzanie w trybie muzycznym albo z teledyskami, zapis do Biblioteki, udostępnianie listy.
+- **STube – gesty na liście kolejki (telefon / tablet)**: przesunięcie wiersza w prawo – „Odtwórz jako następny” (warstwa w kolorze akcentu motywu, wibracja po przekroczeniu progu, wiersz wraca sprężyście), w lewo – „Usuń z kolejki” (czerwona warstwa z koszem, wiersz wysuwa się, pozostałe się zsuwają). Działa w trybie muzycznym, w panelu „Następne wideo” pod teledyskiem i w panelu bocznym; start gestu przy krawędzi ekranu jest pomijany (systemowy gest „wstecz”), przewijanie pionowe bez zmian. Pilot na TV działa jak dotąd. Lista „Następne” pokazuje teraz kolejkę, a pod nią propozycje (dodanie utworu do kolejki nie chowa reszty listy).
+- **STube – wygaszacz z equalizerem**: paski reagują na muzykę w czasie rzeczywistym (analiza dźwięku w odtwarzaczu, bez uprawnienia mikrofonu), 4 style: „Słupki Neon + Szczyty”, „Lustrzana Fala”, „Pulsar Kołowy” (obracająca się okładka), „OLED Minimal” (czarne tło). Kolory z okładki utworu albo z motywu; tytuł, wykonawca, pasek postępu, zegar i bieżący wers zsynchronizowanego tekstu; napisy przesuwają się co 45 s (ochrona OLED / MiniLED). W trybie muzycznym wygaszacz włącza się także podczas odtwarzania (Ustawienia → YouTube: czas, styl, przełącznik); dowolny klawisz albo dotknięcie wraca do odtwarzacza bez zatrzymywania muzyki. Styl: opcje odtwarzacza → „Styl wygaszacza”, a na telefonie także przycisk w wygaszaczu.
+- **Szybsze rekomendacje**: słowa kluczowe opisów liczone raz na tytuł (dawniej dla każdej pary tytuł bazowy × kandydat).
+- Testy: nowe `V734Test` (układanie playlisty, filtry wersji, punktacja rekomendacji, zapis preferencji), `V734SwipeTest` (gesty kolejki), `V734SaverTest` (widmo dźwięku, style wygaszacza); testy STube / Stremio dostosowane do nowej karty i nowego rzędu.
+
 **v7.33** (30.11.2026):
 - **Zmiana aktywnej listy**: Live TV od razu pokazuje kategorie i kanały nowej listy – dawniej odświeżanie poprzedniej listy w tle, kończące się po przełączeniu, nadpisywało kanały nowej (pomagało dopiero ponowne uruchomienie aplikacji).
 - **Osobna lista dla VOD** (Ustawienia → Listy → „Lista dla VOD”): Live TV z aktywnej listy, a filmy i seriale z innej dodanej listy.
@@ -497,7 +506,7 @@ echo "sdk.dir=/ścieżka/do/android-sdk" > local.properties
 ./gradlew assembleRelease        # app/build/outputs/apk/release/app-release.apk
 ./gradlew testReleaseUnitTest    # 66 testów (w tym aplikacja admina): parsery, catch-up, edycje oraz ekrany (Robolectric)
 ```
-APK jest podpisany kluczem debug (do instalacji ręcznej). Działa od Androida 5.0.
+APK jest podpisany kluczem debug (do instalacji ręcznej). Działa od Androida 8.0 (od wersji 7.34; wersje do 7.33 – od Androida 5.0).
 
 ## Struktura
 ```

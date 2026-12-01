@@ -108,7 +108,15 @@ object YtEngine {
         // wątek główny (testy Robolectric podmieniają Looper między testami – w aplikacji bez zmian)
         if (main.looper !== Looper.getMainLooper()) { main = Handler(Looper.getMainLooper()); scope = CoroutineScope(SupervisorJob() + main.asCoroutineDispatcher()) }
         player?.let { return it }
-        val renderers = androidx.media3.exoplayer.DefaultRenderersFactory(app).apply {
+        // (7.34) potok audio z analizatorem widma (equalizer wygaszacza): dźwięk przechodzi bez zmian, próbki są czytane tylko
+        // przy wygaszaczu na ekranie ([StubeSpectrumProcessor]); reszta ujścia – ustawienia domyślne Media3
+        val renderers = object : androidx.media3.exoplayer.DefaultRenderersFactory(app) {
+            override fun buildAudioSink(ctx: Context, enableFloat: Boolean, enableParams: Boolean): androidx.media3.exoplayer.audio.AudioSink? =
+                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(ctx)
+                    .setEnableFloatOutput(enableFloat).setEnableAudioTrackPlaybackParams(enableParams)
+                    .setAudioProcessors(arrayOf<androidx.media3.common.audio.AudioProcessor>(StubeSpectrumProcessor()))
+                    .build()
+        }.apply {
             setMediaCodecSelector(Playback.codecSelector(software = Playback.softwareDecoding))
             setEnableDecoderFallback(Prefs.decoderFallback || Playback.softwareDecoding)
             setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)

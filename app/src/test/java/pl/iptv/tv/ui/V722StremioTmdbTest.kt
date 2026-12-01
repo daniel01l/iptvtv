@@ -155,13 +155,13 @@ class V722StremioTmdbTest {
 
     private fun board(): StremioActivity {
         val a = Robolectric.buildActivity(StremioActivity::class.java).setup().get()
-        waitFor { all(a.rowsBox).filterIsInstance<RecyclerView>().any { (it.adapter?.itemCount ?: 0) > 0 } }
+        waitFor { all(a.rowsBox).filterIsInstance<RecyclerView>().any { (it.adapter as? StremioPosterAdapter)?.items?.firstOrNull()?.meta?.id?.startsWith("taste:") == false } }
         return a
     }
 
     @Test fun boardCinemaBadgeRatingAndClickOpensDetailWithImdb() {
         val a = board(); waitFor { a.rowTitles.contains(StremioActivity.IN_CINEMAS) && a.rowTitles.count { it.startsWith("Top 10") } == 10 }
-        assertEquals(StremioActivity.IN_CINEMAS, a.rowTitles.first())
+        assertEquals(StremioActivity.IN_CINEMAS, a.rowTitles.first { it != StremioActivity.TASTE_ROW })
         val rv = all(a.rowsBox).filterIsInstance<RecyclerView>().first { (it.adapter as? StremioPosterAdapter)?.items?.firstOrNull()?.badge == StremioUi.IN_CINEMAS_BADGE }
         waitFor { all(rv).filterIsInstance<TextView>().any { it.getTag(pl.iptv.tv.R.id.row_key) == StremioUi.BADGE_TAG && it.visibility == View.VISIBLE } }
         val texts = all(rv).filterIsInstance<TextView>()
@@ -233,7 +233,7 @@ class V722StremioTmdbTest {
             all(hero).first { it.tag == "keepcolor hero_watchlist" }.performClick(); waitFor { pl.iptv.tv.data.StremioLibrary.contains("tt$num") }
             assertTrue(pl.iptv.tv.data.StremioLibrary.contains("tt$num"))
             // pionowa kolumna rzędów: najpierw kina, potem Top 10 włączonych platform
-            assertEquals(StremioActivity.IN_CINEMAS, a.rowTitles.first())
+            assertEquals(StremioActivity.IN_CINEMAS, a.rowTitles.first { it != StremioActivity.TASTE_ROW })
             assertFalse(a.rowTitles.contains(StremioActivity.CONTINUE_ROW))
             // dolny pasek: Stremio zaznaczone; „Do obejrzenia” – Biblioteka na tym samym ekranie, z dodanym tytułem
             val nav = a.portraitNav!!

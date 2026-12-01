@@ -156,6 +156,9 @@ object Prefs {
     var ytSubLang: String get() = str("yt_sub_lang"); set(v) = put("yt_sub_lang", v)
     /** Wygaszacz odtwarzacza: po tylu minutach pauzy bez pilota (0 = wyłączony). */
     var ytAmbientMin: Int get() = int("yt_ambient", 5); set(v) = putInt("yt_ambient", v)
+    /** (7.34) Wygaszacz STube: styl equalizera ([pl.iptv.tv.ui.StubeSaver.Style]) i wygaszacz także podczas muzyki (tryb muzyczny). */
+    var ytSaverStyle: Int get() = int("yt_saver_style", 0); set(v) = putInt("yt_saver_style", v)
+    var ytSaverMusic: Boolean get() = bool("yt_saver_music", true); set(v) = putBool("yt_saver_music", v)
     /** Po końcu filmu – następna pozycja z kolejki (inaczej propozycje). */
     var queueAutoplay: Boolean get() = bool("queue_auto", true); set(v) = putBool("queue_auto", v)
     /** STube: kod parowania telefonu (4 cyfry) i zgoda na sterowanie z telefonu. */
@@ -225,6 +228,8 @@ object Prefs {
     var stremioLibrary: String get() = str("stremio_library"); set(v) = put("stremio_library", v)
     /** (7.33) Kolejność rzędów tablicy Stremio / VOD – JSON {klucz zakładki: [tytuły rzędów]} (osobno Odkrywaj / Filmy / Seriale). */
     var stremioRowOrder: String get() = str("stremio_row_order"); set(v) = put("stremio_row_order", v)
+    /** (7.34) Preferencje rekomendacji Stremio (JSON: tytuły bazowe, auto-uczenie z obejrzanych, odrzucone) – [StremioTaste]. */
+    var stremioTaste: String get() = str("stremio_taste"); set(v) = put("stremio_taste", v)
     /** (7.20) Co ile godzin rzędy „Top 10” Stremio są pobierane od nowa (domyślnie 96 h = 4 dni). */
     var stremioTop10Hours: Int get() = int("stremio_top10_h", pl.iptv.tv.data.StremioTop10.DEFAULT_HOURS); set(v) = putInt("stremio_top10_h", v)
     /** (7.22) Platformy z widocznymi rzędami Top 10 (klucze [StremioTop10.Platform.key]); null – nie wybierano (domyślne). */
@@ -252,6 +257,8 @@ object Prefs {
     var stremioNotPolish: String get() = str("stremio_not_pl"); set(v) = put("stremio_not_pl", v)
     /** (7.18) Wtyczki Stremio, z których naprawdę się ogląda (JSON adres → liczba seansów ≥ 10 %). */
     var stremioAddonScores: String get() = str("stremio_addon_scores"); set(v) = put("stremio_addon_scores", v)
+    /** (7.34) Reguły wyszukiwania źródeł wtyczek Stremio (JSON – [AddonSearchRules]). */
+    var stremioAddonRules: String get() = str("stremio_addon_rules"); set(v) = put("stremio_addon_rules", v)
     /** Serwer strumieniujący źródła P2P (TorrServer / serwer Stremio), np. „192.168.1.10:11470”; pusty – szukanie na tym urządzeniu. */
     var torrentServer: String get() = str("torrent_server"); set(v) = put("torrent_server", v)
     // ---- (7.27) dawne motywy X25 / PS5 (usunięte, kopia: docs/archiwum_motywy/) – odczyt tylko przy migracji (Ui.migrateRemovedThemes) ----

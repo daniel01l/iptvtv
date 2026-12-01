@@ -46,6 +46,10 @@ class YtPortraitPanel(c: Context, private val host: Host) : LinearLayout(c) {
         suspend fun search(q: String): List<pl.iptv.tv.data.YtVideo> = emptyList()
         /** (7.23) Dotknięty wynik wyszukiwania; [onAdded] – po dodaniu do kolejki (czyści zapytanie). */
         fun searchPicked(v: pl.iptv.tv.data.YtVideo, onAdded: () -> Unit) {}
+        /** (7.34) Gesty na wierszu „Następne wideo”: w prawo – jako następny, w lewo – usuń; bieżący w lewo – następny utwór. */
+        fun playNext(e: YtMusicStage.Entry) {}
+        fun remove(e: YtMusicStage.Entry) {}
+        fun next() {}
     }
 
     companion object {
@@ -88,6 +92,9 @@ class YtPortraitPanel(c: Context, private val host: Host) : LinearLayout(c) {
     private var searchJob: kotlinx.coroutines.Job? = null
     private val lyricsStatus = TextView(c).apply { textSize = 15f; setTextColor(pal.text2); tag = "keepcolor"; setPadding(Ui.dp(6), Ui.dp(12), Ui.dp(6), 0) }
     private var entries: List<YtMusicStage.Entry> = emptyList()
+    /** (7.34) Gesty przesuwania wierszy listy (testy). */
+    var swipe: RowSwipe? = null; private set
+    val entryCount get() = entries.size
     private var lines: List<TextView> = emptyList(); private var times = LongArray(0); private var current = -1
     private var lyricsFor = ""
     /** Tekst wczytany (testy). */
@@ -108,6 +115,19 @@ class YtPortraitPanel(c: Context, private val host: Host) : LinearLayout(c) {
         }
         addView(android.widget.HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(tabs) })
         list.apply { layoutManager = LinearLayoutManager(c); adapter = Adapter(); itemAnimator = null; clipToPadding = false; setPadding(0, 0, 0, Ui.dp(24)) }
+        // (7.34) gesty dotykowe wierszy: w prawo „Odtwórz jako następny”, w lewo „Usuń z kolejki” (lokalnie od razu, kolejka w tle)
+        swipe = RowSwipe.attach(list, 12, object : RowSwipe.Callback {
+            override fun canPlayNext(pos: Int) = entries.getOrNull(pos)?.let { !it.current && (it.video != null || it.queue != null) } == true
+            override fun canRemove(pos: Int) = entries.getOrNull(pos)?.let { !it.current || entries.size > 1 } == true
+            override fun playNext(pos: Int) { entries.getOrNull(pos)?.let(host::playNext) }
+            override fun remove(pos: Int) {
+                val e = entries.getOrNull(pos) ?: return
+                if (e.current) { host.next(); return }
+                entries = entries.toMutableList().also { it.removeAt(pos) }
+                list.adapter?.notifyItemRemoved(pos)
+                host.remove(e)
+            }
+        })
         lyricsScroll.apply { isVerticalScrollBarEnabled = false; addView(lyricsBox); visibility = View.GONE }
         // (v2) tekst jak w trybie muzycznym: miejsce na wyśrodkowanie pierwszych / ostatnich wierszy, wygaszone krawędzie, komunikat na środku
         if (ModernV2.active) { lyricsBox.setPadding(Ui.dp(4), Ui.dp(60), Ui.dp(4), Ui.dp(160)); lyricsScroll.isVerticalFadingEdgeEnabled = true; lyricsScroll.setFadingEdgeLength(Ui.dp(48))

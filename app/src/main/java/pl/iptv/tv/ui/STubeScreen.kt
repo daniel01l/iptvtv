@@ -65,6 +65,9 @@ object STubeScreen {
         if (widthPx in 1..400 && url.contains("ytimg.com/vi")) BIG_THUMB.replace(url) { "/mqdefault${it.groupValues[2]}.${it.groupValues[3]}" } else url
 
     const val ACT_LOGIN = "login"; const val ACT_SMARTTUBE_SEARCH = "st_search"; const val ACT_RETRY = "retry"
+    /** (Po 7.33) Karta „Kreator playlisty” (pierwsza w rzędach Muzyka i Biblioteka / Playlisty) → [StubePlaylistCreatorActivity]. */
+    const val ACT_CREATOR = "playlist_creator"; const val CREATOR_LABEL = "Kreator playlisty"; const val CREATOR_ICON = "🎛"
+    fun creatorTile(): STubeTile = STubeTile.Action(ACT_CREATOR, CREATOR_ICON, CREATOR_LABEL)
 
     /** Wymiary kafelków (dp). */
     const val TILE_W = 236; const val THUMB_H = 126; const val CHANNEL_W = 150; const val AVATAR = 112
@@ -128,7 +131,7 @@ object STubeScreen {
     }
 
     /** Ikona kafelka akcji wg dawnego znaku emoji. */
-    fun actionIconKind(icon: String) = when (icon) { "👤" -> PlayerIcon.USER; "⟳" -> PlayerIcon.REFRESH; "🔎" -> PlayerIcon.SEARCH; else -> PlayerIcon.INFO }
+    fun actionIconKind(icon: String) = when (icon) { "👤" -> PlayerIcon.USER; "⟳" -> PlayerIcon.REFRESH; "🔎" -> PlayerIcon.SEARCH; CREATOR_ICON -> PlayerIcon.SHUFFLE; else -> PlayerIcon.INFO }
 
     /** Kafelki Biblioteki: listy lokalne zawsze, z kontem – Polubione i playlisty konta (błąd API nie ukrywa list lokalnych). */
     suspend fun libraryPage(loggedIn: Boolean, page: String?): STubePage {
@@ -136,11 +139,13 @@ object STubeScreen {
             YtPlaylist(PL_LATER, "Do obejrzenia później", count = StubeHistory.watchLaterCount),
             YtPlaylist(PL_HISTORY, "Historia oglądania"),
         ) + importedTiles() + (if (loggedIn) listOf(YtPlaylist(PL_LIKED, "Polubione filmy")) else emptyList()) else emptyList()
-        if (!loggedIn) return STubePage(local.map(STubeTile::Playlist))
+        // (Po 7.33) pierwsza karta biblioteki – „Kreator playlisty” (tylko pierwsza strona)
+        val creator = if (page == null) listOf(creatorTile()) else emptyList()
+        if (!loggedIn) return STubePage(creator + local.map(STubeTile::Playlist))
         val (mine, next) = try { YouTubeRepository.myPlaylists(page) } catch (e: YtException) {
             android.util.Log.w("STube", "playlisty: ${e.message}"); emptyList<YtPlaylist>() to null
         }
-        return STubePage((local + mine).map(STubeTile::Playlist), next)
+        return STubePage(creator + (local + mine).map(STubeTile::Playlist), next)
     }
 
     /** Przesłane playlisty (linki YouTube / Spotify) jako kafelki Biblioteki – pamięć podręczna, bez dostępu do bazy. */
@@ -222,6 +227,8 @@ object STubeScreen {
                 }
                 ROW_MUSIC -> STubeRow(id, "Muzyka") { p ->
                     apiOr({ YouTubeRepository.cachedTrending(YouTubeRepository.CAT_MUSIC, p).let { STubePage(it.videos.map(STubeTile::Video), it.nextPage) } }) { YtKeyless.kiosk(YtKeyless.MUSIC) }
+                        // (Po 7.33) pierwsza karta rzędu – „Kreator playlisty”
+                        .let { pg -> if (p == null) pg.copy(tiles = listOf(creatorTile()) + pg.tiles) else pg }
                 }
                 ROW_LIVE -> STubeRow(id, "Na żywo") { _ -> STubePage(YtKeyless.kiosk(YtKeyless.LIVE).map(STubeTile::Video)) }
                 // najnowsze filmy z subskrybowanych kanałów (playlisty „przesłane”, scalone po dacie)

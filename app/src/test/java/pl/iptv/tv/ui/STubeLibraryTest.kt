@@ -170,9 +170,11 @@ class STubeLibraryTest {
         val c = open(); val a = c.get()
         val li = row(a, STubeScreen.ROW_LIBRARY)
         assertEquals("Biblioteka / Playlisty", a.rows[li].title)
-        assertEquals(listOf(STubeScreen.PL_LATER, STubeScreen.PL_HISTORY), a.rows[li].tiles.map { (it as STubeTile.Playlist).p.id })
+        // (7.34) pierwsza karta rzędu – „Kreator playlisty”
+        assertEquals(STubeScreen.ACT_CREATOR, (a.rows[li].tiles[0] as STubeTile.Action).id)
+        assertEquals(listOf(STubeScreen.PL_LATER, STubeScreen.PL_HISTORY), a.rows[li].tiles.drop(1).map { (it as STubeTile.Playlist).p.id })
         // kafelek listy: ikona, licznik, podpis „Na tym urządzeniu”; fokusowalny
-        val tile = rv(a, li).findViewHolderForAdapterPosition(0)!!.itemView as ViewGroup
+        val tile = rv(a, li).findViewHolderForAdapterPosition(1)!!.itemView as ViewGroup
         val texts = mutableListOf<String>()
         fun collect(v: View) { if (v is TextView && v.visibility == View.VISIBLE) texts += v.text.toString(); if (v is ViewGroup) (0 until v.childCount).forEach { collect(v.getChildAt(it)) } }
         collect(tile)
@@ -180,18 +182,18 @@ class STubeLibraryTest {
         assertTrue(tile.isFocusable)
 
         // pusta lista: rząd z podpowiedzią, fokus zostaje na kafelku Biblioteki
-        ok(a, li, 0)
+        ok(a, li, 1)
         waitFor { a.playlistRow?.loading == false }
         assertEquals(li + 1, row(a, STubeScreen.ROW_PLAYLIST))
         assertTrue(a.playlistRow!!.tiles.isEmpty())
-        assertEquals(li to 0, focusedRow(a))
+        assertEquals(li to 1, focusedRow(a))
         key(a, KeyEvent.KEYCODE_BACK); assertNull(a.playlistRow); assertFalse(a.isFinishing)
 
         // dodany film → licznik i rząd listy z filmem, fokus na pierwszym filmie
         runBlocking { StubeHistory.addWatchLater(YtVideo("wl1", "Na później", "K", "", duration = "PT9M")) }
         c.pause().resume(); idle(300)
-        collect(rv(a, li).findViewHolderForAdapterPosition(0)!!.itemView); assertTrue("☰ 1" in texts)
-        ok(a, li, 0)
+        collect(rv(a, li).findViewHolderForAdapterPosition(1)!!.itemView); assertTrue("☰ 1" in texts)
+        ok(a, li, 1)
         waitFor { a.playlistRow?.tiles?.isNotEmpty() == true }; idle(300)
         assertEquals("🕘  Do obejrzenia później", a.playlistRow!!.title)
         assertEquals("wl1", (a.playlistRow!!.tiles.single() as STubeTile.Video).v.id)
@@ -201,11 +203,11 @@ class STubeLibraryTest {
         key(a, KeyEvent.KEYCODE_DPAD_DOWN); assertEquals(li + 1, focusedRow(a).first)
         // WSTECZ zamyka rząd listy i wraca na kafelek, z którego ją otwarto; kolejne WSTECZ – wyjście ze STube
         key(a, KeyEvent.KEYCODE_BACK)
-        assertNull(a.playlistRow); assertEquals(li to 0, focusedRow(a)); assertFalse(a.isFinishing)
+        assertNull(a.playlistRow); assertEquals(li to 1, focusedRow(a)); assertFalse(a.isFinishing)
         assertEquals(a.rows.size, a.findViewById<ViewGroup>(R.id.stRows).childCount)
 
         // usunięcie z listy przy otwartym rzędzie – rząd pusty zamknięty, fokus z powrotem w Bibliotece
-        ok(a, li, 0); waitFor { a.playlistRow?.tiles?.isNotEmpty() == true }; idle(300)
+        ok(a, li, 1); waitFor { a.playlistRow?.tiles?.isNotEmpty() == true }; idle(300)
         runBlocking { StubeHistory.removeWatchLater("wl1") }
         c.pause().resume(); idle(500)
         assertNull(a.playlistRow); assertEquals(li, focusedRow(a).first)
@@ -217,7 +219,7 @@ class STubeLibraryTest {
         runBlocking { StubeHistory.flush(StubeHistory.cached("h1")!!) }
         val a = open().get()
         val li = row(a, STubeScreen.ROW_LIBRARY)
-        ok(a, li, 1)
+        ok(a, li, 2)
         waitFor { a.playlistRow?.tiles?.isNotEmpty() == true }
         // także ukończone (pełny pasek) – w odróżnieniu od „Kontynuuj oglądanie”
         assertEquals("h1", (a.playlistRow!!.tiles.single() as STubeTile.Video).v.id)
@@ -234,19 +236,19 @@ class STubeLibraryTest {
         assertTrue(sub.text.startsWith("Kanał B · "))
         // Biblioteka: lokalne + Polubione + playlisty konta (licznik filmów)
         val li = row(a, STubeScreen.ROW_LIBRARY)
-        assertEquals(listOf(STubeScreen.PL_LATER, STubeScreen.PL_HISTORY, STubeScreen.PL_LIKED, "PLmine"), a.rows[li].tiles.map { (it as STubeTile.Playlist).p.id })
-        assertEquals(7, (a.rows[li].tiles[3] as STubeTile.Playlist).p.count)
+        assertEquals(listOf(STubeScreen.PL_LATER, STubeScreen.PL_HISTORY, STubeScreen.PL_LIKED, "PLmine"), a.rows[li].tiles.drop(1).map { (it as STubeTile.Playlist).p.id })
+        assertEquals(7, (a.rows[li].tiles[4] as STubeTile.Playlist).p.count)
         // playlista konta – filmy w rzędzie poniżej (z czasem trwania, kolejna strona)
-        ok(a, li, 3)
+        ok(a, li, 4)
         waitFor { a.playlistRow?.tiles?.isNotEmpty() == true }
         assertEquals("m1", (a.playlistRow!!.tiles[0] as STubeTile.Video).v.id)
         assertEquals("PT5M", (a.playlistRow!!.tiles[0] as STubeTile.Video).v.duration)
         assertEquals("N2", a.playlistRow!!.next)
         // Polubione zastępują otwarty rząd (jeden naraz)
         key(a, KeyEvent.KEYCODE_BACK)
-        ok(a, li, 2); waitFor { a.playlistRow?.tiles?.isNotEmpty() == true }
+        ok(a, li, 3); waitFor { a.playlistRow?.tiles?.isNotEmpty() == true }
         assertEquals("lk1", (a.playlistRow!!.tiles[0] as STubeTile.Video).v.id)
-        ok(a, li, 3); waitFor { (a.playlistRow?.tiles?.firstOrNull() as? STubeTile.Video)?.v?.id == "m1" }
+        ok(a, li, 4); waitFor { (a.playlistRow?.tiles?.firstOrNull() as? STubeTile.Video)?.v?.id == "m1" }
         assertEquals(1, a.rows.count { it.id == STubeScreen.ROW_PLAYLIST })
         // kanał: OK → najnowsze filmy kanału (playlista „przesłane”) pod rzędem Kanały
         key(a, KeyEvent.KEYCODE_BACK)
