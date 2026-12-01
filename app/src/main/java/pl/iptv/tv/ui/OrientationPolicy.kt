@@ -23,7 +23,7 @@ object OrientationPolicy {
     const val LANDSCAPE = 0; const val AUTO = 1; const val PORTRAIT = 2
 
     /** Ekrany odtwarzania – w trybie pionowym obracają się razem z telefonem. */
-    fun isPlayer(a: Activity) = a is YtPlayerActivity || a is StremioPlayerActivity || a is PlayerActivity || a is RecordingPlayerActivity
+    fun isPlayer(a: Activity) = a is YtPlayerActivity || a is StremioPlayerActivity || a is StremioVlcPlayerActivity || a is PlayerActivity || a is RecordingPlayerActivity
 
     /** Przezroczyste okna (HOME przekierowujące, przypomnienie) – bez własnej orientacji. */
     fun skipped(a: Activity) = a is pl.iptv.tv.HomeActivity || a is pl.iptv.tv.reminders.ReminderActivity

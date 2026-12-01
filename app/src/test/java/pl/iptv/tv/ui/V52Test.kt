@@ -73,9 +73,10 @@ class V52Test {
         // klawisze z czasem zdarzenia (bez niego motyw z ograniczaniem powtórzeń – np. Nowoczesny z innego testu – brał kolejne ▲ za powtórzenia)
         fun up() { val t = android.os.SystemClock.uptimeMillis(); a.dispatchKeyEvent(android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_UP, 0)); a.dispatchKeyEvent(android.view.KeyEvent(t, t + 20, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_UP, 0)); l.idleFor(java.time.Duration.ofMillis(100)) }
         up(); up(); up()
-        assertEquals(chs[5].key, Playback.channelKey)                    // kanały pośrednie nie są uruchamiane
+        val first = Playback.channelKey                                  // (7.36) pierwszy krok startuje od razu, kolejne z serii – nie
+        assertTrue(first == chs[4].key || first == chs[6].key)
         l.idleFor(java.time.Duration.ofMillis(600))
-        assertEquals(chs[4].key == Playback.channelKey || chs[6].key == Playback.channelKey, false)
+        assertNotEquals(first, Playback.channelKey)
         assertTrue(Playback.channelKey == chs[2].key || Playback.channelKey == chs[8].key)   // trzy kroki od K6
         c.pause().stop().destroy(); Playback.stop()
     }

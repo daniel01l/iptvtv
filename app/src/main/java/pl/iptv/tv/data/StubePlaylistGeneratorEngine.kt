@@ -43,6 +43,13 @@ enum class DiscoveryRatio(val label: String, val baseShare: Double) {
     DISCOVERY("Odkrywanie (30 / 70)", 0.3),
 }
 
+/**
+ * (7.35) Pochodzenie utworów: [MIXED] – bez ograniczeń, [POLISH] – zapytania w polskiej odmianie i odsiew wykonawców spoza
+ * polskich wyników, [FOREIGN] – zapytania ogólne bez utworów rozpoznanych jako polskie ([StubePlaylistGeneratorEngine.looksPolish]).
+ * Wskazani wykonawcy / utwory bazowe nie są filtrowani (wybór użytkownika).
+ */
+enum class TrackOrigin(val label: String) { MIXED("Mieszane"), POLISH("Polskie"), FOREIGN("Zagraniczne") }
+
 /** Utwór bazowy: tytuł i (opcjonalnie) wykonawca; [videoId] – znany film (szybki chip z historii STube). */
 data class StubeTrackSeed(val title: String, val artist: String = "", val videoId: String = "") {
     val label: String get() = listOf(artist, title).filter { it.isNotBlank() }.joinToString(" – ")
@@ -67,8 +74,9 @@ data class PlaylistGeneratorCriteria(
     val discoveryRatio: DiscoveryRatio = DiscoveryRatio.BALANCED,
     val preferStudioVersions: Boolean = true,
     val targetCount: Int = 40,
+    val origin: TrackOrigin = TrackOrigin.MIXED,
 ) {
-    val isEmpty: Boolean get() = occasionPreset == null && seedArtists.isEmpty() && seedTracks.isEmpty() && genres.isEmpty() && decades.isEmpty()
+    val isEmpty: Boolean get() = occasionPreset == null && seedArtists.isEmpty() && seedTracks.isEmpty() && genres.isEmpty() && decades.isEmpty() && origin == TrackOrigin.MIXED
     val hasSeeds: Boolean get() = seedArtists.isNotEmpty() || seedTracks.isNotEmpty()
 }
 
@@ -130,6 +138,23 @@ object StubePlaylistGeneratorEngine {
     private val TITLE_NOISE = Regex("""(?i)\(.*?\)|\[.*?]|[-–—]\s*(\d{4}\s*)?remaster.*|official\s*(music\s*)?(video|audio)|teledysk|\blyrics?\b|\b(hd|hq|4k)\b|\b(ft|feat)\b\.?.*""")
     private val SEP = Regex("""\s[-–—]\s""")
 
+    /**
+     * (7.35) Film o piosence zamiast piosenki – odrzucany zawsze (także bez „Tylko wersje studyjne”): reakcje, recenzje, analizy,
+     * omówienia tekstu, lekcje i chwyty, kulisy, zapowiedzi, parodie, rankingi, zestawienia, wywiady, układy taneczne, gameplaye.
+     */
+    private val NOT_SONG = Regex("""(?i)\breact(s|ing|ion|ions)?\b|\breakcj\w*|\breaguj\w*|first time (hearing|listening|reaction)|pierwszy raz (słucham|slucham|słyszę)|\bocenia\w*|\brecenzj\w*|\breview\b|\banaliz\w*|\banalysis\b|\bbreakdown\b|\bexplained\b|meaning of|znaczenie (tekstu|piosenki)|o czym jest|\binterpretacj\w*|making of|behind the scenes|\bkulisy\b|\bbackstage\b|\bteaser\b|\bzapowied[zź]\b|\bsnippet\b|\bpreview\b|\btrailer\b|\bparod\w+|\branking\b|\btop ?\d+\b|\bversus\b|\btutorial\b|\blesson\b|\blekcj\w*|how to (play|sing|dance)|jak (zagra[cć]|za[sś]piewa[cć]|zata[nń]czy[cć])|\bchwyty\b|\bakordy\b|\bchords\b|(drum|guitar|piano|bass|violin|sax\w*|ukulele|fingerstyle|instrumental|dance) cover|\bchoreograph\w*|\bchoreografi\w*|dance (practice|tutorial)|\bmashup\b|\bmedley\b|\bpodcast\b|\bwywiad\b|\binterview\b|\bgameplay\b|\bvlog\w*|#shorts|\btiktok\b|\bcompilation\b|\bskładank\w*|\bquiz\b|zgadnij|guess the|\bchallenge\b|\bprank\b|\bunboxing\b|\bodcinek\b|\bepisode\b|\bdokument\w*|\bdocumentary\b|historia (zespołu|piosenki|utworu)|story of|\bcommentary\b|\bkomentarz\b|\bfan ?made\b|\bai cover\b""")
+    private val NOT_SONG_CHANNEL = Regex("""(?i)\breact(s|ion|ions)?\b|\breakcj\w*|\brecenzj\w*|\breviews?\b|\bpodcast\b|\btutorials?\b|\blessons?\b|\bkaraoke\b""")
+
+    /** Film, który nie jest piosenką (reakcja, recenzja, lekcja, kulisy…) – po tytule albo nazwie kanału. */
+    fun isNotSong(title: String, channel: String = ""): Boolean = NOT_SONG.containsMatchIn(title) || NOT_SONG_CHANNEL.containsMatchIn(channel)
+
+    private val PL_CHARS = Regex("[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]")
+    private val PL_WORDS = Regex("""(?i)\b(teledysk|oficjaln\w+|tekst|piosenk\w*|nie|się|jest|jak|dla|moja|moje|mój|twoja|twoje|kocham|miłość|serce|życie|polsk\w+|disco polo|gdy|kiedy|tylko|jeszcze|będzie|chcę|wszystko|zawsze|nigdy|bez ciebie|do mnie|na zawsze)\b""")
+
+    /** Utwór rozpoznany jako polski: polskie znaki albo typowe polskie słowa w tytule / nazwie kanału (heurystyka – YouTube nie podaje języka). */
+    fun looksPolish(title: String, channel: String = ""): Boolean =
+        PL_CHARS.containsMatchIn(title) || PL_CHARS.containsMatchIn(channel) || PL_WORDS.containsMatchIn(title)
+
     /** Nagranie niestudyjne: live, koncert, cover, karaoke, reakcja, wersja godzinna, slowed / sped up. */
     fun isNonStudio(title: String): Boolean = NON_STUDIO.containsMatchIn(title)
 
@@ -158,7 +183,7 @@ object StubePlaylistGeneratorEngine {
     }
 
     private fun usable(v: YtVideo): Boolean {
-        if (v.id.isBlank() || v.duration == "P0D" || StubeMixes.isNonTrack(v)) return false
+        if (v.id.isBlank() || v.duration == "P0D" || StubeMixes.isNonTrack(v) || isNotSong(v.title, v.channel)) return false
         val sec = StubeMixes.durationSec(v.duration)
         return sec == 0 || sec >= 60                                     // bez krótkich form (shorts, zapowiedzi)
     }
@@ -185,6 +210,7 @@ object StubePlaylistGeneratorEngine {
         val who = (c.seedArtists + c.seedTracks.map { it.title }).filter { it.isNotBlank() }
         val parts = listOfNotNull(
             c.occasionPreset?.label,
+            c.origin.takeIf { it != TrackOrigin.MIXED }?.label,
             who.takeIf { it.isNotEmpty() }?.let { it.take(2).joinToString(", ") { n -> n.take(24) } + (if (it.size > 2) " +${it.size - 2}" else "") },
             c.genres.takeIf { it.isNotEmpty() }?.let { g -> g.take(2).joinToString(", ") + (if (g.size > 2) " +${g.size - 2}" else "") },
             decadesLabel(c.decades),
@@ -262,6 +288,7 @@ object StubePlaylistGeneratorEngine {
         val genres = c.genres.ifEmpty { if (hasSeeds && c.decades.isEmpty() && preset == null) emptySet() else preset?.genres.orEmpty() }
             .mapNotNull { n -> GENRES.firstOrNull { it.name == n } }
         val seedArtistKeys = artists.map(::norm).filter { it.isNotEmpty() }
+        val foreign = c.origin == TrackOrigin.FOREIGN
 
         // --- etap 1: wykonawcy, utwory bazowe, styl (gatunek × dekada, okazja) ---
         val artistSources = artists.map { a ->
@@ -285,8 +312,8 @@ object StubePlaylistGeneratorEngine {
         }
         val styleSources = ArrayList<Source>()
         if (discover) {
-            val accept = { v: YtVideo -> usable(v) && StubeMixes.isTrack(v) && (!studio || !isNonStudio(v.title)) }
-            val polish = preset?.polish == true
+            val accept = { v: YtVideo -> usable(v) && StubeMixes.isTrack(v) && (!studio || !isNonStudio(v.title)) && (!foreign || !looksPolish(v.title, v.channel)) }
+            val polish = (preset?.polish == true || c.origin == TrackOrigin.POLISH) && !foreign
             val combos = genres.flatMap { g -> if (decades.isEmpty()) listOf(g to null) else decades.map { d -> g to d } }.shuffled(rnd).take(MAX_STYLE_BUCKETS)
             combos.forEach { (g, d) ->
                 val q = if (polish) listOf("${g.termPl} ${d?.pl.orEmpty()} teledysk", "${g.termPl} piosenki ${d?.pl.orEmpty()}")
@@ -296,12 +323,27 @@ object StubePlaylistGeneratorEngine {
             }
             if (genres.isEmpty()) decades.forEach { d ->
                 styleSources += Source(d.label, !hasSeeds, null, accept,
-                    listOf("${d.id} songs official music video", "przeboje ${d.pl} teledysk").map { qq -> suspend { videos(qq) } })
+                    (if (polish) listOf("polskie przeboje ${d.pl} teledysk", "polskie piosenki ${d.pl}") else if (foreign) listOf("${d.id} songs official music video", "${d.id} hits official video")
+                        else listOf("${d.id} songs official music video", "przeboje ${d.pl} teledysk")).map
+ { qq -> suspend { videos(qq) } })
             }
             preset?.let { p ->
-                val qs = (if (salt == 0) p.queries else p.queries.shuffled(rnd)).take(3)
+                val pool = when {
+                    polish -> (p.queries.filter { looksPolish(it) || it.contains("teledysk") } + "polskie ${p.label.lowercase()} piosenki teledysk").distinct()
+                    foreign -> p.queries.filter { !looksPolish(it) && !it.contains("teledysk") }.ifEmpty { listOf("${p.label} songs official music video") }
+                    else -> p.queries
+                }
+                val qs = (if (salt == 0) pool else pool.shuffled(rnd)).take(3)
+
                 styleSources += Source(p.label, !hasSeeds, null, accept, qs.map { qq -> suspend { videos(qq) } })
             }
+        }
+        // samo pochodzenie (bez okazji, gatunku i dekady): ogólne przeboje w wybranej odmianie
+        if (discover && styleSources.isEmpty() && c.origin != TrackOrigin.MIXED) {
+            val accept = { v: YtVideo -> usable(v) && StubeMixes.isTrack(v) && (!studio || !isNonStudio(v.title)) && (!foreign || !looksPolish(v.title, v.channel)) }
+            val qs = if (foreign) listOf("top hits official music video", "best pop songs official video", "rock hits official music video")
+                else listOf("polskie hity teledysk", "polskie piosenki official video", "polskie przeboje teledysk")
+            styleSources += Source(c.origin.label, !hasSeeds, null, accept, (if (salt == 0) qs else qs.shuffled(rnd)).map { qq -> suspend { videos(qq) } })
         }
         val first = artistSources + trackSources + styleSources
         val relatedPlan = if (discover && hasSeeds) minOf(MAX_RELATED, artists.size * (if (c.discoveryRatio == DiscoveryRatio.DISCOVERY) 2 else 1) + seeds.size) else 0
@@ -310,11 +352,20 @@ object StubePlaylistGeneratorEngine {
         val tick = { onProgress(done.incrementAndGet().coerceAtMost(total), total) }
         run(first, gate, tick)
 
+        // (7.35) pochodzenie w propozycjach „podobne do…”: polskie – utwór rozpoznany jako polski albo wykonawca z polskich wyników
+        // etapu 1; zagraniczne – bez rozpoznanych jako polskie
+        val polishArtists: Set<String> = if (c.origin == TrackOrigin.POLISH) styleSources.flatMap { s -> s.items.map { artistOf(it) } }.toHashSet() else emptySet()
+        val originOk = { v: YtVideo -> when (c.origin) {
+            TrackOrigin.MIXED -> true
+            TrackOrigin.FOREIGN -> !looksPolish(v.title, v.channel)
+            TrackOrigin.POLISH -> looksPolish(v.title, v.channel) || artistOf(v) in polishArtists
+        } }
+
         // --- etap 2: podobni wykonawcy – propozycje po utworach wskazanych artystów i po utworach bazowych ---
         val relatedSources = ArrayList<Source>()
         if (relatedPlan > 0) {
             val accept = { v: YtVideo ->
-                usable(v) && StubeMixes.isTrack(v) && (!studio || !isNonStudio(v.title)) &&
+                usable(v) && StubeMixes.isTrack(v) && (!studio || !isNonStudio(v.title)) && originOk(v) &&
                     norm(v.title + " " + v.channel).let { hay -> seedArtistKeys.none { hay.contains(it) } }
             }
             val perArtist = if (c.discoveryRatio == DiscoveryRatio.DISCOVERY) 2 else 1

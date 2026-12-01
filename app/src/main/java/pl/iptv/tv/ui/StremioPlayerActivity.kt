@@ -70,6 +70,10 @@ class StremioPlayerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_TYPE = "type"; const val EXTRA_META = "meta"; const val EXTRA_NAME = "name"; const val EXTRA_POSTER = "poster"
         const val EXTRA_VIDEO = "video"; const val EXTRA_LABEL = "label"; const val EXTRA_STREAM = "stream"
+        /** (7.36) Otwarcie z odtwarzacza LibVLC („Odtwórz w Media3”) – bez ponownego przekazania do LibVLC. */
+        const val EXTRA_FORCE_MEDIA3 = "force_media3"
+        /** (7.37) Pozycja menu napisów: ponowne zapytanie wtyczek (bez pamięci wyników). */
+        const val SUBS_SEARCH_AGAIN = "⟳ Szukaj napisów ponownie"
         /** (v2) Odstęp pływających pigułek i panelu od krawędzi; tag pigułki jakości (testy). */
         const val V2_MARGIN_DP = 20; const val V2_QUALITY_TAG = "stremio_v2_quality"
         /** (v2) Szkło pigułek tytułu i jakości: `#0C1426` 55 %. */
@@ -190,7 +194,7 @@ class StremioPlayerActivity : AppCompatActivity() {
             val vid = target.videoId.ifBlank { metaId }
             val streamType = if (type == "series") "series" else type
             val addons = pl.iptv.tv.data.AddonSearchRules.searchable(StremioStore.enabledAddons()).filter { it.supports("stream", streamType, vid) }
-            var all = kotlinx.coroutines.withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { StremioApi.collectStreams(addons, streamType, vid) }.orEmpty()
+            var all = pl.iptv.tv.data.AddonSearchRules.filter(kotlinx.coroutines.withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { StremioApi.collectStreams(addons, streamType, vid) }.orEmpty())
             var pick = StremioStreams.pickResume(p?.addonUrl.orEmpty(), p?.bingeGroup.orEmpty(), p?.quality.orEmpty(), all)
             if (pick == null && all.any { it.kind == StremioStream.Kind.TORRENT }) {
                 val server = pl.iptv.tv.data.TorrentStreams.find()
@@ -611,7 +615,11 @@ class StremioPlayerActivity : AppCompatActivity() {
     // ---------------- odtwarzanie ----------------
 
     /** Etap dekodowania ([StremioDecoders]): po błędzie dekodera jedna próba w trybie programowym, potem okno z wyborem. */
-    var decoderStage = StremioDecoders.Stage.NORMAL; private set
+    var decoderStage = startStage(); private set
+    /** (7.35) Etap startowy wg Ustawienia Stremio → Silnik odtwarzacza: tryb zgodności = od razu dekodery programowe / FFmpeg. */
+    private fun startStage() = if (Prefs.stremioPlayerKind == StremioSettingsUi.ENGINE_SOFTWARE) StremioDecoders.Stage.SAFE else StremioDecoders.Stage.NORMAL
+    /** Źródło, dla którego już otwarto odtwarzacz zewnętrzny (silnik „zewnętrzny”) – bez pętli przy braku aplikacji. */
+    private var externalTriedFor: String? = null
     /** Opis błędu pokazany w oknie awaryjnym (testy); null – brak. */
     var failure: String? = null; private set
     private var failureDialog: androidx.appcompat.app.AlertDialog? = null
@@ -676,6 +684,25 @@ class StremioPlayerActivity : AppCompatActivity() {
 
     /** [atMs] ≥ 0 – start od tej pozycji (ponowienie po błędzie dekodera), bez wznawiania z historii. */
     private fun start(resume: Boolean, atMs: Long = -1) {
+        // (7.36) silnik „LibVLC”: źródło przekazane do odtwarzacza LibVLC (ten ekran się zamyka); brak biblioteki – Media3
+        if (Prefs.stremioPlayerKind == StremioSettingsUi.ENGINE_VLC && !intent.getBooleanExtra(EXTRA_FORCE_MEDIA3, false) &&
+            !CastHub.isCasting(CastHub.Kind.STREMIO) && PlaybackEngines.libVlc.available && stream.kind == StremioStream.Kind.HTTP) {
+            startActivity(StremioVlcPlayerActivity.intent(this, intent, stream, videoId, label, atMs))
+            finish(); return
+        }
+        // (7.35) silnik „Odtwarzacz zewnętrzny”: źródło od razu w wybranej aplikacji (pozycja z historii); bez aplikacji – Media3
+        if (Prefs.stremioPlayerKind == StremioSettingsUi.ENGINE_EXTERNAL && externalTriedFor != stream.key && !CastHub.isCasting(CastHub.Kind.STREMIO)) {
+            externalTriedFor = stream.key
+            val view = StremioDecoders.externalView(stream.url, intent.getStringExtra(EXTRA_NAME).orEmpty(), 0, stream.headers)
+            if (packageManager.queryIntentActivities(view, 0).isNotEmpty()) {
+                lifecycleScope.launch {
+                    val pos = if (atMs >= 0) atMs else StremioStore.progressOf(metaId)?.takeIf { it.videoId == videoId && !it.finished }?.positionMs ?: 0L
+                    if (!isFinishing) openExternal(pos)
+                }
+                return
+            }
+            I18n.makeToast(this, "Brak zewnętrznego odtwarzacza – odtwarzam wbudowanym", Toast.LENGTH_LONG).show()
+        }
         releasePlayer()
         titleView.text = intent.getStringExtra(EXTRA_NAME).orEmpty() + (if (label.isNotBlank()) "  ·  $label" else "")
         externalSub = null; lines = emptyList(); addonSubs = stream.subtitles.filter(::usableSub); subView.setCues(emptyList())
@@ -965,17 +992,11 @@ class StremioPlayerActivity : AppCompatActivity() {
         p.trackSelectionParameters = b.build()
     }
 
-    private suspend fun loadAddonSubs() {
-        val addons = StremioStore.enabledAddons().filter { it.supports("subtitles", type, videoId) }
-        // (7.8) wtyczki napisów równolegle, z limitem czasu (jedna wolna nie wstrzymuje reszty)
-        val vid = videoId; val fn = stream.filename; val vs = stream.videoSize
-        val got = kotlinx.coroutines.coroutineScope {
-            addons.map { a -> async(Dispatchers.Default) {
-                try { kotlinx.coroutines.withTimeoutOrNull(StremioApi.STREAMS_TIMEOUT_MS) { StremioApi.subtitles(a, type, vid, fn, vs) }.orEmpty() }
-                catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { emptyList() }
-            } }.map { it.await() }.flatten()
-        }
-        addonSubs = (stream.subtitles + got).distinctBy { it.url }.filter(::usableSub)
+    private suspend fun loadAddonSubs(fresh: Boolean = false) {
+        // (7.37) wspólne wyszukiwanie ([pl.iptv.tv.data.StremioSubSearch]): każda wtyczka z danymi pliku, a przy braku wyniku – bez
+        // nich; ponowienie po błędzie; pamięć wyników; kolejność: polskie, zapamiętany język, angielskie
+        val found = pl.iptv.tv.data.StremioSubSearch.search(type, metaId, videoId, stream, fresh)
+        addonSubs = pl.iptv.tv.data.StremioSubSearch.rank(found, Prefs.stremioSubLang)
         // (7.4) zawsze polskie (wytyczne): od razu, gdy plik nie ma własnych polskich napisów ani polskiego dźwięku. Dawniej prefiks
         // „po” z zapamiętanego języka trafiał też w portugalskie („por”), a wbudowane „pl” nie były rozpoznawane
         if (externalSub == null && !subsOff && polishAudio != true && !langManual) addonSubs.firstOrNull { StremioDecoders.isPolishSubtitle(it.lang) }?.let { s ->
@@ -985,15 +1006,23 @@ class StremioPlayerActivity : AppCompatActivity() {
         addonSubsLoaded = true; englishFallback()
     }
 
+    /** Klatkaż filmu (napisy liczone w klatkach – MicroDVD); 0 – nieznany. */
+    private fun videoFps(): Float = player?.videoFormat?.frameRate?.takeIf { it > 1f } ?: 0f
+
     fun selectExternal(s: StremioSubtitle, quiet: Boolean = false) {
         lifecycleScope.launch {
-            runCatching { StremioSubs.parse(StremioApi.subtitleText(s.url)) }.onSuccess { l ->
-                lines = l; externalSub = s; subsOff = false
+            // (7.37) nieudane wczytanie (pusty / uszkodzony plik, błąd serwera) – następne napisy tego samego języka, bez komunikatu
+            // błędu po pierwszej próbie (dawniej film zostawał bez napisów, choć kolejne na liście działały)
+            val got = runCatching { pl.iptv.tv.data.StremioSubSearch.loadFirstWorking(pl.iptv.tv.data.StremioSubSearch.sameLanguage(addonSubs, s), videoFps()) }.getOrNull()
+            if (got != null) {
+                val (used, l) = got
+                lines = l; externalSub = used; subsOff = false
                 player?.let { p -> p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build() }
                 // ręczny wybór zapamiętany tylko do kolejności w menu; automat i tak zawsze szuka polskich
-                if (!quiet) Prefs.stremioSubLang = s.lang.ifBlank { Prefs.stremioSubLang }
-                if (!quiet) I18n.makeToast(this@StremioPlayerActivity, "Napisy: ${StremioSubs.langName(s.lang)} (${s.addon})", Toast.LENGTH_SHORT).show()
-            }.onFailure { if (!quiet) I18n.makeToast(this@StremioPlayerActivity, "Nie udało się wczytać napisów: ${it.message}", Toast.LENGTH_LONG).show() }
+                if (!quiet) Prefs.stremioSubLang = used.lang.ifBlank { Prefs.stremioSubLang }
+                if (!quiet) I18n.makeToast(this@StremioPlayerActivity, "Napisy: ${StremioSubs.langName(used.lang)} (${used.addon})" +
+                    (if (used.url != s.url) " – poprzednie nie wczytały się" else ""), Toast.LENGTH_SHORT).show()
+            } else if (!quiet) I18n.makeToast(this@StremioPlayerActivity, "Nie udało się wczytać napisów (${StremioSubs.langName(s.lang)}) – spróbuj innych z listy", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1012,18 +1041,20 @@ class StremioPlayerActivity : AppCompatActivity() {
                     .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
             }
         }
-        addonSubs.sortedWith(compareBy({ !StremioDecoders.isPolishSubtitle(it.lang) }, { it.lang != Prefs.stremioSubLang }, { it.lang })).forEach { s ->
-            items += (if (externalSub?.url == s.url) "✔ " else "") + "${StremioSubs.langName(s.lang)}  ·  ${s.addon}" to { langManual = true; selectExternal(s) }
+        // numer w obrębie języka i wtyczki – kilka wersji tych samych napisów da się odróżnić
+        val seen = HashMap<String, Int>()
+        pl.iptv.tv.data.StremioSubSearch.rank(addonSubs, Prefs.stremioSubLang).forEach { s ->
+            val k = s.lang.lowercase() + "|" + s.addon; val no = (seen[k] ?: 0) + 1; seen[k] = no
+            items += (if (externalSub?.url == s.url) "✔ " else "") + "${StremioSubs.langName(s.lang)}${if (no > 1) " ($no)" else ""}  ·  ${s.addon}" to { langManual = true; selectExternal(s) }
         }
+        items += SUBS_SEARCH_AGAIN to { I18n.makeToast(this, "Szukanie napisów…", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch { runCatching { loadAddonSubs(fresh = true) }; if (!isFinishing) subtitlesMenu() }; Unit }
         if (addonSubs.isEmpty() && embedded.isEmpty()) items += "Brak napisów (włącz wtyczkę napisów, np. OpenSubtitles)" to {}
         Dialogs.menu(this, "Napisy", items)
     }
 
     /** (v2) Napisy z wtyczki nadające się do wyboru – bez komunikatów błędów wtyczek udających język („[❌] … Failed to …”). */
-    fun usableSub(s: pl.iptv.tv.data.StremioSubtitle): Boolean {
-        val l = s.lang.trim()
-        return s.url.isNotBlank() && l.length <= SUB_LANG_MAX && "❌" !in l && !l.contains("fail", true) && !l.contains("error", true)
-    }
+    fun usableSub(s: pl.iptv.tv.data.StremioSubtitle): Boolean = pl.iptv.tv.data.StremioSubSearch.usable(s)
     val SUB_LANG_MAX = 32
 
     /** Przesuwa napisy o [deltaMs] (dodatnie – później). */
@@ -1272,7 +1303,7 @@ class StremioPlayerActivity : AppCompatActivity() {
             val server = if (prev.infoHash.isNotBlank()) pl.iptv.tv.data.TorrentStreams.find() else null
             // (7.8) najpierw ta sama wtyczka (jak w Stremio – grupa bingeGroup), dalej inne włączone wtyczki; poza głównym wątkiem, z limitem czasu
             val addons = pl.iptv.tv.data.AddonSearchRules.searchable(StremioStore.enabledAddons()).filter { it.supports("stream", type, n.id) }.sortedBy { it.transportUrl != prev.addonUrl }
-            val all = kotlinx.coroutines.withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { StremioApi.collectStreams(addons, type, n.id) }.orEmpty()
+            val all = pl.iptv.tv.data.AddonSearchRules.filter(kotlinx.coroutines.withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { StremioApi.collectStreams(addons, type, n.id) }.orEmpty())
                 .map { if (server != null && it.kind == pl.iptv.tv.data.StremioStream.Kind.TORRENT) pl.iptv.tv.data.TorrentStreams.asHttp(it, server) else it }
             val pick = StremioStreams.pickResume(prev.addonUrl, prev.bingeGroup, prev.quality, all)
             nextLoading = false
@@ -1286,7 +1317,7 @@ class StremioPlayerActivity : AppCompatActivity() {
             stream = pick; videoId = n.id; label = n.label; nextCard.visibility = View.GONE
             nextReached = false; nextDismissed = false; creditsStartMs = -1      // nowy odcinek – próg okienka liczony od nowa
             playedMs = 0; watchedMarked = false; sidePanel?.close()
-            decoderStage = StremioDecoders.Stage.NORMAL; failure = null; forceVideo = false   // nowe źródło – znowu od dekoderów sprzętowych
+            decoderStage = startStage(); failure = null; forceVideo = false   // nowe źródło – znowu od dekoderów sprzętowych
             intent.putExtra(EXTRA_STREAM, pick.toJson().toString()).putExtra(EXTRA_VIDEO, n.id).putExtra(EXTRA_LABEL, n.label)
             I18n.makeToast(this@StremioPlayerActivity, "Następny odcinek: ${n.label}", Toast.LENGTH_SHORT).show()
             startChecked(resume = false)

@@ -153,6 +153,9 @@ data class StremioStream(
     // (7.8) wyrażenia regularne raz na źródło (dawniej przy każdym odczycie – sortowanie setek źródeł na głównym wątku blokowało aplikację)
     val quality: String by lazy(LazyThreadSafetyMode.PUBLICATION) { StremioStreams.quality(text) }
     val hdr: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) { StremioStreams.hdr(text) }
+    /** (7.35) Kodek obrazu i rodzaje dźwięku z opisu źródła (klucze [AddonSearchRules.CODECS] / [AddonSearchRules.AUDIO]). */
+    val codec: String by lazy(LazyThreadSafetyMode.PUBLICATION) { StremioStreams.codec(text) }
+    val audioTypes: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) { StremioStreams.audioTypes(text) }
     /** (7.34) Źródło już pobrane w chmurze debrid (start od razu) – [StremioStreams.debridCached]; liczone raz. */
     private val debridCached: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) { StremioStreams.debridCached(name, title, description) }
     fun isDebridCached(): Boolean = debridCached
@@ -211,7 +214,31 @@ object StremioStreams {
         }
     }
 
+    private val RX_HEVC = Regex("""(?i)\b(hevc|[hx] ?\.?265)\b""")
+    private val RX_H264 = Regex("""(?i)\b(avc|[hx] ?\.?264)\b""")
+    private val RX_AV1 = Regex("""(?i)\bav1\b""")
+    /** (7.35) Kodek obrazu z opisu źródła: „hevc”, „h264”, „av1” albo „other” (nieokreślony / inny). */
+    fun codec(t: String): String = when {
+        RX_AV1.containsMatchIn(t) -> "av1"; RX_HEVC.containsMatchIn(t) -> "hevc"; RX_H264.containsMatchIn(t) -> "h264"; else -> "other"
+    }
+
+    private val RX_ATMOS = Regex("""(?i)\batmos\b""")
+    private val RX_TRUEHD = Regex("""(?i)\btrue ?hd\b""")
+    private val RX_DTS = Regex("""(?i)\bdts\b""")
+    private val RX_DOLBY = Regex("""(?i)\b(e-?ac-?3|ac-?3|ddp?|dolby digital|ddp? ?[257]\.[01])\b|\bdd\+""")
+    private val RX_AAC = Regex("""(?i)\b(aac|he-aac)\b""")
+    /** (7.35) Rodzaje dźwięku z opisu źródła (może być kilka); bez oznaczeń – „other”. */
+    fun audioTypes(t: String): List<String> = buildList {
+        if (RX_ATMOS.containsMatchIn(t)) add("atmos")
+        if (RX_TRUEHD.containsMatchIn(t)) add("truehd")
+        if (RX_DTS.containsMatchIn(t)) add("dts")
+        if (RX_DOLBY.containsMatchIn(t)) add("dolby")
+        if (RX_AAC.containsMatchIn(t)) add("aac")
+        if (isEmpty()) add("other")
+    }
+
     fun hdr(t: String): List<String> = buildList {
+
         if (Regex("(?i)\\b(dv|dovi|dolby ?vision)\\b").containsMatchIn(t)) add("DV")
         if (Regex("(?i)hdr10\\+|hdr10plus").containsMatchIn(t)) add("HDR10+")
         else if (Regex("(?i)\\bhdr(10)?\\b").containsMatchIn(t)) add("HDR")
@@ -638,6 +665,9 @@ object StremioApi {
     }
 
     fun decode(b: ByteArray): String {
+        // (7.37) UTF-16 ze znacznikiem BOM (część napisów z programów Windows)
+        if (b.size >= 2 && ((b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte()) || (b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte())))
+            return String(b, Charsets.UTF_16).removePrefix("﻿")
         val dec = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
         return runCatching { dec.decode(java.nio.ByteBuffer.wrap(b)).toString() }.getOrElse { String(b, charset("windows-1250")) }.removePrefix("﻿")
     }

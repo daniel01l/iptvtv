@@ -36,6 +36,8 @@ class PlayerIcon(private val kind: String, private val tint: ColorStateList = Co
         const val NEWS = "news"; const val TRENDING = "trending"; const val SPORT = "sport"; const val KIDS = "kids"; const val HEADLINES = "headlines"; const val GAMES = "games"
         // (7.17) wyszukiwanie głosowe
         const val MIC = "mic"
+        /** (7.35) Zębatka – „Ustawienia Stremio” w pasku Stremio i w menedżerze wtyczek. */
+        const val SETTINGS = "settings"
         // (7.20) „Do obejrzenia” (odpowiedniki BookmarkAdd / BookmarkAdded)
         const val BOOKMARK_ADD = "bookmark_add"; const val BOOKMARK_ADDED = "bookmark_added"
         // (7.22) odtwarzacz w pionie: obrót do pełnego ekranu (poziomo)
@@ -45,7 +47,7 @@ class PlayerIcon(private val kind: String, private val tint: ColorStateList = Co
         // (v2) STube – tryb muzyczny w pionie: wstecz, udostępnij, wyciszenie
         const val BACK = "back"; const val SHARE = "share"; const val MUTE = "mute"
         val ALL = listOf(SPEED, QUALITY, AUDIO, CC, EQ, CHAPTERS, QUEUE, PIP, AUTOPLAY, NEXT, DELAY, STYLE, ASPECT, INFO, RELATED,
-            PLAY, PAUSE, PREV, REW, FWD, AUDIO_ONLY, SHUFFLE, REPEAT, REPEAT_ONE, LYRICS, VIDEO, MUSIC, STOP, SEARCH, HOME, PHONE, REFRESH, CLOSE, USER, NEWS, TRENDING, SPORT, KIDS, HEADLINES, GAMES, PLUG, CINEMA, CHECK, STAR, TVSET, FILM, EYE, PLUS, EDIT, MIC, BOOKMARK_ADD, BOOKMARK_ADDED, ROTATE, CAST, CAST_ON, BACK, SHARE, MUTE)
+            PLAY, PAUSE, PREV, REW, FWD, AUDIO_ONLY, SHUFFLE, REPEAT, REPEAT_ONE, LYRICS, VIDEO, MUSIC, STOP, SEARCH, HOME, PHONE, REFRESH, CLOSE, USER, NEWS, TRENDING, SPORT, KIDS, HEADLINES, GAMES, PLUG, CINEMA, CHECK, STAR, TVSET, FILM, EYE, PLUS, EDIT, MIC, BOOKMARK_ADD, BOOKMARK_ADDED, ROTATE, CAST, CAST_ON, BACK, SHARE, MUTE, SETTINGS)
     }
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
@@ -141,6 +143,9 @@ class PlayerIcon(private val kind: String, private val tint: ColorStateList = Co
             STAR -> { path.reset(); for (i in 0 until 10) { val a = Math.toRadians(-90.0 + i * 36.0); val rr = if (i % 2 == 0) 0.42f else 0.18f; val px = x(0.5f) + Math.cos(a).toFloat() * s * rr; val py = y(0.54f) + Math.sin(a).toFloat() * s * rr; if (i == 0) path.moveTo(px, py) else path.lineTo(px, py) }; path.close(); c.drawPath(path, p) }
             TVSET -> { rect(0.08f, 0.26f, 0.92f, 0.78f, 0.08f); line(0.34f, 0.9f, 0.66f, 0.9f); line(0.36f, 0.1f, 0.5f, 0.26f); line(0.64f, 0.1f, 0.5f, 0.26f) }
             FILM -> { rect(0.16f, 0.1f, 0.84f, 0.9f, 0.06f); line(0.34f, 0.1f, 0.34f, 0.9f); line(0.66f, 0.1f, 0.66f, 0.9f); line(0.16f, 0.34f, 0.34f, 0.34f); line(0.16f, 0.5f, 0.34f, 0.5f); line(0.16f, 0.66f, 0.34f, 0.66f); line(0.66f, 0.34f, 0.84f, 0.34f); line(0.66f, 0.5f, 0.84f, 0.5f); line(0.66f, 0.66f, 0.84f, 0.66f) }
+            SETTINGS -> { c.drawCircle(x(0.5f), y(0.5f), s * 0.14f, p); c.drawCircle(x(0.5f), y(0.5f), s * 0.3f, p)
+                for (i in 0 until 8) { val an = Math.toRadians(i * 45.0); val cx = Math.cos(an).toFloat(); val sy = Math.sin(an).toFloat()
+                    line(0.5f + cx * 0.3f, 0.5f + sy * 0.3f, 0.5f + cx * 0.44f, 0.5f + sy * 0.44f) } }
             EYE -> { r.set(x(0.06f), y(0.26f), x(0.94f), y(0.74f)); c.drawOval(r, p); c.drawCircle(x(0.5f), y(0.5f), s * 0.12f, f) }
             PLUS -> { line(0.5f, 0.18f, 0.5f, 0.82f); line(0.18f, 0.5f, 0.82f, 0.5f) }
             // zakładka (wstążka z wcięciem u dołu): pusta z „+” / wypełniona z „✓”

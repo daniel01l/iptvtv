@@ -41,7 +41,7 @@ class V717PerfTest {
     }
 
     @Test fun liveBufferStartsFastAndFitsDeviceMemory() {
-        assertEquals(1_000, Playback.LIVE_START_BUFFER_MS)
+        assertEquals(500, Playback.LIVE_START_BUFFER_MS)
         assertEquals(2_000, Playback.LIVE_REBUFFER_MS)
         val gb = 1024L * 1024 * 1024
         assertTrue(Playback.isLowRam(2 * gb))

@@ -332,6 +332,8 @@ class StremioAddonAdapter(var items: List<Pair<StremioAddon, Boolean>>, private 
                           /** (7.34) OK na wtyczce – okno ustawień (reguły źródeł); null – OK przełącza włączenie jak dawniej. */
                           private val onConfig: ((StremioAddon) -> Unit)? = null) : RecyclerView.Adapter<StremioAddonAdapter.VH>() {
     class VH(val root: LinearLayout, val name: TextView, val desc: TextView, val state: TextView, val chips: LinearLayout) : RecyclerView.ViewHolder(root)
+    /** (7.35) Wąski ekran (telefon pionowo): sam przełącznik bez podpisu „Włączona”, mniejsze odstępy, opis w jednej linii. */
+    var compact = false
 
     /**
      * (7.34) Pigułka reguły źródeł w wierszu wtyczki – kolory z aktywnego motywu (v2: pierścień #38BDF8, inne: akcent motywu),
@@ -351,12 +353,12 @@ class StremioAddonAdapter(var items: List<Pair<StremioAddon, Boolean>>, private 
         val c = parent.context
         val root = LinearLayout(c).apply {
             orientation = LinearLayout.HORIZONTAL; tag = "item"; isFocusable = true; isClickable = true; gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(18), Ui.dp(12), Ui.dp(18), Ui.dp(12))
+            if (compact) setPadding(Ui.dp(12), Ui.dp(10), Ui.dp(10), Ui.dp(10)) else setPadding(Ui.dp(18), Ui.dp(12), Ui.dp(18), Ui.dp(12))
             layoutParams = RecyclerView.LayoutParams(-1, -2).apply { bottomMargin = Ui.dp(6) }
         }
         val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
-        val name = StremioUi.text(c, size = 18f, bold = true, lines = 1)
-        val desc = StremioUi.text(c, size = 13f, tag2 = "text2", lines = 2)
+        val name = StremioUi.text(c, size = if (compact) 16f else 18f, bold = true, lines = 1)
+        val desc = StremioUi.text(c, size = 13f, tag2 = "text2", lines = if (compact) 1 else 2)
         col.addView(name); col.addView(desc)
         val chips = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(6), 0, 0); visibility = View.GONE }
         col.addView(android.widget.HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; isFocusable = false; addView(chips) })
@@ -380,11 +382,12 @@ class StremioAddonAdapter(var items: List<Pair<StremioAddon, Boolean>>, private 
         val obsidian = pl.iptv.tv.ui.theme.ObsidianViews.active
         if (obsidian) {
             // przełącznik „switch” po prawej
-            h.state.text = if (on) "Włączona" else "Wyłączona"
+            h.state.text = if (compact) "" else if (on) "Włączona" else "Wyłączona"
+            h.state.contentDescription = if (on) "Włączona" else "Wyłączona"
             h.state.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, pl.iptv.tv.ui.theme.ObsidianViews.Switch(on), null)
-            h.state.compoundDrawablePadding = Ui.dp(12)
+            h.state.compoundDrawablePadding = if (compact) 0 else Ui.dp(12)
         } else {
-            h.state.text = if (on) "✔ Włączona" else "✖ Wyłączona"
+            h.state.text = if (compact) (if (on) "✔" else "✖") else if (on) "✔ Włączona" else "✖ Wyłączona"
             h.state.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null)
         }
         h.state.alpha = if (on) 1f else 0.6f
@@ -399,6 +402,10 @@ class StremioAddonAdapter(var items: List<Pair<StremioAddon, Boolean>>, private 
                 add((if (r.enabled) "Źródła: wł." else "Źródła: wył.") to r.enabled)
                 if (r.priorityIndex != R.NO_PRIORITY) add("Kolejność: ${r.priorityIndex + 1}" to true)
                 R.RESOLUTIONS.forEach { add(R.label(it) to (it in r.allowedResolutions)) }
+                // (7.35) filtry rodzaju źródeł / kodeków / dźwięku – pigułka tylko, gdy coś jest ograniczone
+                if (r.kinds.size < R.KINDS.size) add("Rodzaj: ${R.summary(R.KINDS, r.kinds, R::kindLabel)}" to true)
+                if (r.codecs.size < R.CODECS.size) add("Kodeki: ${R.summary(R.CODECS, r.codecs, R::codecLabel)}" to true)
+                if (r.audio.size < R.AUDIO.size) add("Dźwięk: ${R.summary(R.AUDIO, r.audio, R::audioLabel)}" to true)
                 add("Limit: ${R.limitLabel(r.maxResultsPerResolution)}" to true)
             }
             labels.forEach { (t, on2) -> h.chips.addView(chip(h, t, on2 && r.enabled || t.startsWith("Źródła") && on2),

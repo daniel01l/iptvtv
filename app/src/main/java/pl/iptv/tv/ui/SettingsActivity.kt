@@ -241,7 +241,9 @@ class SettingsActivity : BaseActivity() {
         if (tab !in TAB_NAMES.indices) tab = 0
         seenEngine = EngineConfigRepository.current.global
         val focusKey = key ?: if (keepFocus) currentKey() else null
-        buildNow(focusKey)
+        // (7.35) przebudowa z zachowaniem kursora (przełącznik, wybór): bez chwilowego przeskoku zaznaczenia na kartę i z powrotem
+        if (focusKey != null) Ui.keepFocus(this) { buildNow(null); (findByKey(container, focusKey) ?: findByKey(sticky, focusKey)) ?: tabs.getOrNull(tab) }
+        else buildNow(null)
     }
 
     private fun currentKey(): Any? = (generateSequence(container.findFocus() ?: sticky.findFocus()) { it.parent as? View }
@@ -256,7 +258,7 @@ class SettingsActivity : BaseActivity() {
         tabStrip?.let { hs -> tabs.getOrNull(tab)?.let { t -> hs.post { hs.smoothScrollTo((t.left - Ui.dp(24)).coerceAtLeast(0), 0) } } }
         when (tab) {
             0 -> buildLists(); 1 -> buildLook(); 2 -> buildMenuChannels(); 3 -> buildPlayback(); 4 -> buildProgramTv(); 5 -> buildCatchup()
-            6 -> buildParental(); 7 -> buildRecording(); 8 -> buildScores(); 9 -> buildRemoteKeys(); YOUTUBE_TAB -> buildYouTube(); else -> buildSystem()
+            6 -> buildParental(); 7 -> buildRecording(); 8 -> buildScores(); 9 -> buildRemoteKeys(); YOUTUBE_TAB -> buildYouTube(); STREMIO_TAB -> buildStremio(); else -> buildSystem()
         }
         section = null
         saveButton()
@@ -279,7 +281,25 @@ class SettingsActivity : BaseActivity() {
         return null
     }
 
+    /**
+     * (7.35) Karta „Stremio”: pozycje z [StremioSettingsUi.items] (silnik odtwarzacza, napisy, wtyczki i źródła, Top 10, rekomendacje,
+     * VOD) – ta sama lista i te same wartości co okno „Ustawienia Stremio” otwierane z paska Stremio.
+     */
+    private fun buildStremio() {
+        StremioSettingsUi.items(this).forEach { it ->
+            when (it) {
+                is StremioSettingsUi.Item.Header -> header(it.title)
+                is StremioSettingsUi.Item.Note -> note(it.text)
+                is StremioSettingsUi.Item.Toggle -> toggle(it.title, it.get) { v -> it.set(v) }
+                is StremioSettingsUi.Item.Choice -> choice(it.title, it.options, it.get, look = false, descriptions = it.descriptions) { i -> it.set(i) }
+                is StremioSettingsUi.Item.Action -> row(it.title, it.value()) { it.run(this) { build(keepFocus = true) } }
+            }
+        }
+        note(TOP10_TREND_NOTE)
+    }
+
     private fun saveButton() {
+
         container.addView(TextView(this).apply {
             text = "Zapisz i zamknij"; textSize = 18f; tag = "item"; isFocusable = true; isClickable = true
             gravity = Gravity.CENTER; setPadding(Ui.dp(20), Ui.dp(14), Ui.dp(20), Ui.dp(14))
@@ -1274,27 +1294,7 @@ class SettingsActivity : BaseActivity() {
         header(VOD_HEADER)
         toggle(VOD_SEPARATE_TOGGLE, { Prefs.vodSeparate }) { Prefs.vodSeparate = it; pl.iptv.tv.data.Repository.reapply() }
         note(VOD_SEPARATE_NOTE)
-        // (7.20) rzędy „Top 10” platform w Stremio; (7.26) z trendów tygodnia, odświeżanie domyślnie co 6 h, zmiana ręczna i pobranie od razu
-        header("Stremio – Top 10")
-        note(TOP10_TREND_NOTE)
-        val T = pl.iptv.tv.data.StremioTop10
-        val hours = T.HOUR_CHOICES
-        fun hLabel(h: Int) = if (h % 24 == 0) (h / 24).let { d -> if (d == 1) "co 1 dzień" else "co $d dni" } + " ($h h)" else "co $h h"
-        choice("Odświeżanie Top 10", hours.map { hLabel(it) }, { hours.indexOf(Prefs.stremioTop10Hours).let { if (it < 0) hours.indexOf(T.DEFAULT_HOURS) else it } }, look = false,
-            descriptions = hours.map { if (it == T.DEFAULT_HOURS) "Zalecane – trendy tygodnia zmieniają się w ciągu dnia" else "" }) { Prefs.stremioTop10Hours = hours[it] }
-        row("Odśwież Top 10 teraz") {
-            if (!pl.iptv.tv.data.StremioTmdb.available) { toast("Top 10 wymaga klucza TMDB (Stremio → ★ Klucz TMDB)"); return@row }
-            T.init(this); toast("Pobieranie Top 10…")
-            lifecycleScope.launch {
-                val changed = runCatching { T.refreshStale(T.rows(null), force = true) }.getOrDefault(emptyList())
-                toast("Top 10 odświeżone (${changed.size} z ${T.rows(null).size} rzędów zmienionych)")
-            }
-        }
-        // (7.22) wybór platform (to samo, co w oknie „Klucz TMDB” w Stremio)
-        if (pl.iptv.tv.data.StremioTmdb.available) row(TmdbKeyUi.PLATFORMS_TITLE, "${T.enabledPlatforms.size} z ${T.PLATFORMS.size}") {
-            TmdbKeyUi.showPlatforms(this) { build(keepFocus = true) }
-        }
-        note("Do 10 platform (Netflix, Max, Disney+, Prime Video, SkyShowtime, Apple TV+, CANAL+, Player, Polsat Box Go, TVP VOD) – osobno filmy i seriale (ranking popularności w Polsce z TMDB). Rzędy wczytują się od razu z pamięci urządzenia, a sieć tylko w tle, gdy minie wybrany czas.")
+        // (7.35) „Stremio – Top 10” przeniesione do karty „Stremio” ([buildStremio])
     }
 
     // ================= System =================
@@ -2209,7 +2209,9 @@ class SettingsActivity : BaseActivity() {
         const val MAX_VIDEO_NOTE = "Ogranicza jakość wybieraną ze strumieni wielojakościowych (HLS / DASH) – mniej danych i lżejszy dekoder. Kanał nadawany tylko w wyższej rozdzielczości gra dalej. Automatyczna – jak dotąd, bez limitu."
         const val AUTO_STUTTER_NOTE = "Gdy obraz wyraźnie klatkuje przez kilka sekund, odtwarzacz automatycznie dostosowuje tryb wyświetlania (bez przełączania kanałów HD/FHD na słaby dekoder programowy). Wyłącz, aby zachować pełną kontrolę ręczną."
         val TAB_NAMES = listOf("Listy", "Wygląd", "Menu i kanały", "Odtwarzanie", "Program TV", "Archiwum (catch-up)", "Kontrola rodzicielska",
-            "Nagrywanie", "Wyniki i pogoda", "Pilot", "System", "Konto YouTube")
+            "Nagrywanie", "Wyniki i pogoda", "Pilot", "System", "Konto YouTube", "Stremio")
+        /** (7.35) Karta „Stremio” (na końcu – numery wcześniejszych kart bez zmian); te same pozycje co okno [StremioSettingsUi.show]. */
+        val STREMIO_TAB = 12
         /** Karta „Konto / Logowanie YouTube” (ostatnia – numery wcześniejszych kart bez zmian). */
         val YOUTUBE_TAB = 11
         val YT_REGIONS = listOf("PL", "DE", "GB", "US", "UA", "CZ", "SK", "LT")

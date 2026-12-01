@@ -155,7 +155,7 @@ class Media3Engine(private val a: Activity) : UnifiedPlayerEngine {
 
 /**
  * (7.29+) Wbudowany LibVLC 3.6: własny `VLCVideoLayout` wstawiany w miejsce obrazu Media3 (pod nakładki HUD / OSD / panele),
- * nagłówki kanału (User-Agent, Referer), bufor sieci [CACHING_MS] i stały zegar (bez skoków), usuwanie przeplotu (yadif – płynne 50 kl/s na kanałach
+ * nagłówki kanału (User-Agent, Referer), bufor sieci [CACHING_MS], usuwanie przeplotu (automatyczne, yadif – płynne 50 kl/s na kanałach
  * sportowych), dekoder HW (`--avcodec-hw=any`) / SW (`none`), opóźnienie dźwięku (`setAudioDelay`), ponowne połączenie po
  * błędzie (Auto-Reconnect, [RECONNECT_MAX] × [RECONNECT_MS]). Brak biblioteki natywnej (np. testy JVM, nieobsługiwane ABI) –
  * [start] zgłasza [onFailure] (kontroler wraca do Media3).
@@ -180,21 +180,25 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
 
     val active get() = player != null
 
+    /**
+     * (7.35) Opcje instancji. Bez `clock-jitter=0` / `clock-synchro=0` z 7.34: zerowy dopuszczalny jitter sprawiał, że przy każdym
+     * spóźnionym PCR (zwykłe na Wi-Fi / u dostawców IPTV) LibVLC resetował zegar – obraz w ogóle nie ruszał albo stał. Zegar i
+     * kompensacja jittera – domyślne. Usuwanie przeplotu automatyczne (−1: tylko materiał z przeplotem; przy dekoderze sprzętowym
+     * MediaCodec wymuszony filtr i tak był odrzucany – przy każdej zmianie formatu od nowa).
+     */
     private fun options(hw: Boolean) = arrayListOf(
-        "--network-caching=$CACHING_MS", "--live-caching=$CACHING_MS", "--clock-synchro=0", "--clock-jitter=0",
-        "--deinterlace=1", "--deinterlace-mode=yadif",
+        "--network-caching=$CACHING_MS", "--live-caching=$CACHING_MS",
+        "--deinterlace=-1", "--deinterlace-mode=yadif",
         if (hw) "--avcodec-hw=any" else "--avcodec-hw=none", "--http-reconnect", "--no-stats",
+        "--no-video-title-show", "--no-sub-autodetect-file",
     )
 
-    /**
-     * Opcje strumienia na obiekcie `Media` (demuxer sieciowy czyta je stąd, nie z instancji) – przed `mp.media = m`.
-     * Zapas [CACHING_MS] – chwilowe wahania serwera nie opróżniają bufora; `clock-synchro=0` + `clock-jitter=0` – bez
-     * resetu zegara i skoku obrazu o 2–3 s po mikro-buforowaniu. `drop-late-frames` / `skip-frames` – domyślne (niewymuszane).
-     */
-    private fun mediaOptions() = listOf(
-        ":network-caching=$CACHING_MS", ":live-caching=$CACHING_MS", ":clock-synchro=0", ":clock-jitter=0",
-        ":http-reconnect", ":deinterlace=1", ":deinterlace-mode=yadif",
-    )
+    /** Opcje strumienia na obiekcie `Media` (demuxer sieciowy czyta je stąd, nie z instancji) – przed `mp.media = m`. */
+    private fun mediaOptions() = listOf(":network-caching=$CACHING_MS", ":live-caching=$CACHING_MS", ":http-reconnect")
+
+    /** Numer ostatniego żądania startu – starsze (szybkie przełączanie kanałów) są pomijane na wątku sterującym. */
+    @Volatile private var generation = 0
+    private val lock = Any()
 
     override fun start(ch: Channel, url: String, cfg: EffectivePlaybackConfig) {
         main.removeCallbacks(reconnect)
@@ -202,7 +206,7 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
         last = Triple(ch, url, cfg); fpsReported = false
         try {
             // inny tryb dekodera – nowa instancja LibVLC (opcje instancji stałe)
-            if (libHw != cfg.hwDecoder) releaseNative()
+            if (libHw != cfg.hwDecoder) synchronized(lock) { releaseNative() }
             val lib = libVlc ?: org.videolan.libvlc.LibVLC(a.applicationContext, options(cfg.hwDecoder)).also { libVlc = it; libHw = cfg.hwDecoder }
             val lay = layout ?: org.videolan.libvlc.util.VLCVideoLayout(a).also { v ->
                 layout = v; v.isFocusable = false; v.tag = VLC_VIEW_TAG
@@ -213,19 +217,32 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
                 p.attachViews(lay, null, false, false)
                 p.setEventListener { e -> onEvent(p, e) }
             }
-            // (7.33) inny kanał: najpierw zatrzymanie poprzedniego strumienia (połączenie zamknięte), potem nowy – dostawcy z
-            // limitem jednego połączenia wstrzymywali nowy kanał, gdy stary jeszcze trwał (start po kilku sekundach zamiast od razu)
-            if (playingUrl != null && playingUrl != url) runCatching { mp.stop() }
-            playingUrl = url
-            val m = org.videolan.libvlc.Media(lib, Uri.parse(url))
             val ua = ch.userAgent.ifBlank { pl.iptv.tv.data.Repository.userAgent }
-            m.addOption(":http-user-agent=$ua")
-            if (ch.referrer.isNotBlank()) m.addOption(":http-referrer=${ch.referrer}")
-            mediaOptions().forEach { m.addOption(it) }
-            m.setHWDecoderEnabled(cfg.hwDecoder, false)
-            mp.media = m; m.release()
-            mp.setAudioDelay(cfg.audioDelayMs * 1000L)
-            mp.play()
+            val gen = ++generation
+            // (7.35) zatrzymanie poprzedniego strumienia + nowy adres + start poza głównym wątkiem: `stop()` LibVLC czeka na wątek
+            // wejścia (do kilku sekund przy wolnym serwerze) i blokowało interfejs przy każdej zmianie kanału. Kolejność zostaje
+            // (najpierw stop – dostawcy z limitem jednego połączenia, 7.33), a przy szybkim przełączaniu wykonywane jest tylko
+            // ostatnie żądanie (starsze pomijane po numerze).
+            control.post {
+                synchronized(lock) {
+                    if (gen != generation || player !== mp) return@synchronized
+                    try {
+                        if (playingUrl != null) runCatching { mp.stop() }
+                        playingUrl = url
+                        val m = org.videolan.libvlc.Media(lib, Uri.parse(url))
+                        m.addOption(":http-user-agent=$ua")
+                        if (ch.referrer.isNotBlank()) m.addOption(":http-referrer=${ch.referrer}")
+                        mediaOptions().forEach { m.addOption(it) }
+                        m.setHWDecoderEnabled(cfg.hwDecoder, false)
+                        mp.media = m; m.release()
+                        mp.setAudioDelay(cfg.audioDelayMs * 1000L)
+                        mp.play()
+                    } catch (t: Throwable) {
+                        android.util.Log.w(TAG, "LibVLC start: ${t.javaClass.simpleName}: ${t.message}")
+                        main.post { if (gen == generation) { release(); onFailure?.invoke(t.message ?: t.javaClass.simpleName) } }
+                    }
+                }
+            }
         } catch (t: Throwable) {
             android.util.Log.w(TAG, "LibVLC niedostępny: ${t.javaClass.simpleName}: ${t.message}")
             release(); onFailure?.invoke(t.message ?: t.javaClass.simpleName)
@@ -234,7 +251,7 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
 
     private fun onEvent(p: org.videolan.libvlc.MediaPlayer, e: org.videolan.libvlc.MediaPlayer.Event) {
         when (e.type) {
-            org.videolan.libvlc.MediaPlayer.Event.Playing -> { reconnects = 0; onPlaying?.invoke() }
+            org.videolan.libvlc.MediaPlayer.Event.Playing -> { reconnects = 0; last?.third?.audioDelayMs?.takeIf { it != 0 }?.let { d -> runCatching { p.setAudioDelay(d * 1000L) } }; onPlaying?.invoke() }
             org.videolan.libvlc.MediaPlayer.Event.Vout -> if (!fpsReported) runCatching {
                 p.currentVideoTrack?.let { t -> if (t.frameRateDen > 0 && t.frameRateNum > 0) { fpsReported = true; onVideoFps?.invoke(t.frameRateNum.toFloat() / t.frameRateDen) } }
             }
@@ -259,14 +276,15 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
     override fun setAudioDelay(ms: Int) { player?.setAudioDelay(ms * 1000L) }
 
     /** Zatrzymanie, odpięcie i zwolnienie odtwarzacza i widoku (instancja LibVLC zostaje do [releaseNative]). */
-    override fun release() {
+    override fun release() { synchronized(lock) {
+        generation++
         main.removeCallbacks(reconnect)
         player?.let { p -> runCatching { p.setEventListener(null) }; runCatching { p.stop() }; runCatching { p.detachViews() }; runCatching { p.release() } }
         player = null
         layout?.let { v -> runCatching { (v.parent as? ViewGroup)?.removeView(v) } }
         layout = null
         releaseNative()
-    }
+    } }
 
     private fun releaseNative() {
         player?.let { p -> runCatching { p.stop() }; runCatching { p.detachViews() }; runCatching { p.release() } }; player = null; playingUrl = null
@@ -277,7 +295,9 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
         const val TAG = "LibVlcEngine"
         const val VLC_VIEW_TAG = "vlc_video_layout"
         /** Bufor sieciowy / strumieni na żywo LibVLC (ms; dawniej 1200 – przycięcia i skoki obrazu przy wahaniach sieci). */
-        const val CACHING_MS = 3000
+        const val CACHING_MS = 1000
+        /** Wspólny wątek sterujący (stop / nowy adres / play) – jedna kolejka dla wszystkich instancji silnika. */
+        private val control: Handler by lazy { Handler(android.os.HandlerThread("VlcControl").apply { start() }.looper) }
         const val RECONNECT_MAX = 3
         const val RECONNECT_MS = 2_000L
     }

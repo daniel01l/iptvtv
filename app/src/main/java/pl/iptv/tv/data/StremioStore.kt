@@ -380,9 +380,67 @@ object StremioSubs {
         } else (m.groupValues[5].toLong() * 60 + m.groupValues[6].toLong()) * 1000 + m.groupValues[7].padEnd(3, '0').toLong()
     }
 
-    fun parse(text: String): List<Line> {
+    /** Domyślny klatkaż dla napisów liczonych w klatkach (MicroDVD), gdy film go nie podaje. */
+    const val DEFAULT_FPS = 23.976f
+    private val MICRODVD = Regex("""^\{(\d+)\}\{(\d*)\}(.*)$""")
+    private val MPL2 = Regex("""^\[(\d+)\]\[(\d*)\](.*)$""")
+    private val TMPLAYER = Regex("""^(\d{1,2}):(\d{2}):(\d{2})[:=](.*)$""")
+    private val TAGS = Regex("""<[^>]+>|\{\\[^}]*\}|\{[a-zA-Z]:[^}]*\}""")
+    private fun clean(s: String) = s.replace(TAGS, "").replace("\\N", "\n").replace("\\n", "\n").replace('|', '\n')
+        .lines().joinToString("\n") { it.trim().removePrefix("/").trim() }.trim()
+
+    /**
+     * Napisy z tekstu pliku: SRT / WebVTT (bloki ze znakiem „-->”), a gdy ich nie ma – (7.37) ASS / SSA (wiersze „Dialogue:”),
+     * MicroDVD („{klatka}{klatka}tekst”, czas z [fps]), MPL2 („[dziesiąte s][dziesiąte s]tekst”) i TMPlayer („gg:mm:ss:tekst”) –
+     * częste formaty polskich napisów, dawniej wczytywane jako puste.
+     */
+    fun parse(text: String, fps: Float = 0f): List<Line> {
+        val norm = text.replace("\r\n", "\n").replace('\r', '\n')
+        val srt = parseSrt(norm)
+        if (srt.isNotEmpty()) return srt
+        val rows = norm.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val out = ArrayList<Line>()
-        val blocks = text.replace("\r\n", "\n").replace('\r', '\n').split(Regex("\n\\s*\n"))
+        if (rows.any { it.startsWith("Dialogue:", true) }) {
+            for (r in rows) {
+                if (!r.startsWith("Dialogue:", true)) continue
+                val f = r.substringAfter(':').split(",", limit = 10)
+                if (f.size < 10) continue
+                val start = assMs(f[1]) ?: continue; val end = assMs(f[2]) ?: continue
+                val body = clean(f[9]); if (body.isNotEmpty()) out += Line(start, end, body)
+            }
+            return out.sortedBy { it.startMs }
+        }
+        val rate = (if (fps > 1f) fps else DEFAULT_FPS).toDouble()
+        for (r in rows) {
+            MICRODVD.find(r)?.let { m ->
+                val a = m.groupValues[1].toLong(); val b = m.groupValues[2].toLongOrNull()
+                val start = (a * 1000 / rate).toLong(); val body = clean(m.groupValues[3])
+                // pierwszy wiersz „{1}{1}23.976” to tylko klatkaż pliku
+                if (body.isNotEmpty() && body.toDoubleOrNull() == null) out += Line(start, b?.let { (it * 1000 / rate).toLong() }?.takeIf { it > start } ?: (start + 3500), body)
+                return@let
+            } ?: MPL2.find(r)?.let { m ->
+                val start = m.groupValues[1].toLong() * 100; val end = m.groupValues[2].toLongOrNull()?.times(100)
+                val body = clean(m.groupValues[3]); if (body.isNotEmpty()) out += Line(start, end?.takeIf { it > start } ?: (start + 3500), body)
+                return@let
+            } ?: TMPLAYER.find(r)?.let { m ->
+                val start = (m.groupValues[1].toLong() * 3600 + m.groupValues[2].toLong() * 60 + m.groupValues[3].toLong()) * 1000
+                val body = clean(m.groupValues[4]); if (body.isNotEmpty()) out += Line(start, start + 3500, body)
+            }
+        }
+        val sorted = out.sortedBy { it.startMs }
+        // formaty bez czasu końca: wiersz znika najpóźniej, gdy zaczyna się następny
+        return sorted.mapIndexed { i, l -> sorted.getOrNull(i + 1)?.let { nx -> if (l.endMs > nx.startMs && nx.startMs > l.startMs) l.copy(endMs = nx.startMs) else l } ?: l }
+    }
+
+    private fun assMs(s: String): Long? {
+        val p = s.trim().split(':'); if (p.size != 3) return null
+        val sec = p[2].toDoubleOrNull() ?: return null
+        return ((p[0].toLongOrNull() ?: return null) * 3600 + (p[1].toLongOrNull() ?: return null) * 60) * 1000 + (sec * 1000).toLong()
+    }
+
+    private fun parseSrt(text: String): List<Line> {
+        val out = ArrayList<Line>()
+        val blocks = text.split(Regex("\n\\s*\n"))
         for (b in blocks) {
             val lines = b.lines().filter { it.isNotBlank() }
             val ti = lines.indexOfFirst { "-->" in it }
@@ -406,7 +464,7 @@ object StremioSubs {
     }
 
     /** Nazwa języka z kodu ISO 639-2 (OpenSubtitles: „pol”, „eng”). */
-    fun langName(code: String): String = when (code.lowercase().take(3)) {
+    fun langName(code: String): String = when (code.trim().lowercase().let { if (it == "polish" || it == "polski") "pol" else if (it == "english") "eng" else it }.take(3)) {
         "pol", "pl" -> "Polski"; "eng", "en" -> "Angielski"; "ger", "deu", "de" -> "Niemiecki"; "fre", "fra", "fr" -> "Francuski"
         "spa", "es" -> "Hiszpański"; "ita", "it" -> "Włoski"; "rus", "ru" -> "Rosyjski"; "ukr", "uk" -> "Ukraiński"; "cze", "ces", "cs" -> "Czeski"
         "por", "pt" -> "Portugalski"; "dut", "nld", "nl" -> "Niderlandzki"; "swe", "sv" -> "Szwedzki"; "tur", "tr" -> "Turecki"

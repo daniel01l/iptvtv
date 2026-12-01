@@ -70,6 +70,8 @@ object EngineSheet {
 
         fun render(cfg: PlayerEngineConfig) {
             val focusedKey = (list.findFocus()?.let { f -> generateSequence(f) { it.parent as? View }.firstOrNull { (it.tag as? String)?.startsWith("engine:") == true } })?.tag
+            // (7.35) przebudowa kart bez przeskoku kursora na inny element okna
+            val keeper = if (d.isShowing && list.findFocus() != null) Ui.parkFocus(d.window?.decorView as? android.view.ViewGroup) else null
             list.removeAllViews()
             val ch = channel
             val decoder = when { cfg.tunneling -> "Tunelowanie (Android TV)"; cfg.software -> "Programowy (c2.android / OMX.google)"; else -> "Sprzętowy" }
@@ -119,6 +121,7 @@ object EngineSheet {
             cards.lastOrNull()?.let { last -> last.nextFocusDownId = done.id; done.nextFocusUpId = last.id; done.nextFocusLeftId = done.id; done.nextFocusRightId = done.id }
             cards.firstOrNull()?.let { it.nextFocusUpId = it.id }
             if (d.isShowing) (cards.firstOrNull { it.tag == focusedKey } ?: if (done.isFocused) null else cards.firstOrNull())?.requestFocus()
+            Ui.releaseFocus(keeper, null)
             codecs.text = Playback.codecSummary()
             I18n.attach(d.window)
         }

@@ -469,7 +469,7 @@ class MainActivity : BaseActivity() {
         // nie przy pierwszym uruchomieniu (kreator i okna uprawnień są na tym ekranie)
         // (lista otwarta z pulpitu – „Live TV” – zostaje na wierzchu: pulpit mógł startować pierwszy, np. HOME w trybie launchera)
         if (savedInstanceState == null && X25Theme.dashboardOn && Prefs.permissionsAsked && Prefs.setupDone && !intent.getBooleanExtra(EXTRA_FROM_DASHBOARD, false))
-            X25Theme.openDashboard(this)
+            { X25Theme.openDashboard(this); dashboardOpened = true }
         // akcja startowa tylko przy świeżym uruchomieniu (nie po obrocie / odtworzeniu)
         initialLoad(runStartAction = savedInstanceState == null && !intent.getBooleanExtra(EXTRA_SKIP_START, false))
     }
@@ -848,12 +848,16 @@ class MainActivity : BaseActivity() {
         ch?.let { focusedChannel = it; showEpg(it) }
     }
 
+    /** Pulpit otwarty w `onCreate` tego uruchomienia (akcja startowa „Pulpit” nie otwiera go drugi raz). */
+    private var dashboardOpened = false
+
     /** Wykonuje akcję wybraną w Ustawienia → Funkcje → Po włączeniu aplikacji. */
     private fun runStartAction() {
         // film STube gra w tle – powrót do menu bez przełączania na telewizję (dźwięk gra dalej, pasek „Teraz odtwarzane”)
         if (YtEngine.active && YtEngine.player?.playWhenReady == true && Prefs.startAction in listOf(StartActions.LAST_CHANNEL, StartActions.CHANNEL)) return
         val chs = Repository.channels
         fun channel(key: String) = Repository.byKey(key)?.takeIf { !it.hidden }
+        val opened = dashboardOpened; dashboardOpened = false
         when (Prefs.startAction) {
             StartActions.LAST_CHANNEL -> channel(Prefs.lastChannel)?.let { play(it) }
             StartActions.CHANNEL -> (channel(Prefs.startChannel) ?: channel(Prefs.lastChannel))?.let { play(it) }
@@ -863,6 +867,11 @@ class MainActivity : BaseActivity() {
             StartActions.SEARCH -> if (Prefs.searchEnabled && chs.isNotEmpty()) openSearch()
             StartActions.SETTINGS -> startActivity(Intent(this, SettingsActivity::class.java))
             StartActions.EDITOR -> if (Repository.allChannels.isNotEmpty()) startActivity(Intent(this, EditorActivity::class.java))
+            // (7.35) pulpit / STube / Stremio / biblioteka aplikacji; pulpit otwarty już przy starcie (motyw z pulpitem) – bez drugiego
+            StartActions.DASHBOARD -> if (!opened) X25Theme.openDashboard(this)
+            StartActions.STUBE -> if (pl.iptv.tv.BuildConfig.FULL_EDITION) startActivity(Intent(this, STubeActivity::class.java))
+            StartActions.STREMIO -> if (pl.iptv.tv.BuildConfig.FULL_EDITION) startActivity(Intent(this, StremioActivity::class.java))
+            StartActions.APPS -> startActivity(Intent(this, AppLibraryActivity::class.java))
         }
     }
 

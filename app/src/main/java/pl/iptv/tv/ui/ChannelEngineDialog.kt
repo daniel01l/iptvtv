@@ -95,6 +95,8 @@ object ChannelEngineDialog {
         }
 
         fun render(focusKey: String?) {
+            // (7.35) przebudowa kart bez przeskoku kursora na inny element okna
+            val keeper = if (d.isShowing && list.findFocus() != null) Ui.parkFocus(d.window?.decorView as? android.view.ViewGroup) else null
             list.removeAllViews()
             val v = draft
             val bufs = EngineProfiles.BUFFER_VALUES
@@ -156,6 +158,7 @@ object ChannelEngineDialog {
             cards.last().nextFocusDownId = save.id
             listOf(save, reset, cancel).forEach { it.nextFocusUpId = cards.last().id; it.nextFocusDownId = it.id }
             (cards.firstOrNull { it.tag == "chengine:$focusKey" } ?: cards.first()).let { if (d.isShowing) it.requestFocus() }
+            Ui.releaseFocus(keeper, null)
             I18n.attach(d.window)
         }
 

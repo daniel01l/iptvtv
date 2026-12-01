@@ -25,14 +25,14 @@ object YtLyrics {
         val isSynced get() = synced.size >= 2
     }
 
-    private val cache = object : LinkedHashMap<String, Result?>(16, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Result?>) = size > CACHE_MAX
+    private val cache = object : LinkedHashMap<String, Result>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Result>) = size > CACHE_MAX * 2
     }
 
     /** Czas, po którym ponawiane jest zapytanie o utwór bez tekstu. */
     const val MISSING_TTL_MS = 20 * 60_000L
     const val FOUND_TTL_MS = 90L * 24 * 3600_000L
-    const val CALL_TIMEOUT_S = 8L
+    const val CALL_TIMEOUT_S = 12L
 
     /** (7.16) Błąd sieci / serwera w bieżącym wyszukiwaniu – brak wyniku wtedy nie jest zapamiętywany (znana piosenka nie „znika” na czas awarii). */
     private val netError = ThreadLocal<Boolean>()
@@ -81,33 +81,75 @@ object YtLyrics {
         return c to cleanTitle(title)
     }
 
-    /** Tekst albo null. Pamięć → Room (znaleziony bez TTL, brak – [MISSING_TTL_MS]) → źródła. Wywołanie w tle (Dispatchers.IO). */
-    suspend fun find(title: String, channel: String, durationSec: Long = 0): Result? {
+    /** Brak tekstu w pamięci procesu: znacznik czasu – po [MISSING_TTL_MS] zapytanie ponawiane (dawniej brak zostawał do końca pracy aplikacji). */
+    private val missingAt = HashMap<String, Long>()
+    /** Jedno wyszukiwanie naraz na utwór (widok muzyczny, panel pionowy i wygaszacz pytają równocześnie). */
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    /** Ponowienie po błędzie sieci / przekroczeniu czasu (LRCLIB bywa chwilowo wolny) – po [RETRY_DELAY_MS]. */
+    const val RETRY_DELAY_MS = 1_200L
+
+    /** Testy: pamięć procesu od zera (wyniki i braki z innych klas testów). */
+    fun resetForTest() { synchronized(cache) { cache.clear(); missingAt.clear() }; locks.clear() }
+
+    private fun idKey(videoId: String?) = videoId?.takeIf { it.isNotBlank() }?.let { "id:$it" }
+
+    /**
+     * Tekst albo null. Pamięć → Room (znaleziony – [FOUND_TTL_MS], brak – [MISSING_TTL_MS]) → źródła. Wywołanie w tle (Dispatchers.IO).
+     * (7.35) [videoId] – drugi, stały klucz: tekst raz znaleziony dla filmu wraca zawsze, także gdy tytuł / nazwa kanału przyszły
+     * w innej postaci (kolejka, propozycje, wznowienie – dawniej inny klucz „wykonawca|tytuł” i ten sam utwór „bez tekstu”).
+     */
+    suspend fun find(title: String, channel: String, durationSec: Long = 0, videoId: String? = null): Result? {
         if (!Prefs.ytLyrics) return null
         val (artist, track) = artistAndTrack(title, channel)
-        if (track.isBlank()) return null
+        val idk = idKey(videoId)
+        if (track.isBlank() && idk == null) return null
         val key = "$artist|$track".lowercase()
-        synchronized(cache) { if (cache.containsKey(key)) return cache[key] }
-        var transient = false
-        val text = withContext(Dispatchers.IO) {
-            val dao = runCatching { StubeHistory.db()?.lyrics() }.getOrNull()
+        fun cached(): Pair<Boolean, Result?> = synchronized(cache) {
             val now = System.currentTimeMillis()
-            val saved = runCatching { dao?.get(key) }.getOrNull()
-            if (saved != null) {
-                if (saved.missing && now - saved.savedAt < MISSING_TTL_MS) return@withContext null
-                if (!saved.missing) fromEntry(saved)?.let { return@withContext it }
-            }
-            netError.set(false)
-            val net = runCatching { fetch(artist, track, durationSec, channel, cleanTitle(title)) }.getOrNull()
-            if (net == null && netError.get() == true) { transient = true; return@withContext null }   // awaria sieci – bez zapamiętywania braku
-            runCatching {
-                dao?.put(LyricsCacheEntry(key, net?.plain.orEmpty(), net?.synced?.joinToString("\n") { stamp(it) }.orEmpty(), net == null, now))
-                dao?.prune(now - FOUND_TTL_MS)
-            }
-            net
+            for (k in listOfNotNull(idk, key)) cache[k]?.let { return true to it }
+            // brak pamiętany tylko przez MISSING_TTL_MS (dla filmu – pod jego kluczem)
+            val miss = missingAt[idk ?: key]
+            if (miss != null && now - miss < MISSING_TTL_MS) true to null else false to null
         }
-        if (!transient) synchronized(cache) { cache[key] = text }
-        return text
+        cached().let { (hit, r) -> if (hit) return r }
+        val lock = locks.getOrPut(idk ?: key) { kotlinx.coroutines.sync.Mutex() }
+        lock.lock()
+        try {
+            cached().let { (hit, r) -> if (hit) return r }
+            var transient = false
+            val text = withContext(Dispatchers.IO) {
+                val dao = runCatching { StubeHistory.db()?.lyrics() }.getOrNull()
+                val now = System.currentTimeMillis()
+                val saved = listOfNotNull(idk, key).mapNotNull { k -> runCatching { dao?.get(k) }.getOrNull() }
+                saved.firstOrNull { !it.missing }?.let { e -> fromEntry(e)?.let { r ->
+                    // uzupełnienie drugiego klucza (starsze zapisy tylko pod „wykonawca|tytuł”)
+                    if (idk != null && saved.none { it.key == idk && !it.missing }) runCatching { dao?.put(e.copy(key = idk, savedAt = now)) }
+                    return@withContext r } }
+                if (saved.any { it.key == (idk ?: key) && it.missing && now - it.savedAt < MISSING_TTL_MS }) return@withContext null
+                if (track.isBlank()) { transient = true; return@withContext null }      // tytuł jeszcze nieznany – bez zapamiętywania braku
+                var net: Result? = null
+                for (attempt in 0..1) {
+                    netError.set(false)
+                    net = runCatching { fetch(artist, track, durationSec, channel, cleanTitle(title)) }.getOrNull()
+                    if (net != null || netError.get() != true) break
+                    if (attempt == 0) Thread.sleep(RETRY_DELAY_MS)
+                }
+                if (net == null && netError.get() == true) { transient = true; return@withContext null }   // awaria sieci – bez zapamiętywania braku
+                runCatching {
+                    for (k in listOfNotNull(key, idk))
+                        dao?.put(LyricsCacheEntry(k, net?.plain.orEmpty(), net?.synced?.joinToString("\n") { stamp(it) }.orEmpty(), net == null, now))
+                    dao?.prune(now - FOUND_TTL_MS)
+                }
+                net
+            }
+            if (!transient) synchronized(cache) {
+                for (k in listOfNotNull(idk, key)) {
+                    if (text != null) { cache[k] = text; missingAt.remove(k) } else missingAt[k] = System.currentTimeMillis()
+                }
+                if (missingAt.size > 200) missingAt.clear()
+            }
+            return text
+        } finally { lock.unlock(); if (locks.size > 64) locks.clear() }
     }
 
     private fun stamp(l: Line) = "[%d:%02d.%02d]%s".format(l.ms / 60000, (l.ms % 60000) / 1000, (l.ms % 1000) / 10, l.text)

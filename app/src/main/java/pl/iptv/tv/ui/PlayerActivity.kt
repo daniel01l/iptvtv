@@ -78,6 +78,10 @@ class PlayerActivity : BaseActivity() {
         private const val PANEL_TIMEOUT_MS = 30_000L
         /** (7.7) Przytrzymanie OK (jak systemowe długie naciśnięcie). */
         const val HOLD_OK_MS = 500L
+        /** (7.36) Kolejne naciśnięcie ▲▼ w tym czasie od poprzedniego = seria (start dopiero po opóźnieniu przełączania). */
+        const val ZAP_BURST_MS = 700L
+        /** (7.37) Archiwum: seria ◄ ► stosowana po tej przerwie (dawniej 500 ms – odczuwalne opóźnienie po każdym przewinięciu). */
+        const val SEEK_APPLY_MS = 300L
     }
 
     private lateinit var playerView: PlayerView
@@ -725,7 +729,7 @@ class PlayerActivity : BaseActivity() {
     private fun seekBy(ms: Long) {
         if (player == null) return
         seekAcc += ms
-        handler.removeCallbacks(applySeek); handler.postDelayed(applySeek, 500)
+        handler.removeCallbacks(applySeek); handler.postDelayed(applySeek, SEEK_APPLY_MS)
         if (!playerView.isControllerFullyVisible) setBarFull(false)       // sam pasek postępu
         playerView.showController(); seekHint()
     }
@@ -762,8 +766,21 @@ class PlayerActivity : BaseActivity() {
             setScrubberColor(Ui.accent); setAdMarkerColor(Ui.withAlpha(Ui.accent, 0x80))
         }
         listOf(R.id.ctlBack, R.id.ctlFwd, androidx.media3.ui.R.id.exo_play_pause).forEach { playerView.findViewById<View>(it)?.nextFocusUpId = androidx.media3.ui.R.id.exo_progress }
+        // (7.37) nic nie jest ucinane: rzędy przycisków i sam pasek nie przycinają dzieci (powiększenie fokusu), ikony ⏪ ⏯ ⏩
+        // skalowane do wnętrza przycisku (dawniej `scaleType = center` – większa ikona wystawała poza kapsułę 44 dp i była cięta)
+        listOf(R.id.ctlBar, R.id.ctlRow1, R.id.ctlRow2).forEach { id -> (playerView.findViewById<View>(id) as? android.view.ViewGroup)?.let { g -> g.clipChildren = false; g.clipToPadding = false } }
+        (playerView.findViewById<View>(R.id.ctlBar)?.parent as? android.view.ViewGroup)?.let { g -> g.clipChildren = false; g.clipToPadding = false }
+        val v2 = ModernV2.active; val G = pl.iptv.tv.ui.theme.ObsidianGlass; val low = DevicePerformanceProfile.uiLow
         listOf(R.id.ctlBack, R.id.ctlFwd, androidx.media3.ui.R.id.exo_play_pause, R.id.ctlSkip, R.id.ctlLive).forEach { id ->
             playerView.findViewById<View>(id)?.let { v ->
+                (v as? android.widget.ImageView)?.let { iv -> iv.scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE; iv.setPadding(Ui.dp(14), Ui.dp(9), Ui.dp(14), Ui.dp(9)) }
+                (v as? TextView)?.let { t -> t.minHeight = Ui.dp(32); t.layoutParams = t.layoutParams.apply { height = -2 }; t.setPadding(Ui.dp(14), Ui.dp(6), Ui.dp(14), Ui.dp(6)) }
+                if (v2) {
+                    // (v2) kapsuły „Obsidian Glass”: spoczynek szkło, fokus – tint z ramką i poświatą; ⏯ – niebieski przycisk główny
+                    v.background = if (id == androidx.media3.ui.R.id.exo_play_pause) G.button(true, 60, low) else G.pillTab(if (v is TextView) 40 else 60, low)
+                    (v as? android.widget.ImageView)?.imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+                    (v as? TextView)?.setTextColor(android.graphics.Color.WHITE)
+                } else {
                 // przyciski w kształcie motywu: kapsuła
                 val r = Ui.dp(22).toFloat()
                 v.background = android.graphics.drawable.StateListDrawable().apply {
@@ -775,10 +792,12 @@ class PlayerActivity : BaseActivity() {
                 }
                 (v as? android.widget.ImageView)?.imageTintList = Ui.textColors(Ui.text)
                 (v as? TextView)?.setTextColor(Ui.textColors(Ui.text))
-                // zaznaczony przycisk wyraźnie powiększony (czytelny fokus z daleka)
+                }
+                // zaznaczony przycisk lekko powiększony (v2 – poświata zamiast skali; tryb szybki – bez animacji)
                 v.setOnFocusChangeListener { _, f ->
                     (v as? android.widget.ImageView)?.refreshDrawableState()
-                    if (Ui.anim == 0) { val s = if (f) 1.12f else 1f; v.scaleX = s; v.scaleY = s } else Ui.focusZoom(v, f, 1.12f)
+                    if (v2) return@setOnFocusChangeListener
+                    if (Ui.anim == 0 || low) { val s = if (f) 1.08f else 1f; v.scaleX = s; v.scaleY = s } else Ui.focusZoom(v, f, 1.08f)
                 }
             }
         }
@@ -801,21 +820,34 @@ class PlayerActivity : BaseActivity() {
     private fun styleCatchupBar() {
         if (catchupStyled == Ui.version) return
         catchupStyled = Ui.version
-        playerView.findViewById<View>(R.id.ctlBar)?.background = Ui.infoBarBg(false)
+        val v2 = ModernV2.active; val G = pl.iptv.tv.ui.theme.ObsidianGlass
+        val bar = playerView.findViewById<View>(R.id.ctlBar)
+        // (7.37) Nowoczesny v2: pływający szklany panel (jak HUD Live TV i odtwarzacz Stremio), akcent #38BDF8; Nowoczesny – styl paska informacji
+        bar?.background = if (v2) G.glassDialog(24, G.OVERLAY_FILL) else Ui.infoBarBg(false)
             ?: android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
                 intArrayOf(0xF0101318.toInt(), 0x00101318))
+        val accent = if (v2) G.FOCUS_RING else Ui.accent
         playerView.findViewById<androidx.media3.ui.DefaultTimeBar>(R.id.exo_progress)?.apply {
-            setPlayedColor(Ui.accent); setScrubberColor(Ui.accent); setBufferedColor(0x66FFFFFF); setUnplayedColor(0x33FFFFFF)
+            setPlayedColor(accent); setScrubberColor(accent); setBufferedColor(0x66FFFFFF); setUnplayedColor(0x33FFFFFF)
+            // oś czasu z widocznym zaznaczeniem (pilot: ▲ z przycisków)
+            background = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused), if (v2) G.focus(12, DevicePerformanceProfile.uiLow)
+                    else android.graphics.drawable.GradientDrawable().apply { cornerRadius = Ui.dp(12).toFloat(); setColor(Ui.withAlpha(Ui.accent, 0x33)); setStroke(Ui.dp(2), Ui.accent) })
+                addState(intArrayOf(), android.graphics.drawable.ColorDrawable(0))
+            }
         }
         playerView.findViewById<TextView>(R.id.ctlBadge)?.background = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = Ui.dp(10).toFloat(); setColor(Ui.archive)
         }
-        playerView.findViewById<TextView>(R.id.ctlClock)?.setTextColor(Ui.accent)
-        // style pływające (karta, kapsuła, mika): pasek archiwum odsunięty od krawędzi i przycięty do swojej ramki
-        playerView.findViewById<View>(R.id.ctlBar)?.let { bar ->
-            val m = if (Ui.infoFloating) Ui.dp(24) else 0
-            (bar.layoutParams as? android.widget.FrameLayout.LayoutParams)?.let { it.setMargins(m, 0, m, m / 2); bar.layoutParams = it }
-            bar.clipToOutline = Ui.infoFloating
+        playerView.findViewById<TextView>(R.id.ctlClock)?.setTextColor(accent)
+        // style pływające (karta, kapsuła, mika, v2): pasek archiwum odsunięty od krawędzi; bez przycinania do ramki – zaznaczone
+        // przyciski i ich poświata mieszczą się w całości (tło i tak ma własne zaokrąglenie)
+        bar?.let { b ->
+            val floating = v2 || Ui.infoFloating
+            val m = if (v2) Ui.dp(LiveV2.HUD_BOTTOM_DP) else if (floating) Ui.dp(24) else 0
+            (b.layoutParams as? android.widget.FrameLayout.LayoutParams)?.let { it.setMargins(m, 0, m, if (v2) m else m / 2); b.layoutParams = it }
+            b.clipToOutline = false
+            if (v2) b.setPadding(Ui.dp(24), Ui.dp(16), Ui.dp(24), Ui.dp(12))
         }
     }
 
@@ -933,6 +965,7 @@ class PlayerActivity : BaseActivity() {
     /** ▲▼: nazwa kanału od razu, odtwarzanie po krótkiej chwili – szybkie przełączanie pomija kanały pośrednie
      *  (bez uruchamiania kilku strumieni naraz, które na słabszych urządzeniach zacinały obraz). */
     private val zapStart = Runnable { playCurrent() }
+    private var lastZapAt = Long.MIN_VALUE / 2
     private fun zap(delta: Int) {
         catchStart = 0; catchEnd = 0
         pos = (pos + delta + list.size) % list.size
@@ -944,6 +977,12 @@ class PlayerActivity : BaseActivity() {
             if (overlay.visibility == View.VISIBLE) { handler.removeCallbacks(hideOverlay); hideOverlay.run() }
             z.show(list[(pos - 1 + list.size) % list.size], list[pos], list[(pos + 1) % list.size], Prefs.showNumbers)
         } else showOverlay()
+        // (7.36) pojedyncze naciśnięcie – kanał startuje od razu (dawniej zawsze po opóźnieniu przełączania, 250–450 ms dopisane do
+        // każdego startu); opóźnienie tylko w serii naciśnięć (kolejne przed upływem [ZAP_BURST_MS]) – kanały pośrednie nie są
+        // uruchamiane, a połączenie właśnie porzucanego kanału jest zamykane od razu ([Playback.prepareSwitch])
+        val now = android.os.SystemClock.uptimeMillis(); val burst = now - lastZapAt < ZAP_BURST_MS; lastZapAt = now
+        if (!burst) { zapStart.run(); return }
+        if (engines.current == PlayerKind.MEDIA3) Playback.prepareSwitch()
         handler.postDelayed(zapStart, Prefs.zapDelayMs.coerceIn(100, 2000).toLong())   // (7.17) opcja dla każdego urządzenia
     }
 
@@ -2142,6 +2181,7 @@ class PlayerActivity : BaseActivity() {
             root.addView(now, LinearLayout.LayoutParams(0, -2, 0.58f).apply { marginStart = Ui.dp(8) })
             Ui.style(root)
             root.background = Ui.tileBg()
+            root.setOnClickListener { bound?.let { ch -> zapHide.run(); if (ch.key != list.getOrNull(pos)?.key) zapTo(ch, zapGroupName) } }
         }
         fun bind(ch: Channel, playing: Boolean) {
             num.text = ch.number.toString(); num.visibility = if (Prefs.showNumbers) View.VISIBLE else View.GONE
@@ -2151,8 +2191,9 @@ class PlayerActivity : BaseActivity() {
             // kolor zależny od stanu: na zaznaczonym kafelku – kolor tekstu zaznaczenia (szary był nieczytelny na akcencie)
             now.setTextColor(if (live != null) android.content.res.ColorStateList.valueOf(Ui.live) else Ui.textColors(Ui.text2))
             root.isActivated = playing
-            root.setOnClickListener { zapHide.run(); if (ch.key != list[pos].key) zapTo(ch, zapGroupName) }
+            bound = ch
         }
+        private var bound: Channel? = null
     }
 
     private val zapAdapter = object : RecyclerView.Adapter<ZapVH>() {
@@ -2197,6 +2238,9 @@ class PlayerActivity : BaseActivity() {
         zapTimer()
     }
 
+    private var zapMovedAt = 0L
+    private val zapScrollCurve = android.view.animation.DecelerateInterpolator()
+
     private fun zapMove(d: Int) {
         val n = zapAdapter.itemCount; if (n == 0) return
         val i = ((zapFocused() + d) % n + n) % n                  // z końca na początek i odwrotnie
@@ -2209,8 +2253,13 @@ class PlayerActivity : BaseActivity() {
             // płynnie dokładnie do granicy wiersza (pierwszy i ostatni kafelek zawsze w całości)
             val v = zapList.findViewHolderForAdapterPosition(top)?.itemView
             val dy = if (v != null) v.top - zapList.paddingTop else top * zapStride - zapList.computeVerticalScrollOffset()
-            zapList.smoothScrollBy(0, dy, android.view.animation.DecelerateInterpolator(), 140)
+            // (7.35) szybkie przełączanie / przytrzymana strzałka: przesunięcie od razu o cały wiersz (bez nakładających się animacji
+            // – lista nie „dogania” kursora skokami); pojedynczy krok – płynnie
+            val t = android.os.SystemClock.uptimeMillis(); val rapid = t - zapMovedAt < Ui.PIVOT_RAPID_MS
+            if (rapid || DevicePerformanceProfile.uiLow) { zapList.stopScroll(); zapList.scrollBy(0, dy) }
+            else zapList.smoothScrollBy(0, dy, zapScrollCurve, 140)
         }
+        zapMovedAt = android.os.SystemClock.uptimeMillis()
         zapList.findViewHolderForAdapterPosition(i)?.itemView?.requestFocus() ?: zapList.post { zapList.focusPosition(i) }
         zapTimer()
     }

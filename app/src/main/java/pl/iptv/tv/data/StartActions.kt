@@ -10,6 +10,11 @@ object StartActions {
     const val SEARCH = 6
     const val SETTINGS = 7
     const val EDITOR = 8
+    /** (7.35) Pulpit (START), menu STube, menu Stremio, biblioteka „Wszystkie aplikacje”. */
+    const val DASHBOARD = 9
+    const val STUBE = 10
+    const val STREMIO = 11
+    const val APPS = 12
 
     val LABELS = listOf(
         "Lista kanałów",
@@ -21,5 +26,9 @@ object StartActions {
         "Wyszukiwarka",
         "Ustawienia",
         "Edytor listy kanałów",
+        "Pulpit",
+        "Menu STube",
+        "Menu Stremio",
+        "Wszystkie aplikacje",
     )
 }

@@ -360,7 +360,7 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
                 val bm = (coil.Coil.imageLoader(a).execute(req).drawable as? BitmapDrawable)?.bitmap
                 if (bm != null && boundId == id) { visualizer.cover = squareOf(bm); StubeSaver.coverColors(bm)?.let(::setColors) }
             }
-            runCatching { YtLyrics.find(title, artist, sec) }.getOrNull()?.takeIf { it.isSynced }?.let { r ->
+            runCatching { YtLyrics.find(title, artist, sec, id) }.getOrNull()?.takeIf { it.isSynced }?.let { r ->
                 if (boundId == id) { lines = r.synced; delayMs = YtLyrics.delayFor(id); refresh() }
             }
         }

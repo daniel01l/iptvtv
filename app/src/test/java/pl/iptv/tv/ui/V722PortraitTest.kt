@@ -56,7 +56,7 @@ class V722PortraitTest {
 
     @Before fun setup() {
         db = Room.inMemoryDatabaseBuilder(ctx, StubeDatabase::class.java).allowMainThreadQueries().build().also { it.openHelper.writableDatabase }
-        StubeHistory.useDatabase(db)
+        StubeHistory.useDatabase(db); pl.iptv.tv.data.YtLyrics.resetForTest()
         server = MockWebServer().apply { dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest) = when {
                 request.path!!.startsWith("/lyrics/get") -> MockResponse().setBody(JSONObject().put("plainLyrics", "Raz\nDwa\nTrzy")

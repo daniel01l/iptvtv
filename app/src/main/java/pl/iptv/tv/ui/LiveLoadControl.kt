@@ -43,7 +43,18 @@ object LiveBuffer {
  * z większym zapasem zamiast co chwilę stawać albo kończyć się błędem. Ładowanie bez zmian (Default ładuje do maksimum).
  */
 class AdaptiveLiveLoadControl(private val delegate: DefaultLoadControl, val baseRebufferMs: Int, initialBoostMs: Int = 0) : LoadControl {
+    companion object {
+        const val ARCHIVE_START_MS = 2_500
+        const val ARCHIVE_REBUFFER_MS = 5_000
+        /** Bufor nie rośnie przez ten czas – start mimo mniejszego zapasu (koniec materiału, wolny serwer). */
+        const val ARCHIVE_WAIT_MS = 4_000L
+    }
     @Volatile var boostMs = initialBoostMs; private set
+    /** (7.37) Odtwarzane jest archiwum (catch-up) – progi [ARCHIVE_START_MS] / [ARCHIVE_REBUFFER_MS] zamiast progów kanału na żywo. */
+    @Volatile var archive = false
+        set(v) { field = v; archiveBest = 0; archiveGrewAt = 0 }
+    private var archiveBest = 0L
+    private var archiveGrewAt = 0L
     private val events = ArrayDeque<Long>()
     val rebufferMs get() = baseRebufferMs + boostMs
 
@@ -64,6 +75,20 @@ class AdaptiveLiveLoadControl(private val delegate: DefaultLoadControl, val base
 
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
         if (!delegate.shouldStartPlayback(parameters)) return false
+        // (7.37) archiwum: większy zapas przed startem / po przewinięciu i po przycięciu niż na żywo (materiał jest na serwerze w
+        // całości – można poczekać chwilę dłużej, a odtwarzanie nie staje co kilka sekund na progu 0,5 s / 2 s kanałów na żywo)
+        if (archive) {
+            val need = (if (parameters.rebuffering) maxOf(ARCHIVE_REBUFFER_MS, rebufferMs) else ARCHIVE_START_MS) * 1000L
+            if (parameters.bufferedDurationUs < need) {
+                // strumień już się skończył albo bufor nie urośnie (koniec materiału / limit pamięci) – nie czekamy w nieskończoność
+                val now = android.os.SystemClock.uptimeMillis()
+                if (parameters.bufferedDurationUs > archiveBest) { archiveBest = parameters.bufferedDurationUs; archiveGrewAt = now }
+                if (archiveGrewAt == 0L) archiveGrewAt = now
+                if (now - archiveGrewAt < ARCHIVE_WAIT_MS) return false
+            }
+            archiveBest = 0; archiveGrewAt = 0
+            return true
+        }
         if (!parameters.rebuffering || boostMs == 0) return true
         val need = rebufferMs * 1000L
         // transmisja z docelowym opóźnieniem krótszym niż wymagany zapas – jak Default (połowa opóźnienia wystarcza)

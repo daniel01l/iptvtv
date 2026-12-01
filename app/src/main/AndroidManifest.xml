@@ -114,6 +114,9 @@
         <activity android:name=".ui.StremioPlayerActivity" android:theme="@style/PlayerTheme" android:screenOrientation="behind"
             android:supportsPictureInPicture="true" android:resizeableActivity="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|navigation|uiMode" />
+        <!-- (7.36) odtwarzacz Stremio na wbudowanym LibVLC (Ustawienia Stremio → Silnik odtwarzacza) -->
+        <activity android:name=".ui.StremioVlcPlayerActivity" android:theme="@style/PlayerTheme" android:screenOrientation="behind"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|navigation|uiMode" />
         <!-- (7.27) pulpit X25 (X25DashboardActivity) i ekran główny PS5 (Ps5HomeActivity) usunięte – kopia w docs/archiwum_motywy/ -->
         <activity android:name=".ui.ModernHomeActivity" android:screenOrientation="behind" android:windowSoftInputMode="stateHidden" />
         <!-- biblioteka aplikacji (tryb launchera, ekran główny Nowoczesny) -->

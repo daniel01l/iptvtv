@@ -163,8 +163,11 @@ object Dialogs {
         val d = Ui.dialog(a).setTitle(title).setView(lv).setPositiveButton("Gotowe", null).create()
         lv.setOnItemClickListener { _, _, pos, _ ->
             cur[pos].second()
-            cur = items(); adapter.clear(); adapter.addAll(cur.map { it.first })
-            lv.post { lv.requestFocus(); lv.setSelection(pos) }
+            // (7.35) jedna zmiana danych zamiast „wyczyść + dodaj”: zaznaczenie zostaje na pozycji (dawniej na moment skakało na
+            // początek listy i wracało)
+            cur = items(); adapter.setNotifyOnChange(false); adapter.clear(); adapter.addAll(cur.map { it.first }); adapter.notifyDataSetChanged()
+            val keep = pos.coerceAtMost(cur.size - 1)
+            if (keep >= 0 && lv.selectedItemPosition != keep) lv.post { lv.requestFocus(); if (lv.selectedItemPosition != keep) lv.setSelection(keep) }
         }
         d.show(); lv.requestFocus()
         return d
@@ -183,7 +186,7 @@ object Dialogs {
         val lv = ListView(a).apply { this.adapter = adapter; isFocusable = true }
         fun refresh(focusId: String?) {
             onChange()                                    // ekran pod oknem od razu pokazuje zmianę
-            val l = ids(); adapter.clear(); adapter.addAll(lines())
+            val l = ids(); adapter.setNotifyOnChange(false); adapter.clear(); adapter.addAll(lines()); adapter.notifyDataSetChanged()
             val i = focusId?.let { l.indexOf(it) } ?: -1
             if (i >= 0) lv.post { lv.requestFocus(); lv.setSelection(i) }
         }

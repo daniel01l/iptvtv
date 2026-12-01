@@ -259,6 +259,8 @@ object Prefs {
     var stremioAddonScores: String get() = str("stremio_addon_scores"); set(v) = put("stremio_addon_scores", v)
     /** (7.34) Reguły wyszukiwania źródeł wtyczek Stremio (JSON – [AddonSearchRules]). */
     var stremioAddonRules: String get() = str("stremio_addon_rules"); set(v) = put("stremio_addon_rules", v)
+    /** (7.35) Silnik odtwarzacza Stremio: 0 – automatyczny (Media3), 1 – Media3 w trybie zgodności (dekodery programowe / FFmpeg), 2 – odtwarzacz zewnętrzny, 3 – wbudowany LibVLC (7.36). */
+    var stremioPlayerKind: Int get() = int("stremio_player_kind", 0).coerceIn(0, 3); set(v) = putInt("stremio_player_kind", v.coerceIn(0, 3))
     /** Serwer strumieniujący źródła P2P (TorrServer / serwer Stremio), np. „192.168.1.10:11470”; pusty – szukanie na tym urządzeniu. */
     var torrentServer: String get() = str("torrent_server"); set(v) = put("torrent_server", v)
     // ---- (7.27) dawne motywy X25 / PS5 (usunięte, kopia: docs/archiwum_motywy/) – odczyt tylko przy migracji (Ui.migrateRemovedThemes) ----

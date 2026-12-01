@@ -685,6 +685,44 @@ object Ui {
     val focusInterpolator by lazy { android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f) }
 
     /** (7.17) Powiększenie elementu z własnym słuchaczem fokusu – ta sama krzywa i czas co w [style]; bez animacji przy lowPerf. */
+    /**
+     * (7.35) Przebudowa zawartości bez „skoku” kursora: fokus na czas [rebuild] trafia na niewidoczny widok-przechowalnię (1 px,
+     * bez tła i animacji), a po przebudowie od razu na widok zwrócony przez [rebuild] – bez pośredniego zaznaczenia pierwszego
+     * elementu ekranu (karta / nagłówek sekcji), które system wybierał po usunięciu zaznaczonego wiersza, i bez animacji fokusu
+     * na nowym wierszu (stan od razu końcowy). [rebuild] zwraca null – fokus zostaje tam, gdzie ustawił go sam blok / system.
+     */
+    fun keepFocus(a: android.app.Activity, rebuild: () -> View?) {
+        val keeper = if (a.window?.decorView?.findFocus() != null) parkFocus(a.findViewById(android.R.id.content)) else null
+        val target = try { rebuild() } catch (t: Throwable) { releaseFocus(keeper, null); throw t }
+        releaseFocus(keeper, target)
+    }
+
+    /** Fokus okna [host] na niewidoczną przechowalnię (null – nie udało się; przebudowa i tak może iść dalej). */
+    fun parkFocus(host: ViewGroup?): View? {
+        host ?: return null
+        val keeper = host.findViewWithTag<View>(FOCUS_KEEPER_TAG) ?: View(host.context).apply {
+            tag = FOCUS_KEEPER_TAG; isFocusable = true; isFocusableInTouchMode = true; alpha = 0f; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            host.addView(this, ViewGroup.LayoutParams(1, 1))
+        }
+        keeper.visibility = View.VISIBLE
+        if (keeper.width == 0) { keeper.measure(View.MeasureSpec.makeMeasureSpec(1, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1, View.MeasureSpec.EXACTLY)); keeper.layout(0, 0, 1, 1) }
+        if (!keeper.requestFocus()) { keeper.visibility = View.GONE; return null }
+        return keeper
+    }
+
+    /** Koniec przebudowy: fokus na [target] (null – już ustawiony przez przebudowę), stan zaznaczenia od razu końcowy, przechowalnia schowana. */
+    fun releaseFocus(keeper: View?, target: View?) {
+        target?.requestFocus()
+        val now = target?.takeIf { it.isFocused } ?: keeper?.rootView?.findFocus()?.takeIf { it !== keeper }
+        if (now != null) {
+            now.jumpDrawablesToCurrentState()
+            // animator skali zakładany dopiero po pomiarze widoku – stan końcowy także wtedy (bez „pompowania” nowego wiersza)
+            now.post { now.jumpDrawablesToCurrentState() }
+        }
+        keeper?.visibility = View.GONE
+    }
+    const val FOCUS_KEEPER_TAG = "focus_keeper"
+
     fun focusZoom(v: View, focused: Boolean, scale: Float) {
         val s = if (focused) scale else 1f
         if (pl.iptv.tv.ui.DevicePerformanceProfile.uiLow || ModernV2.animationsOff) {      // (v2) „Animacje przejść: Wyłączone” – zaznaczenie bez animacji
@@ -784,9 +822,14 @@ object Ui {
      *   przewijaniu zaznaczenie zostaje w stałym miejscu ekranu, a lista płynie pod nim, zamiast skakać przy krawędzi.
      *   Fokus w zagnieżdżonej liście (rząd w rzędzie) przewija tylko tę wewnętrzną.
      */
+    /** (7.35) Przewinięcie listy za kursorem: czas animacji i odstęp, poniżej którego kolejne kroki są natychmiastowe. */
+    const val PIVOT_SCROLL_MS = 160
+    const val PIVOT_RAPID_MS = 170L
+
     private fun installFocusFollow(rv: RecyclerView, pivot: Boolean) {
         if (rv.getTag(R.id.ui_pivot) != null) return
         rv.setTag(R.id.ui_pivot, pivot)
+        var lastScrollAt = 0L
         rv.setChildDrawingOrderCallback { count, i ->
             val f = rv.focusedChild?.let { rv.indexOfChild(it) } ?: -1
             when { f < 0 || f >= count -> i; i == count - 1 -> f; i >= f -> i + 1; else -> i }
@@ -807,8 +850,14 @@ object Ui {
                     (rv.width - rv.paddingLeft - rv.paddingRight).toFloat(), dp(LIST_PAD_X_DP).toFloat())
             val px = d.toInt()
             if (px == 0 || rv.width == 0) return@OnGlobalFocusChangeListener
-            if (vertical) { if (rv.canScrollVertically(px)) rv.smoothScrollBy(0, px, focusInterpolator) }
-            else if (rv.canScrollHorizontally(px)) rv.smoothScrollBy(px, 0, focusInterpolator)
+            if (!(if (vertical) rv.canScrollVertically(px) else rv.canScrollHorizontally(px))) return@OnGlobalFocusChangeListener
+            // (7.35) czas przewinięcia stały i krótki ([PIVOT_SCROLL_MS]; domyślny RecyclerView to ≥ 300 ms na każdy wiersz – lista
+            // „goniła” kursor), a przy szybkim przełączaniu / przytrzymanej strzałce (kolejny krok przed końcem poprzedniego,
+            // < [PIVOT_RAPID_MS]) lista przesuwa się od razu o cały krok: równe tempo, bez nakładania się animacji i przeskoków
+            val t = android.os.SystemClock.uptimeMillis(); val rapid = t - lastScrollAt < PIVOT_RAPID_MS; lastScrollAt = t
+            if ((rapid || pl.iptv.tv.ui.DevicePerformanceProfile.uiLow) && !rv.isComputingLayout) {
+                rv.stopScroll(); if (vertical) rv.scrollBy(0, px) else rv.scrollBy(px, 0)
+            } else if (vertical) rv.smoothScrollBy(0, px, focusInterpolator, PIVOT_SCROLL_MS) else rv.smoothScrollBy(px, 0, focusInterpolator, PIVOT_SCROLL_MS)
         }
         rv.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) { v.viewTreeObserver.addOnGlobalFocusChangeListener(listener) }

@@ -114,6 +114,7 @@ class StubePlaylistCreatorActivity : BaseActivity() {
     private val genreChips = ArrayList<Pair<String, TextView>>()
     private val decadeChips = ArrayList<Pair<DecadeRange, TextView>>()
     private val ratioChips = ArrayList<Pair<DiscoveryRatio, TextView>>()
+    private val originChips = ArrayList<Pair<pl.iptv.tv.data.TrackOrigin, TextView>>()
     private val countChips = ArrayList<Pair<Int, TextView>>()
     private val recentArtistChips = ArrayList<Pair<String, TextView>>()
     private val recentTrackChips = ArrayList<Pair<StubeTrackSeed, TextView>>()
@@ -241,6 +242,9 @@ class StubePlaylistCreatorActivity : BaseActivity() {
             v.isSelected = !v.isSelected; s.criteria = s.criteria.copy(decades = if (v.isSelected) s.criteria.decades + d else s.criteria.decades - d)
         }.also { decadeChips += d to it }) } })
 
+        col.addView(section("Pochodzenie utworów"))
+        col.addView(flow().also { f -> pl.iptv.tv.data.TrackOrigin.entries.forEach { o -> f.addView(chip(o.label) { s.criteria = s.criteria.copy(origin = o); markAll() }.also { originChips += o to it }) } })
+
         col.addView(section("Baza i odkrycia"))
         col.addView(flow().also { f -> DiscoveryRatio.entries.forEach { r -> f.addView(chip(r.label) { s.criteria = s.criteria.copy(discoveryRatio = r); markAll() }.also { ratioChips += r to it }) } })
 
@@ -281,6 +285,7 @@ class StubePlaylistCreatorActivity : BaseActivity() {
         genreChips.forEach { (g, v) -> v.isSelected = g in c.genres }
         decadeChips.forEach { (d, v) -> v.isSelected = d in c.decades }
         ratioChips.forEach { (r, v) -> v.isSelected = c.discoveryRatio == r }
+        originChips.forEach { (o, v) -> v.isSelected = c.origin == o }
         countChips.forEach { (n, v) -> v.isSelected = c.targetCount == n }
         studioChip.isSelected = c.preferStudioVersions
         recentArtistChips.forEach { (a, v) -> v.isSelected = hasArtist(a) }

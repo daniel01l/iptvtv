@@ -112,6 +112,10 @@ data class AddonSearchRule(
     val priorityIndex: Int = AddonSearchRules.NO_PRIORITY,
     val allowedResolutions: Set<String> = AddonSearchRules.RESOLUTIONS.toSet(),
     val maxResultsPerResolution: Int = StremioStreams.PER_ADDON,
+    /** (7.35) Rodzaje źródeł ([AddonSearchRules.KINDS]), kodeki obrazu ([AddonSearchRules.CODECS]) i rodzaje dźwięku ([AddonSearchRules.AUDIO]). */
+    val kinds: Set<String> = AddonSearchRules.KINDS.toSet(),
+    val codecs: Set<String> = AddonSearchRules.CODECS.toSet(),
+    val audio: Set<String> = AddonSearchRules.AUDIO.toSet(),
 )
 
 /** (7.34) Trwałe reguły wtyczek ([Prefs.stremioAddonRules], JSON) wystawione jako [rules]; każda zmiana od razu w [rules] i [version]. */
@@ -121,6 +125,29 @@ object AddonSearchRules {
     /** Grupy rozdzielczości w regułach (1440p liczone do 1080p; 480p, nieokreślona i CAM – „SD / Inne”). */
     val RESOLUTIONS = listOf("4K", "1080p", "720p", SD)
     val LIMITS = listOf(1, 2, 3, 5, 10, 0)
+    // (7.35) dodatkowe filtry źródeł wtyczki – każde źródło trafia do dokładnie jednej grupy rodzaju i kodeka; dźwięk – do każdej
+    // rozpoznanej (źródło zostaje, gdy choć jeden jego rodzaj dźwięku jest dozwolony)
+    const val KIND_CACHED = "cached"; const val KIND_DOWNLOAD = "download"; const val KIND_DIRECT = "direct"
+    val KINDS = listOf(KIND_CACHED, KIND_DOWNLOAD, KIND_DIRECT)
+    const val OTHER = "other"
+    val CODECS = listOf("hevc", "h264", "av1", OTHER)
+    val AUDIO = listOf("atmos", "truehd", "dts", "dolby", "aac", OTHER)
+    fun kindLabel(k: String) = when (k) { KIND_CACHED -> "Debrid – gotowe w chmurze (start od razu)"; KIND_DOWNLOAD -> "Debrid – do pobrania"; else -> "Bezpośrednie / pozostałe" }
+    fun codecLabel(k: String) = when (k) { "hevc" -> "HEVC (H.265)"; "h264" -> "H.264 (AVC)"; "av1" -> "AV1"; else -> "Inne / nieokreślony" }
+    fun audioLabel(k: String) = when (k) { "atmos" -> "Dolby Atmos"; "truehd" -> "Dolby TrueHD"; "dts" -> "DTS / DTS-HD"; "dolby" -> "Dolby Digital (AC3 / E-AC3)"; "aac" -> "AAC"; else -> "Inne / nieokreślony" }
+    fun kindOf(s: StremioStream) = when { s.isDebridCached() -> KIND_CACHED; DebridResolve.needsCheck(s.url) -> KIND_DOWNLOAD; else -> KIND_DIRECT }
+    /** Podsumowanie wyboru na pigułce / w wierszu: „wszystkie”, „brak” albo lista krótkich etykiet. */
+    fun summary(all: List<String>, on: Set<String>, label: (String) -> String) = when {
+        on.containsAll(all) -> "wszystkie"; on.isEmpty() -> "brak"; on == setOf(KIND_CACHED) -> "tylko chmura"
+        else -> all.filter { it in on }.joinToString(", ") { label(it).substringBefore(" (").substringBefore(" –") }
+    }
+    private fun matches(r: AddonSearchRule, s: StremioStream): Boolean =
+        (r.allowedResolutions.size >= RESOLUTIONS.size || bucket(s.quality) in r.allowedResolutions) &&
+            (r.kinds.size >= KINDS.size || kindOf(s) in r.kinds) &&
+            (r.codecs.size >= CODECS.size || s.codec in r.codecs) &&
+            (r.audio.size >= AUDIO.size || s.audioTypes.any { it in r.audio })
+    /** (7.35) Źródła po regułach treści swoich wtyczek (bez limitu liczby) – automatyczny wybór przy wznawianiu / następnym odcinku. */
+    fun filter(streams: List<StremioStream>): List<StremioStream> = streams.filter { s -> ruleFor(s.addonUrl).let { it.enabled && matches(it, s) } }
     private val DEFAULT = AddonSearchRule()
 
     private val state = kotlinx.coroutines.flow.MutableStateFlow<Map<String, AddonSearchRule>>(emptyMap())
@@ -143,7 +170,10 @@ object AddonSearchRules {
                 o.keys().asSequence().associateWith { k ->
                     val r = o.getJSONObject(k)
                     val res = r.optJSONArray("res")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it in RESOLUTIONS }.toSet() } ?: RESOLUTIONS.toSet()
-                    AddonSearchRule(r.optBoolean("on", true), r.optInt("prio", NO_PRIORITY), res, r.optInt("max", StremioStreams.PER_ADDON).coerceAtLeast(0))
+                    fun set(key: String, all: List<String>) = r.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it in all }.toSet() } ?: all.toSet()
+                    AddonSearchRule(r.optBoolean("on", true), r.optInt("prio", NO_PRIORITY), res, r.optInt("max", StremioStreams.PER_ADDON).coerceAtLeast(0),
+                        set("kinds", KINDS), set("codecs", CODECS), set("audio", AUDIO))
+
                 }
             }.getOrDefault(emptyMap())
             loaded = true
@@ -155,7 +185,10 @@ object AddonSearchRules {
         runCatching {
             val o = JSONObject()
             m.forEach { (k, r) -> if (r != DEFAULT) o.put(k, JSONObject().put("on", r.enabled).put("prio", r.priorityIndex)
-                .put("res", org.json.JSONArray(r.allowedResolutions.toList())).put("max", r.maxResultsPerResolution)) }
+                .put("res", org.json.JSONArray(r.allowedResolutions.toList())).put("max", r.maxResultsPerResolution)
+                .apply { if (r.kinds.size < KINDS.size) put("kinds", org.json.JSONArray(r.kinds.toList())); if (r.codecs.size < CODECS.size) put("codecs", org.json.JSONArray(r.codecs.toList()))
+                    if (r.audio.size < AUDIO.size) put("audio", org.json.JSONArray(r.audio.toList())) }) }
+
             Prefs.stremioAddonRules = o.toString()
         }
     }
@@ -176,7 +209,16 @@ object AddonSearchRules {
         commit(m)
     }
 
-    /** Powrót do kolejności automatycznej (najczęściej oglądane wtyczki wyżej). */
+    /** (7.35) Wtyczka na sam początek ([toTop]) albo na sam koniec kolejności źródeł; [all] – bieżąca kolejność wszystkich wtyczek. */
+    fun moveToEdge(all: List<String>, addonUrl: String, toTop: Boolean) {
+        val l = all.toMutableList()
+        if (!l.remove(addonUrl)) return
+        if (toTop) l.add(0, addonUrl) else l.add(addonUrl)
+        setOrder(l)
+    }
+
+    /** Powrót do kolejności automatycznej
+ (najczęściej oglądane wtyczki wyżej). */
     fun resetOrder() { ensure(); commit(state.value.mapValues { it.value.copy(priorityIndex = NO_PRIORITY) }) }
 
     val customOrder: Boolean get() { ensure(); return state.value.values.any { it.priorityIndex != NO_PRIORITY } }
@@ -191,8 +233,13 @@ object AddonSearchRules {
     fun apply(addonUrl: String, streams: List<StremioStream>): List<StremioStream> {
         val r = ruleFor(addonUrl)
         if (!r.enabled) return emptyList()
-        val ok = if (r.allowedResolutions.size >= RESOLUTIONS.size) streams else streams.filter { bucket(it.quality) in r.allowedResolutions }
-        return StremioStreams.limit(ok, if (r.maxResultsPerResolution <= 0) Int.MAX_VALUE else r.maxResultsPerResolution)
+        val ok = streams.filter { matches(r, it) }
+        // (7.37) limit liczony OSOBNO dla źródeł gotowych w chmurze i dla pozostałych: przy „Wszystkie rodzaje” i limicie 5 lista ma
+        // do 5 z chmury i do 5 pozostałych z każdej rozdzielczości (dawniej jeden wspólny limit – gotowe w chmurze szły pierwsze
+        // i zajmowały wszystkie miejsca, więc inne rodzaje nigdy się nie pokazywały); wybrany jeden rodzaj – po prostu limit
+        val n = if (r.maxResultsPerResolution <= 0) Int.MAX_VALUE else r.maxResultsPerResolution
+        val (cloud, rest) = ok.partition { it.isDebridCached() }
+        return StremioStreams.limit(cloud, n) + StremioStreams.limit(rest, n)
     }
 
     fun resetForTest() { loaded = true; state.value = emptyMap(); version++ }

@@ -347,6 +347,7 @@ class StremioActivity : BaseActivity() {
         header.addView(icon(PlayerIcon.REFRESH, "Odśwież wtyczki") { refreshAddons() }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(4) })
         header.addView(icon(PlayerIcon.STAR, TmdbKeyUi.TITLE) { TmdbKeyUi.show(this, onTop10Changed = { applyTop10Selection() }) { build(searchQuery) } },
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(4) })
+        header.addView(icon(PlayerIcon.SETTINGS, StremioSettingsUi.TITLE) { openStremioSettings() }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(4) })
         account = icon(PlayerIcon.USER, "Konto") { accountMenu() }
         header.addView(account, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(4) })
         root.addView(header)
@@ -569,6 +570,9 @@ class StremioActivity : BaseActivity() {
         // (7.33) kolejność rzędów bieżącej zakładki
         searchBar.addView(StremioUi.button(this, "", PlayerIcon.EDIT) { editRowOrder() }.apply { contentDescription = ROW_ORDER_TITLE },
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(8) })
+        // (7.35) „Ustawienia Stremio” w oknie (te same pozycje co Ustawienia → Stremio)
+        searchBar.addView(StremioUi.button(this, "", PlayerIcon.SETTINGS) { openStremioSettings() }.apply { contentDescription = StremioSettingsUi.TITLE },
+            LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(8) })
         account = StremioUi.button(this, "", PlayerIcon.USER) { accountMenu() }
         if (obsidian) {
             // (7.17) „Obsidian Stream”: przyciski nagłówka w pasku nawigacji (nad treścią), u góry pigułki filtrów i wyszukiwarka
@@ -585,6 +589,7 @@ class StremioActivity : BaseActivity() {
             buttons.getOrNull(2)?.let { railBox.addView(it, LinearLayout.LayoutParams(-1, -2)) }
             buttons.getOrNull(3)?.let { railBox.addView(it, LinearLayout.LayoutParams(-1, -2)) }        // (7.21) Klucz TMDB
             buttons.getOrNull(4)?.let { railBox.addView(it, LinearLayout.LayoutParams(-1, -2)) }        // (7.33) Kolejność rzędów
+            buttons.getOrNull(5)?.let { railBox.addView(it, LinearLayout.LayoutParams(-1, -2)) }        // (7.35) Ustawienia Stremio
             railBox.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
             railBox.addView(StremioUi.button(this, "", PlayerIcon.CLOSE) { leaveScreen() }.apply { contentDescription = "Zamknij" }, LinearLayout.LayoutParams(-1, -2))
             filterBar = buildFilterBar()
@@ -771,6 +776,16 @@ class StremioActivity : BaseActivity() {
             }
             .setNegativeButton("Nie") { _, _ -> Prefs.stremioSync = 0; showBoard() }
             .setCancelable(false).show()
+    }
+
+    /**
+     * (7.35) Okno „Ustawienia Stremio” nad tablicą (bez wchodzenia do Ustawień); po zamknięciu tablica budowana od nowa tylko, gdy
+     * zmieniło się coś, co na nią wpływa (klucz TMDB, platformy Top 10, VOD osobno).
+     */
+    private fun openStremioSettings() {
+        fun snap() = listOf(Prefs.stremioTop10Platforms, pl.iptv.tv.data.StremioTmdb.available, Prefs.vodSeparate, Prefs.stremioTop10Hours)
+        val before = snap()
+        StremioSettingsUi.show(this) { if (!isFinishing && snap() != before) build(searchQuery) }
     }
 
     private fun accountMenu() {

@@ -970,7 +970,7 @@ class YtPlayerActivity : AppCompatActivity() {
             val id = videoId; val title = titleView.text.toString(); val ch = stageArtist()
             val sec = (player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L) / 1000
             lifecycleScope.launch {
-                val t = YtLyrics.find(title, ch, sec)
+                val t = YtLyrics.find(title, ch, sec, id)
                 if (videoId == id && ::stage.isInitialized) { stage.setLyricDelay(YtLyrics.delayFor(id)); stage.setLyrics(t) }
             }
         }
@@ -1145,7 +1145,7 @@ class YtPlayerActivity : AppCompatActivity() {
         override fun seekTo(ms: Long) { player?.seekTo(ms) }
         override suspend fun lyrics(): YtLyrics.Result? {
             val sec = (player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L) / 1000
-            return YtLyrics.find(titleView.text.toString(), stageArtist(), sec)
+            return YtLyrics.find(titleView.text.toString(), stageArtist(), sec, videoId)
         }
         override fun lyricDelayMs() = YtLyrics.delayFor(videoId)
         override suspend fun search(q: String): List<YtVideo> = YtKeyless.search(q)

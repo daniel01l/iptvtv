@@ -181,6 +181,8 @@ object Playback {
         }
         override fun onPlayerError(e: androidx.media3.common.PlaybackException) {
             val p = player ?: return
+            // (7.36) połączenia starego kanału zamknięte przed przełączeniem ([prepareSwitch]) – jego błąd wczytywania to nie awaria
+            if (preClosed) return
             // adres bez rozszerzenia, a serwer podaje listę HLS (np. Xtream „…/123”) – druga próba jako HLS (jak zewnętrzne odtwarzacze)
             if (e.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED && guessMime(url ?: "") == null && url !in hlsUrls) {
                 val c = lastCtx; val ch = lastChannel; val u = url
@@ -923,7 +925,7 @@ object Playback {
             if (engine == ENGINE_TUNNELING && P.hwAccel && !sessionSoftware && profile == null) b.setTunnelingEnabled(true)
             setParameters(b)
         }
-        val start = if (P.lowLatency) 800 else LIVE_START_BUFFER_MS
+        val start = if (P.lowLatency) minOf(800, LIVE_START_BUFFER_MS) else LIVE_START_BUFFER_MS
         var rebuffer = LIVE_REBUFFER_MS
         val load = if (profile?.buffer == 1) {
             // (7.5) profil kanału „duży bufor” (ręczne dopasowanie zacinającego się kanału): więcej zapasu przed startem i po przycięciu
@@ -1047,7 +1049,12 @@ object Playback {
     const val START_BUFFER_MS = 2_000
     const val REBUFFER_MS = 5_000
     /** (7.17) Kanały na żywo: zapas przed startem i po przycięciu (ms) – `bufferForPlaybackMs` / `…AfterRebufferMs`. */
-    const val LIVE_START_BUFFER_MS = 1_000
+    /**
+     * (7.36) Start po 0,5 s zapasu (dawniej 1 s): strumień na żywo nadawany w tempie rzeczywistym potrzebuje co najmniej tyle czasu,
+     * ile wynosi próg – przy 1 s każdy kanał z serwera bez „paczki startowej” ruszał o pół sekundy później. Próg po przycięciu
+     * ([LIVE_REBUFFER_MS]) i jego automatyczne podnoszenie ([AdaptiveLiveLoadControl]) – bez zmian.
+     */
+    const val LIVE_START_BUFFER_MS = 500
     const val LIVE_REBUFFER_MS = 2_000
     /** Urządzenie „2 GB” (z zapasem na pamięć zarezerwowaną przez system – raportowane ~1,8–2,0 GB). */
     const val LOW_RAM_BYTES = 2_600L * 1024 * 1024
@@ -1191,6 +1198,22 @@ object Playback {
     }
 
     /** Odtwarza [streamUrl]; ten sam adres nie jest uruchamiany ponownie. Zwraca true, gdy rozpoczęto nowe odtwarzanie. */
+    /** Połączenia bieżącego kanału zamknięte przez [prepareSwitch] – czeka na [play] nowego kanału. */
+    @Volatile private var preClosed = false
+
+    /**
+     * (7.36) Zapowiedź zmiany kanału (naciśnięta strzałka, start nowego kanału za chwilę – opóźnienie przełączania): połączenia
+     * bieżącego strumienia zamykane OD RAZU, a odtwarzacz dogrywa to, co ma w buforze. Gdy po opóźnieniu otwierany jest nowy
+     * kanał, serwer dostawcy ma już zwolnione miejsce (limit jednego połączenia – dawniej stare i nowe połączenie mijały się
+     * o milisekundy i nowy kanał bywał wstrzymywany do ponowienia). Pierwszy kanał po uruchomieniu nie ma poprzednika – stąd
+     * startował najszybciej. Bez zwalniania dekodera (ten sam odtwarzacz, szybkie przejście jak dotąd).
+     */
+    fun prepareSwitch() {
+        if (player == null || url == null || preClosed) return
+        main.removeCallbacks(startRetry); main.removeCallbacks(startCheck); main.removeCallbacks(retry)
+        calls?.close(); preClosed = true
+    }
+
     fun play(c: Context, ch: Channel, streamUrl: String, force: Boolean = false, mime: String? = null): Boolean {
         // inny kanał niż dobierany w tle – dobór przerwany (odtwarzacz testowy zwolniony)
         ChannelEngineOptimizer.cancelUnless(streamUrl)
@@ -1236,7 +1259,8 @@ object Playback {
         // ten sam kanał gra dalej bez restartu – chyba że od dłuższej chwili tylko buforuje (zawieszony strumień
         // z podglądu lub sprzed przełączenia: dawniej zostawał zawieszony aż do zmiany ustawień silnika)
         if (!force && streamUrl == url && p.playbackState != androidx.media3.common.Player.STATE_IDLE && p.playerError == null &&
-            !stalledFor(SAME_URL_STALL_MS) && !headless) { p.playWhenReady = true; return false }
+            !stalledFor(SAME_URL_STALL_MS) && !headless && !preClosed) { p.playWhenReady = true; return false }
+        preClosed = false
         val wasHeadless = headless; headless = false
         // czysty start (zwolnione dekodery + nowa powierzchnia obrazu): po błędzie, po kanale, który nie zdążył ruszyć
         // (np. wadliwy strumień), i zawsze na słabszych urządzeniach – inaczej następny kanał potrafi zaciąć obraz
@@ -1253,6 +1277,8 @@ object Playback {
         // ruszał w pół sekundy, czekał wtedy na ponowienie po kilku sekundach). Przerwane żądania starego źródła nie są błędem
         // nowego ([canceledByUs] w pomiarze), a stare źródło jest zwalniane w tej samej turze wątku.
         previousCalls?.close()
+        // (7.37) archiwum (adres inny niż kanału): większe progi bufora – bez przycinek co kilka sekund
+        liveLoad?.archive = streamUrl != ch.url
         p.setMediaSource(mediaSource(c, ch, streamUrl, mimeFor(streamUrl, mime, profile), streamCalls))
         p.playWhenReady = true
         p.prepare()
