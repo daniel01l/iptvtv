@@ -112,7 +112,7 @@ class V18Test {
     }
 
     @Test fun remoteReceiveFromPhone() {
-        Prefs.remotePin = "4321"
+        Prefs.remotePin = "4321"; Prefs.remoteOn = true      // (7.40) strona przyjmuje listy tylko po zgodzie
         RemoteServer.start(ctx)
         try {
             assertTrue(RemoteServer.running)

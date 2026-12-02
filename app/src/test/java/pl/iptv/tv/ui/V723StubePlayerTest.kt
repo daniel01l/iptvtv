@@ -187,7 +187,7 @@ class V723StubePlayerTest {
         // 10 s przed końcem – pigułka po stronie następnego (prawa, dół), obramowanie ładuje się przez 10 s
         a.checkUpNext(posMs = 90_000, durMs = 100_000); idle(100)
         assertTrue(pill.shown)
-        assertTrue(pill.text.toString().startsWith("⏭ Co następuje:  ▶ Film nx1"))
+        assertTrue(pill.text.toString().startsWith("Co następuje:  Film nx1"))
         assertEquals(android.view.Gravity.END or android.view.Gravity.BOTTOM, (pill.layoutParams as android.widget.FrameLayout.LayoutParams).gravity)
         idle(5_000)
         assertTrue(pill.shown); assertTrue(pill.progress in 0.3f..0.7f)

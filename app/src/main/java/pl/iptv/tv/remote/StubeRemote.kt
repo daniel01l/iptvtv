@@ -44,7 +44,7 @@ object StubeRemote {
     fun newPin(): String { Prefs.stubePin = ""; fails = 0; lockedUntil = 0; return ensurePin() }
 
     /** Adres strony sterowania (pierwszy adres IPv4 w sieci lokalnej). */
-    fun pageUrl(): String? = RemoteServer.localIps().firstOrNull()?.let { "http://$it:${RemoteServer.PORT}/stube" }
+    fun pageUrl(): String? = RemoteServer.localIps().firstOrNull()?.let { "http://$it:${RemoteServer.port}/stube" }
 
     /** Włączenie sterowania: serwer HTTP działa, dopóki sterowanie jest włączone. */
     fun setEnabled(c: Context, on: Boolean) {

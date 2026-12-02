@@ -19,12 +19,21 @@ class HomeActivity : Activity() {
         const val STORM_MS = 10_000L
         const val STORM_COUNT = 6
         const val RETRY_MS = 1_500L
+        /**
+         * (7.40) Tuż po włączeniu urządzenia system potrafi wywołać ekran główny drugi raz (koniec animacji startu, odblokowanie
+         * użytkownika, ustawienia producenta). Drugie HOME w tym czasie bez żadnego naciśnięcia pilota w aplikacji to nie
+         * użytkownik – nie zamyka ekranu otwartego przez akcję startową (dawniej kanał / STube znikał, zostawał pulpit).
+         */
+        const val BOOT_GRACE_MS = 8_000L
+        @Volatile var firstForwardAt = -BOOT_GRACE_MS * 10
+        /** Wywołania HOME uznane za powtórzenie systemu po starcie (testy). */
+        var bootRepeats = 0
         @Volatile var lastForwardAt = -REPEAT_MS * 10
         /** Ochrona włączona (Robolectric – wył., testy wywołują HOME seriami; [guardForTest] włącza). */
         var guardForTest: Boolean? = null
         val guard: Boolean get() = guardForTest ?: (android.os.Build.FINGERPRINT != "robolectric")
         val recentForwards = ArrayDeque<Long>()
-        fun resetForTest() { lastForwardAt = -REPEAT_MS * 10; recentForwards.clear(); guardForTest = null }
+        fun resetForTest() { lastForwardAt = -REPEAT_MS * 10; recentForwards.clear(); guardForTest = null; firstForwardAt = -BOOT_GRACE_MS * 10; bootRepeats = 0 }
         /** Identyfikator bieżącego rozruchu: licznik rozruchów systemu albo (starsze systemy) minuta włączenia urządzenia. */
         fun bootId(c: Context): String {
             val n = runCatching { android.provider.Settings.Global.getInt(c.contentResolver, android.provider.Settings.Global.BOOT_COUNT) }.getOrNull()
@@ -55,6 +64,19 @@ class HomeActivity : Activity() {
         val first = !storm && runCatching { Prefs.init(this); firstSinceBoot(this) }.getOrDefault(false)
         if (storm) runCatching { Prefs.init(this) }
         runCatching { pl.iptv.tv.ui.X25Theme.refreshLauncher(this) }
+        fun leave() { finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
+        // (7.40) po aktualizacji z ekranu postępu: system sam otwiera ekran główny (tryb launchera) – zamiast pulpitu powrót na
+        // ekran sprzed aktualizacji; gdy aplikację otwiera już odbiornik aktualizacji – nic więcej (bez zamykania tego ekranu)
+        val U = pl.iptv.tv.update.UpdateResume
+        if (runCatching { U.pending(this) }.getOrNull() != null) {
+            if (U.claimLaunch()) runCatching { startActivity(pl.iptv.tv.update.UpdatedReceiver.launchIntent(this)) }
+            leave(); return
+        }
+        if (U.launchingNow && now - U.launchedAt < BOOT_GRACE_MS && pl.iptv.tv.ui.MainActivity.alive && IptvApp.lastUserInputAt < U.launchedAt) { leave(); return }
+        if (first) firstForwardAt = now
+        else if (guard && !storm && now - firstForwardAt < BOOT_GRACE_MS && IptvApp.lastUserInputAt < firstForwardAt && pl.iptv.tv.ui.MainActivity.alive) {
+            bootRepeats++; leave(); return
+        }
         // kolejne HOME: od razu pulpit (X25 / ekran główny PS5) – bez przechodzenia przez listę kanałów (bez mignięcia)
         if (!first && !storm && runCatching { pl.iptv.tv.ui.X25Theme.dashboardOn }.getOrDefault(false) && runCatching {
                 startActivity(pl.iptv.tv.ui.X25Theme.dashboardIntent(this).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

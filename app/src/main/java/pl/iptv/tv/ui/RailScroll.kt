@@ -61,3 +61,39 @@ class RailHorizontalScrollView(c: Context) : HorizontalScrollView(c) {
         return true
     }
 }
+
+/**
+ * (7.40) Rząd kafelków funkcji odtwarzacza STube: bez skoku przewijania przy zmianie fokusu (wbudowane „pokaż zaznaczony” wyłączone –
+ * `revealOnFocusHint`), zamiast tego łagodne przewinięcie tak, by zaznaczony kafelek stał w środku rzędu (pierwszy / ostatni – przy
+ * krawędzi), a kafelki przy granicy rzędu wygaszają się miękko zamiast ostrego ucięcia.
+ */
+class TileScrollView(c: Context) : HorizontalScrollView(c) {
+    private var anim: ObjectAnimator? = null
+    private val r = Rect()
+
+    init {
+        isHorizontalScrollBarEnabled = false; overScrollMode = OVER_SCROLL_NEVER; isFocusable = false
+        isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(Ui.dp(40))
+    }
+
+    override fun requestChildFocus(child: View?, focused: View?) {
+        focused?.revealOnFocusHint = false
+        super.requestChildFocus(child, focused)
+        if (focused != null) reveal(focused)
+    }
+
+    /** Przewinięcie do [v] (środek kafelka w środku rzędu). */
+    fun reveal(v: View) {
+        val content = getChildAt(0) ?: return
+        val view = width - paddingLeft - paddingRight
+        if (view <= 0 || v.width <= 0) return
+        val max = (content.width - view).coerceAtLeast(0)
+        r.set(0, 0, v.width, v.height)
+        if (runCatching { offsetDescendantRectToMyCoords(v, r) }.isFailure) return
+        val target = (r.centerX() - paddingLeft - view / 2).coerceIn(0, max)
+        if (target == scrollX) return
+        anim?.cancel()
+        if (pl.iptv.tv.ui.DevicePerformanceProfile.uiLow) { scrollTo(target, 0); return }
+        anim = ObjectAnimator.ofInt(this, "scrollX", scrollX, target).apply { duration = 200; interpolator = DecelerateInterpolator(1.6f); start() }
+    }
+}

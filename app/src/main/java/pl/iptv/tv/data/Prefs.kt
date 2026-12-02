@@ -159,6 +159,10 @@ object Prefs {
     /** (7.34) Wygaszacz STube: styl equalizera ([pl.iptv.tv.ui.StubeSaver.Style]) i wygaszacz także podczas muzyki (tryb muzyczny). */
     var ytSaverStyle: Int get() = int("yt_saver_style", 0); set(v) = putInt("yt_saver_style", v)
     var ytSaverMusic: Boolean get() = bool("yt_saver_music", true); set(v) = putBool("yt_saver_music", v)
+    /** (7.40) Wygaszacz STube: bieżący wers tekstu piosenki albo napisy filmu na wygaszaczu. */
+    var ytSaverText: Boolean get() = bool("yt_saver_text", true); set(v) = putBool("yt_saver_text", v)
+    /** (7.40) Android Auto: bieżący wers zsynchronizowanego tekstu piosenki w wierszu wykonawcy ekranu „Teraz odtwarzane”. */
+    var autoLyrics: Boolean get() = bool("auto_lyrics", true); set(v) = putBool("auto_lyrics", v)
     /** Po końcu filmu – następna pozycja z kolejki (inaczej propozycje). */
     var queueAutoplay: Boolean get() = bool("queue_auto", true); set(v) = putBool("queue_auto", v)
     /** STube: kod parowania telefonu (4 cyfry) i zgoda na sterowanie z telefonu. */
@@ -244,6 +248,8 @@ object Prefs {
     var stremioSubSize: Int get() = int("stremio_sub_size", 1); set(v) = putInt("stremio_sub_size", v)
     var stremioSubColor: Int get() = int("stremio_sub_color", 0); set(v) = putInt("stremio_sub_color", v)
     var stremioSubDelay: Int get() = int("stremio_sub_delay", 0); set(v) = putInt("stremio_sub_delay", v)
+    /** (7.40) Przesunięcie napisów zapamiętane dla filmu / odcinka (JSON {identyfikator: ms}); [stremioSubDelay] – wartość domyślna. */
+    var stremioSubDelays: String get() = str("stremio_sub_delays"); set(v) = put("stremio_sub_delays", v)
     var stremioAspect: Int get() = int("stremio_aspect", 0); set(v) = putInt("stremio_aspect", v)
     /** (7.23) Wymuszone proporcje obrazu Stremio: 0 – z materiału, 1 – 16:9, 2 – 4:3. */
     var stremioAspectRatio: Int get() = int("stremio_ratio", 0); set(v) = putInt("stremio_ratio", v)
@@ -257,6 +263,19 @@ object Prefs {
     var stremioSubLang: String get() = str("stremio_sub_lang", "pol"); set(v) = put("stremio_sub_lang", v)
     /** (7.39) Pozycje „Polski – tłumaczenie AI” na liście napisów Stremio, gdy brak polskich ([SubTranslate]). */
     var stremioSubTranslate: Boolean get() = bool("stremio_sub_tr", true); set(v) = putBool("stremio_sub_tr", v)
+    /** (7.40) Lektor AI (PL) w odtwarzaczach Stremio: tryb 0 wył. / 1 automatyczny (brak polskiego dźwięku) / 2 zawsze; głos; klucze usług. */
+    var narratorMode: Int get() = int("narrator_mode", 0).coerceIn(0, 2); set(v) = putInt("narrator_mode", v.coerceIn(0, 2))
+    var narratorVoice: Int get() = int("narrator_voice", 0); set(v) = putInt("narrator_voice", v)
+    /** Silnik syntezy lektora: 0 automatyczny (głos z kluczem → systemowy), 1 tylko systemowy TTS, 2 własny klucz (wybrany głos). */
+    var narratorEngine: Int get() = int("narrator_engine", 0).coerceIn(0, 2); set(v) = putInt("narrator_engine", v.coerceIn(0, 2))
+    var narratorShowSubs: Boolean get() = bool("narrator_subs", false); set(v) = putBool("narrator_subs", v)
+    /** Głośność filmu podczas kwestii lektora (procent). */
+    var narratorDuck: Int get() = int("narrator_duck", 40).coerceIn(0, 100); set(v) = putInt("narrator_duck", v.coerceIn(0, 100))
+    var narratorAzureKey: String get() = str("narrator_az_key"); set(v) = put("narrator_az_key", v.trim())
+    var narratorAzureRegion: String get() = str("narrator_az_region", "westeurope"); set(v) = put("narrator_az_region", v.trim().lowercase())
+    var narratorElevenKey: String get() = str("narrator_el_key"); set(v) = put("narrator_el_key", v.trim())
+    var narratorElevenVoice: String get() = str("narrator_el_voice"); set(v) = put("narrator_el_voice", v.trim())
+    var narratorOpenAiKey: String get() = str("narrator_oa_key"); set(v) = put("narrator_oa_key", v.trim())
     /** Źródła Stremio bez polskiej ścieżki mimo oznaczenia lektora (skróty kluczy, po jednym w linii). */
     var stremioNotPolish: String get() = str("stremio_not_pl"); set(v) = put("stremio_not_pl", v)
     /** (7.18) Wtyczki Stremio, z których naprawdę się ogląda (JSON adres → liczba seansów ≥ 10 %). */
@@ -418,6 +437,8 @@ object Prefs {
     var updateLastCheck: Long
         get() = sp.getLong("update_check", 0)
         set(v) = sp.edit().putLong("update_check", v).apply()
+    /** (7.40) Miejsce, z którego ruszyła aktualizacja (JSON – [pl.iptv.tv.update.UpdateResume]); zapis od razu – proces zaraz ginie. */
+    var updateResume: String get() = str("update_resume"); set(v) = sp.edit().putString("update_resume", v).commit().let { }
 
     // ---- obraz ----
     var aspectMode: Int get() = int("aspect", 0); set(v) = putInt("aspect", v)

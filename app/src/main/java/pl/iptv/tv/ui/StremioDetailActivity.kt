@@ -112,7 +112,7 @@ class StremioDetailActivity : BaseActivity() {
         super.onCreate(savedInstanceState)
         setThemedContent(build())
         // (7.38) silnik LibVLC: biblioteki natywne wczytywane w tle już tutaj (szybszy start pierwszego źródła)
-        if (pl.iptv.tv.data.Prefs.stremioPlayerKind == StremioSettingsUi.ENGINE_VLC && PlaybackEngines.libVlc.available) StremioVlcPlayerActivity.warmUp()
+        if (pl.iptv.tv.data.Prefs.stremioPlayerKind == StremioSettingsUi.ENGINE_VLC && PlaybackEngines.libVlc.available) StremioVlcPlayerActivity.warmUp(this)
         updateLibraryButton()                 // (7.20) stan „Do obejrzenia” od razu (oba układy)
         title.text = intent.getStringExtra(EXTRA_NAME)
         intent.getStringExtra(EXTRA_POSTER)?.takeIf { it.isNotBlank() }?.let { poster.load(it) { crossfade(false); fitTo(poster, Ui.dp(170), Ui.dp(252)) } }

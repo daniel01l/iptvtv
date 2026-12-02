@@ -84,8 +84,10 @@ class V737Test {
         val ok = list.filter(StremioSubSearch::usable)
         assertEquals(6, ok.size)
         val ranked = StremioSubSearch.rank(ok, preferred = "ger")
-        assertEquals(listOf("pol", "Polish", "ger", "eng", "ara", "spa"), ranked.map { it.lang })
-        assertEquals(listOf("pol", "Polish", "eng", "ara", "ger", "spa"), StremioSubSearch.rank(ok).map { it.lang })
+        assertEquals(listOf("pol", "Polish", "ger", "eng", "ara", "spa"), ranked.filterNot { SubTranslate.isTranslated(it) }.map { it.lang })
+        // (7.40) propozycja tłumaczenia bezpośrednio pod angielskimi – także przy polskich napisach
+        assertEquals(listOf("pol", "Polish", "ger", "eng", SubTranslate.LANG, "ara", "spa"), ranked.map { it.lang })
+        assertEquals(listOf("pol", "Polish", "eng", "ara", "ger", "spa"), StremioSubSearch.rank(ok).filterNot { SubTranslate.isTranslated(it) }.map { it.lang })
         // kandydaci po nieudanym wczytaniu: ten sam język, od wybranych
         assertEquals(listOf("http://s/eng"), StremioSubSearch.sameLanguage(ok, ok.first { it.lang == "eng" }).map { it.url })
         assertEquals("Polski", StremioSubs.langName("Polish")); assertEquals("Polski", StremioSubs.langName("pol")); assertEquals("Angielski", StremioSubs.langName("english"))

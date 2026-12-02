@@ -113,6 +113,36 @@ object SubTranslate {
         return a + b
     }
 
+    // ---------------- (7.40) propozycje w menu napisów i tłumaczenie kwestii na żywo (napisy wbudowane w plik) ----------------
+
+    /** Pozycja menu napisów bezpośrednio pod angielskimi napisami (z wtyczki albo wbudowanymi w plik). */
+    const val OFFER_LABEL = "   ↳ Przetłumacz na polski (AI)"
+    /** LibVLC nie udostępnia tekstu napisów wbudowanych – tłumaczenie w odtwarzaczu Media3. */
+    const val OFFER_IN_MEDIA3 = "   ↳ Przetłumacz na polski (AI) – w odtwarzaczu Media3"
+    const val LIVE_NOTE = "Napisy wbudowane tłumaczone na bieżąco – pierwsze kwestie mogą pojawić się z opóźnieniem"
+    /** Najdłużej tyle czeka kwestia napisów wbudowanych na tłumaczenie – potem pokazywany jest oryginał. */
+    const val LIVE_TIMEOUT_MS = 1500L
+    const val LIVE_CACHE = 800
+
+    private val liveCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>) = size > LIVE_CACHE
+    }
+
+    /**
+     * Jedna kwestia napisów wbudowanych w plik (odtwarzacz dostaje je dopiero w chwili wyświetlenia, więc nie da się przetłumaczyć
+     * całej ścieżki z góry): tekst oczyszczony ([clean]) → polski, podzielony na dwie linie ([wrap]). Powtórzona kwestia
+     * (przewinięcie, ponowne oglądanie w tej sesji) – z pamięci, bez sieci. Null – błąd usługi (zostaje oryginał).
+     */
+    suspend fun translateLine(text: String): String? {
+        val src = clean(text)
+        if (src.none { it.isLetter() }) return null
+        synchronized(liveCache) { liveCache[src] }?.let { return it }
+        val out = withContext(Dispatchers.IO) { translateBatch(listOf(src))?.firstOrNull()?.takeIf { it.isNotBlank() } } ?: return null
+        val shown = wrap(out)
+        synchronized(liveCache) { liveCache[src] = shown }
+        return shown
+    }
+
     private fun cacheFile(key: String): File? = dir?.let { d ->
         val h = java.security.MessageDigest.getInstance("SHA-1").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
         File(d, "$h.json")

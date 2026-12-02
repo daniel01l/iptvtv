@@ -52,6 +52,8 @@ class STubeActivity : BaseActivity() {
     override fun onPause() { super.onPause(); StubeTheme.exit(); if (StubeImportUi.current == null) StubeImport.onPending = null; pl.iptv.tv.data.StubeLinks.onPending = null }
 
     companion object {
+        /** Podpis pozycji konta na pasku: połączone / niepołączone. */
+        const val ACCOUNT_LOGGED = "Zalogowany"; const val ACCOUNT_LOGIN = "Zaloguj do YouTube"
         /** Fraza do wyszukania od razu (polecenie z telefonu). */
         const val EXTRA_QUERY = "query"
         /** Zwłoka podglądu kategorii / podkategorii przy najechaniu (ms). */
@@ -232,6 +234,7 @@ class STubeActivity : BaseActivity() {
         pl.iptv.tv.data.StubeLinks.onPending = { runOnUiThread { offerPendingLink() } }
         offerPendingLink()
         if (sessionSeen != pl.iptv.tv.data.YtSession.version) { sessionSeen = pl.iptv.tv.data.YtSession.version; if (category?.id == STubeScreen.CAT_FOR_YOU) reloadForYou() }
+        updateAccountLabel(); navRail?.refreshLabels()
         if (builtFor == null) return   // pierwsze rzędy po wczytaniu postępu (onCreate)
         // powrót z Ustawień / odtwarzacza: nowe rzędy (konto, źródło, historia) – z zachowaniem rzędu i kafelka, na którym był fokus
         if (builtFor != stateKey()) buildKeepingPosition()
@@ -239,6 +242,19 @@ class STubeActivity : BaseActivity() {
     }
 
     private var sessionSeen = pl.iptv.tv.data.YtSession.version
+
+    /**
+     * Podpis pozycji konta na pasku: połączone konto (sesja YouTube albo dawne logowanie) – „Zalogowany”, inaczej „Zaloguj do
+     * YouTube”; wygasła sesja – zachęta do ponownego połączenia. Kliknięcie w obu stanach otwiera to samo okno ([openAccount]).
+     */
+    private fun updateAccountLabel() {
+        val s = pl.iptv.tv.data.YtSession
+        account.contentDescription = when {
+            s.connected && s.expired -> "Sesja wygasła – zaloguj ponownie"
+            s.connected || YouTubeTokens.loggedIn -> ACCOUNT_LOGGED
+            else -> ACCOUNT_LOGIN
+        }
+    }
 
     private fun offerPendingLink() {
         if (isFinishing || StubeLinksUi.shown) return
@@ -382,7 +398,7 @@ class STubeActivity : BaseActivity() {
     /** (7.39) Ikona konta: okno „Ustawienia STube” nad ekranem (jak w Stremio) – konto, sesja, odtwarzacz, wygląd; bez przechodzenia do Ustawień. */
     private fun openAccount() {
         val before = stateKey()
-        StubeSettingsUi.show(this) { if (!isFinishing) { if (builtLook != StubeTheme.key) recreate() else if (before != stateKey()) buildKeepingPosition() } }
+        StubeSettingsUi.show(this) { if (!isFinishing) { updateAccountLabel(); navRail?.refreshLabels(); if (builtLook != StubeTheme.key) recreate() else if (before != stateKey()) buildKeepingPosition() } }
     }
 
     private fun search(q: String) {
@@ -410,7 +426,7 @@ class STubeActivity : BaseActivity() {
         account.text = initial; account.textSize = 20f; account.typeface = android.graphics.Typeface.DEFAULT_BOLD
         if (initial.isNotEmpty()) { account.setCompoundDrawables(null, null, null, null); account.setPadding(0, 0, 0, 0); account.gravity = Gravity.CENTER }
         else account.setCompoundDrawables(PlayerIcon(PlayerIcon.USER, account.textColors).apply { setBounds(0, 0, Ui.dp(24), Ui.dp(24)) }, null, null, null)
-        account.contentDescription = if (YouTubeTokens.loggedIn) "Konto YouTube: " + YouTubeTokens.accountName.ifBlank { "Konto" } else "Zaloguj do YouTube"
+        updateAccountLabel()
         navRail?.let { it.styleItems(); it.refreshLabels() }
         info.visibility = View.GONE
         rows = STubeScreen.rows(searchQuery)
@@ -977,7 +993,7 @@ class STubeActivity : BaseActivity() {
                 STubeScreen.ACT_LOGIN -> YtSessionUi.connect(this) { ok -> if (ok && !isFinishing) buildKeepingPosition() }
                 STubeScreen.ACT_SMARTTUBE_SEARCH -> searchQuery?.let { SmartTubeIntegrationHelper.search(this, it) }
                 STubeScreen.ACT_CREATOR -> openCreator()
-                STubeScreen.ACT_SESSION -> YtSessionUi.connect(this) { ok -> if (ok) reloadForYou() }
+                STubeScreen.ACT_SESSION -> YtSessionUi.connect(this) { ok -> if (ok && !isFinishing) { updateAccountLabel(); navRail?.refreshLabels(); reloadForYou() } }
                 STubeScreen.ACT_ADD_LINK -> StubeLinksUi.add(this) { reloadForYou() }
                 else -> if (r === categoryRow) category?.let { c -> gridList?.let { openGridList(it, force = true) } ?: openCategory(c, subcategory = sub, rebuildChips = false) } else { r.tiles.clear(); r.adapter.notifyDataSetChanged(); statusOf(r)?.text = "Wczytywanie…"; load(r, null, true) }
             }

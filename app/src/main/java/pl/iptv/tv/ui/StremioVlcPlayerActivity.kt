@@ -68,13 +68,77 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         /**
          * (7.38) Biblioteki natywne LibVLC wczytane wcześniej, w tle (ekran szczegółów tytułu przy silniku LibVLC) – pierwsze
          * uruchomienie odtwarzacza nie czeka na ich ładowanie (na słabszych boxach nawet ponad sekundę).
+         * (7.40) Z kontekstem [c] w tle powstaje też od razu sam silnik ([library]) – start filmu nie czeka na jego inicjalizację.
          */
-        fun warmUp() {
-            if (warmed) return
+        fun warmUp(c: Context? = null) {
+            if (warmed && (c == null || shared != null)) return
             warmed = true
-            Thread({ runCatching { org.videolan.libvlc.LibVLC.loadLibraries() } }, "VlcWarmUp").apply { priority = Thread.MIN_PRIORITY }.start()
+            val app = c?.applicationContext
+            Thread({
+                runCatching { org.videolan.libvlc.LibVLC.loadLibraries() }
+                if (app != null) runCatching { library(app); sharedHandler.post { libraryIdle() } }
+            }, "VlcWarmUp").apply { priority = Thread.MIN_PRIORITY }.start()
         }
         @Volatile private var warmed = false
+
+        /** Opcje silnika (stałe – jeden silnik dla kolejnych filmów). */
+        private val OPTIONS = arrayListOf("--network-caching=$CACHING_MS", "--file-caching=$CACHING_MS", "--http-reconnect", "--stats",
+            "--no-video-title-show", "--avcodec-hw=any", "--subsdec-encoding=Windows-1250", "--no-sub-autodetect-file")
+        private val sharedLock = Any()
+        @Volatile private var shared: org.videolan.libvlc.LibVLC? = null
+        private val sharedHandler = Handler(Looper.getMainLooper())
+        private var sharedUsers = 0
+        private val dropShared = Runnable {
+            val s = synchronized(sharedLock) { if (sharedUsers > 0) null else { val x = shared; shared = null; x } }
+            if (s != null) Thread({ runCatching { s.release() } }, "VlcIdleRelease").start()
+        }
+        /** Silnik bez odtwarzacza zwalniany po tylu ms (nie zajmuje pamięci, gdy Stremio nie jest używane). */
+        const val SHARED_IDLE_MS = 180_000L
+
+        /**
+         * (7.40) Wspólny silnik LibVLC: tworzony raz (w tle przy [warmUp] albo przy pierwszym filmie) i używany przez kolejne
+         * odtworzenia – dawniej każdy start filmu i każdy powrót do odtwarzacza tworzył silnik od nowa.
+         */
+        fun library(c: Context): org.videolan.libvlc.LibVLC = synchronized(sharedLock) {
+            sharedHandler.removeCallbacks(dropShared)
+            sharedUsers++
+            shared ?: org.videolan.libvlc.LibVLC(c.applicationContext, OPTIONS).also { shared = it }
+        }
+
+        /** Odtwarzacz zwolniony: silnik zostaje na [SHARED_IDLE_MS] (następny film / odcinek startuje szybciej), potem jest zwalniany. */
+        fun libraryIdle() {
+            val free = synchronized(sharedLock) { sharedUsers = (sharedUsers - 1).coerceAtLeast(0); sharedUsers == 0 }
+            sharedHandler.removeCallbacks(dropShared)
+            if (free) sharedHandler.postDelayed(dropShared, SHARED_IDLE_MS)
+        }
+
+        /** Start uznany za zablokowany, gdy po zgłoszeniu „odtwarzanie” czas filmu nie ruszył przez tyle ms – wtedy ponowienie pozycji. */
+        const val START_KICK_MS = 3_500L
+        /** Najwięcej ponowień pozycji przy starcie; potem jeden pełny restart odtwarzacza od tej samej pozycji. */
+        const val START_KICKS = 2
+        /** Odtwarzanie stoi (bez buforowania i bez pauzy) dłużej niż tyle – ponowienie pozycji; nie częściej niż [STALL_COOLDOWN_MS]. */
+        const val STALL_MS = 8_000L
+        const val STALL_COOLDOWN_MS = 20_000L
+        /** Czas filmu musi urosnąć o tyle, żeby start uznać za faktyczny (obraz i dźwięk idą). */
+        const val STARTED_AFTER_MS = 300L
+        /** Obraz uznany za zamrożony, gdy przy idącym dźwięku żadna klatka nie została wyświetlona przez tyle ms. */
+        const val FREEZE_MS = 3_500L
+        /** Kolejne zamrożenie w tym czasie od poprzedniego = odświeżenie pozycji nie pomogło – następny tryb obrazu. */
+        const val FREEZE_REPEAT_MS = 45_000L
+        /** Tryby obrazu: zwykły (dekoder sprzętowy), bezpieczny (większy bufor, bez odrzucania spóźnionych klatek), programowy. */
+        const val VIDEO_NORMAL = 0; const val VIDEO_SAFE = 1; const val VIDEO_SOFTWARE = 2
+        const val SAFE_CACHING_MS = 3_000
+        fun nextVideoMode(mode: Int): Int = (mode + 1).coerceAtMost(VIDEO_SOFTWARE)
+
+        /**
+         * Zapas pobierania z wyprzedzeniem (KiB) wg pamięci urządzenia: LibVLC czyta dalej w tle niezależnie od krótkiego bufora
+         * startu, więc chwilowe spowolnienie łącza nie zatrzymuje filmu (domyślne 16 MiB to przy 4K ok. 1,5 s materiału).
+         */
+        fun prefetchKb(totalRamBytes: Long): Int = when {
+            totalRamBytes in 1 until 2_300_000_000L -> 32_768
+            totalRamBytes in 1 until 3_600_000_000L -> 65_536
+            else -> 131_072
+        }
         const val DELAY_STEP = 250
         const val DOUBLE_TAP_SIDE = 0.4f
         const val CONTROLS_TAG = "vlc_controls"
@@ -144,6 +208,27 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     private var seekAccum = 0L
     private var seekStamp = 0L
     private var pausedByUser = false
+    /** (7.40) Czas filmu faktycznie ruszył (do tego czasu kółko ładowania zostaje); pozycja startu; ostatni postęp buforowania (%). */
+    var started = false; private set
+    private var startTarget = 0L
+    private var firstTime = -1L
+    private var bufferingPct = 0f
+    /** Ponowienia pozycji przy zablokowanym starcie / zastoju i restart odtwarzacza (testy, dziennik). */
+    var kicks = 0; private set
+    var stallKicks = 0; private set
+    private var restarted = false
+    private var lastAdvanceAt = 0L
+    private var lastAdvancePos = -1L
+    private var lastKickAt = 0L
+    private var bufferWaits = 0
+    private var lastBufferTime = -1L
+    /** Strażnik obrazu: ostatni licznik wyświetlonych klatek, od kiedy stoi, czy statystyki działają, tryb obrazu tego seansu. */
+    private var lastShown = -1
+    private var frozenSince = 0L
+    private var statsWork = false
+    private var lastFreezeAt = 0L
+    var videoMode = VIDEO_NORMAL; private set
+    var freezes = 0; private set
     private var startedAt = 0L
     private var playIcon = ""
     private var dialog: android.app.Dialog? = null
@@ -157,6 +242,30 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     private var langManual = false
     private var subDelayMs = Prefs.stremioSubDelay
     private var shownCue: String? = null
+    /** Film ma polską ścieżkę dźwięku (null – ścieżki jeszcze nieznane) / wyszukiwanie napisów we wtyczkach zakończone. */
+    private var polishAudioKnown: Boolean? = null
+    private var addonSubsLoaded = false
+
+    /**
+     * (7.40) Lektor AI (PL) – to samo podpięcie co w odtwarzaczu Media3 ([AiNarratorLink]): czyta napisy z wtyczek rysowane przez tę
+     * warstwę ([lines]), ścisza dźwięk LibVLC na czas kwestii, ukrywa napisy na ekranie.
+     */
+    private val narratorBridge = object : AiNarratorLink.Bridge {
+        override fun positionMs(): Long = if (mp == null) lastPos else positionNow()
+        override fun isPlaying(): Boolean = mp?.isPlaying == true
+        override fun speed(): Float = runCatching { mp?.rate }.getOrNull() ?: 1f
+        override fun setVolume(volume: Float) { runCatching { mp?.setVolume((volume * 100f).toInt().coerceIn(0, 100)) } }
+        override fun polishAudio(): Boolean? = polishAudioKnown
+        override fun subsManual(): Boolean = langManual
+        override fun currentSub(): StremioSubtitle? = if (subsOff) null else externalSub
+        override fun lines(): List<StremioSubs.Line> = this@StremioVlcPlayerActivity.lines
+        override fun addonSubs(): List<StremioSubtitle> = this@StremioVlcPlayerActivity.addonSubs
+        override fun addonSubsLoaded(): Boolean = this@StremioVlcPlayerActivity.addonSubsLoaded
+        override fun selectSub(s: StremioSubtitle) { selectExternal(s, quiet = true) }
+        override fun subDelayMs(): Long = this@StremioVlcPlayerActivity.subDelayMs.toLong()
+        override fun showSubs(show: Boolean) { if (this@StremioVlcPlayerActivity::subView.isInitialized) subView.visibility = if (show) View.VISIBLE else View.INVISIBLE }
+    }
+    private val narrator by lazy { AiNarratorLink(this, lifecycleScope, narratorBridge) }
 
     val playing: Boolean get() = mp?.isPlaying == true
 
@@ -499,22 +608,29 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     private fun header(key: String) = stream.headers.entries.firstOrNull { it.key.equals(key, true) }?.value
 
     private fun startPlayer(atMs: Long) {
+        subDelayMs = pl.iptv.tv.data.StremioSubDelay.load(delayKey())      // (7.40) przesunięcie zapamiętane dla tego filmu / odcinka
         try {
             startedAt = android.os.SystemClock.uptimeMillis()
-            val options = arrayListOf("--network-caching=$CACHING_MS", "--file-caching=$CACHING_MS", "--http-reconnect", "--no-stats",
-                "--no-video-title-show", "--avcodec-hw=any", "--subsdec-encoding=Windows-1250", "--no-sub-autodetect-file")
-            val l = org.videolan.libvlc.LibVLC(applicationContext, options).also { lib = it }
+            val l = library(applicationContext).also { lib = it }      // (7.40) wspólny silnik – bez tworzenia od nowa przy każdym filmie
             val p = org.videolan.libvlc.MediaPlayer(l).also { mp = it }
             p.attachViews(video, null, true, false)
             p.setEventListener { e -> onEvent(p, e) }
             val m = org.videolan.libvlc.Media(l, Uri.parse(stream.url))
-            m.addOption(":network-caching=$CACHING_MS"); m.addOption(":http-reconnect")
+            // (7.40) tryb bezpieczny obrazu (po zamrożeniach): większy bufor i bez odrzucania spóźnionych klatek
+            m.addOption(":network-caching=${if (videoMode >= VIDEO_SAFE) SAFE_CACHING_MS else CACHING_MS}"); m.addOption(":http-reconnect")
+            if (videoMode >= VIDEO_SAFE) { m.addOption(":no-drop-late-frames"); m.addOption(":no-skip-frames") }
+            // (7.40) większy zapas pobierania z wyprzedzeniem (opcja źródła – nieznana w danej wersji biblioteki jest pomijana)
+            val ram = runCatching { android.app.ActivityManager.MemoryInfo().also { (getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(it) }.totalMem }.getOrDefault(0L)
+            m.addOption(":prefetch-buffer-size=${prefetchKb(ram)}")
             (header("User-Agent") ?: pl.iptv.tv.data.Repository.userAgent).takeIf { it.isNotBlank() }?.let { m.addOption(":http-user-agent=$it") }
             header("Referer")?.let { m.addOption(":http-referrer=$it") }
             if (atMs > 0) m.addOption(":start-time=${atMs / 1000}")
-            m.setHWDecoderEnabled(true, false)
+            m.setHWDecoderEnabled(videoMode < VIDEO_SOFTWARE, false)
             p.media = m; m.release()
             lastPos = atMs; vlcTime = atMs; vlcStamp = 0; langApplied = false; ended = false; pausedByUser = false
+            started = false; startTarget = atMs; firstTime = -1; bufferingPct = 0f; kicks = 0; bufferWaits = 0
+            lastShown = -1; frozenSince = 0L; statsWork = false
+            handler.removeCallbacks(startWatch)
             loading.visibility = View.VISIBLE
             p.play()
             applyScale()
@@ -532,19 +648,117 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         if (mp !== p || isFinishing) return
         when (e.type) {
             org.videolan.libvlc.MediaPlayer.Event.Playing -> {
-                if (startedAt > 0) { android.util.Log.i(TAG, "start odtwarzania po ${android.os.SystemClock.uptimeMillis() - startedAt} ms"); startedAt = 0 }
-                loading.visibility = View.GONE; pausedByUser = false; updateControls()
+                if (startedAt > 0) android.util.Log.i(TAG, "stan „odtwarzanie” po ${android.os.SystemClock.uptimeMillis() - startedAt} ms")
+                // (7.40) kółko ładowania zostaje, dopóki czas filmu faktycznie nie ruszy ([markStarted]) – „odtwarzanie” LibVLC zgłasza
+                // przed pierwszą klatką; gdyby start utknął, strażnik ponawia pozycję (to, co pomagało ręcznie: pauza, przewinięcie, start)
+                pausedByUser = false; updateControls(); syncLoading()
+                if (!started) { handler.removeCallbacks(startWatch); handler.postDelayed(startWatch, START_KICK_MS) }
                 handler.removeCallbacks(langRun); handler.postDelayed(langRun, 1200); scheduleHide(); updateQuality()
             }
-            org.videolan.libvlc.MediaPlayer.Event.Paused -> { updateControls(); handler.removeCallbacks(hideBar) }
-            org.videolan.libvlc.MediaPlayer.Event.Buffering -> loading.visibility = if (e.buffering < 100f && !p.isPlaying) View.VISIBLE else View.GONE
-            org.videolan.libvlc.MediaPlayer.Event.TimeChanged -> if (!seeking()) { vlcTime = e.timeChanged; vlcStamp = android.os.SystemClock.uptimeMillis() }
+            org.videolan.libvlc.MediaPlayer.Event.Paused -> { updateControls(); handler.removeCallbacks(hideBar); syncLoading() }
+            org.videolan.libvlc.MediaPlayer.Event.Buffering -> { bufferingPct = e.buffering; syncLoading() }
+            org.videolan.libvlc.MediaPlayer.Event.TimeChanged -> if (!seeking()) {
+                vlcTime = e.timeChanged; vlcStamp = android.os.SystemClock.uptimeMillis()
+                if (!started) { if (firstTime < 0) firstTime = e.timeChanged else if (e.timeChanged - firstTime >= STARTED_AFTER_MS) markStarted() }
+            }
             org.videolan.libvlc.MediaPlayer.Event.LengthChanged -> { lastDur = p.length.coerceAtLeast(0); if (bar != Bar.HIDDEN) updateControls() }
             org.videolan.libvlc.MediaPlayer.Event.Vout -> updateQuality()
             org.videolan.libvlc.MediaPlayer.Event.ESAdded -> if (!langApplied) { handler.removeCallbacks(langRun); handler.postDelayed(langRun, 800) }
             org.videolan.libvlc.MediaPlayer.Event.EndReached -> onEnded()
             org.videolan.libvlc.MediaPlayer.Event.EncounteredError -> { failed = true; saveProgress(); releasePlayer(); showFailure("LibVLC nie odtworzył tego źródła") }
         }
+    }
+
+    /** Kółko ładowania: widoczne przed faktycznym startem i przy każdym buforowaniu (także w trakcie oglądania); w pauzie użytkownika – nie. */
+    private fun syncLoading() {
+        val show = mp != null && !pausedByUser && (!started || bufferingPct < 100f)
+        val v = if (show) View.VISIBLE else View.GONE
+        if (loading.visibility != v) loading.visibility = v
+    }
+
+    /** Czas filmu ruszył: obraz i dźwięk idą – koniec ładowania i strażnika startu. */
+    private fun markStarted() {
+        if (started) return
+        started = true
+        handler.removeCallbacks(startWatch)
+        if (startedAt > 0) { android.util.Log.i(TAG, "film ruszył po ${android.os.SystemClock.uptimeMillis() - startedAt} ms (ponowienia: $kicks)"); startedAt = 0 }
+        lastAdvanceAt = android.os.SystemClock.uptimeMillis(); lastAdvancePos = -1
+        syncLoading()
+    }
+
+    /**
+     * (7.40) Strażnik startu: LibVLC zgłosił „odtwarzanie”, a czas filmu stoi (czarny ekran po zniknięciu kółka) – ponowienie bieżącej
+     * pozycji (najwyżej [START_KICKS] razy), a gdy to nie pomoże – jeden restart odtwarzacza od tej samej pozycji. Trwające
+     * buforowanie (wolne łącze) nie jest przerywane – strażnik czeka.
+     */
+    private val startWatch = object : Runnable {
+        override fun run() {
+            val p = mp ?: return
+            if (started || isFinishing) return
+            // trwa buforowanie (wolne łącze) – czekamy, ale nie bez końca (brak zgłoszenia końca buforowania nie blokuje ratunku)
+            if (pausedByUser || (bufferingPct < 100f && ++bufferWaits <= 3)) { handler.postDelayed(this, START_KICK_MS); return }
+            val at = maxOf(lastPos, startTarget)
+            if (kicks < START_KICKS) {
+                kicks++
+                android.util.Log.w(TAG, "start stoi – ponowienie pozycji ($kicks)")
+                firstTime = -1
+                runCatching { if (!p.isPlaying) p.play(); p.time = at }
+                handler.postDelayed(this, START_KICK_MS + 1_500)
+            } else if (!restarted) {
+                restarted = true
+                android.util.Log.w(TAG, "start stoi – restart odtwarzacza")
+                releasePlayer(); startPlayer(at)
+            }
+        }
+    }
+
+    /** Strażnik zastoju w trakcie oglądania (z zegara): odtwarzanie „trwa”, nic się nie buforuje, a czas stoi – ponowienie pozycji. */
+    private fun watchStall(p: org.videolan.libvlc.MediaPlayer) {
+        val now = android.os.SystemClock.uptimeMillis()
+        // czas filmu właśnie postępuje, a koniec buforowania nie został zgłoszony – kółko nie zostaje na obrazie
+        if (started && bufferingPct < 100f && p.isPlaying && !seeking() && vlcStamp > 0 && now - vlcStamp < 600 && vlcTime != lastBufferTime) {
+            if (lastBufferTime >= 0 && vlcTime > lastBufferTime) { bufferingPct = 100f; syncLoading() }
+        }
+        lastBufferTime = vlcTime
+        if (!started || pausedByUser || !p.isPlaying || bufferingPct < 100f || seeking()) { lastAdvanceAt = now; lastAdvancePos = lastPos; return }
+        if (lastPos != lastAdvancePos) { lastAdvancePos = lastPos; lastAdvanceAt = now; return }
+        if (now - lastAdvanceAt > STALL_MS && now - lastKickAt > STALL_COOLDOWN_MS) {
+            lastKickAt = now; lastAdvanceAt = now; stallKicks++
+            android.util.Log.w(TAG, "odtwarzanie stoi – ponowienie pozycji")
+            runCatching { p.time = lastPos }
+        }
+    }
+
+    /**
+     * (7.40) Strażnik zamrożonego obrazu (co sekundę, ze statystyk LibVLC): dźwięk i czas filmu idą, a licznik wyświetlonych klatek
+     * stoi dłużej niż [FREEZE_MS] – typowe dla dekodera sprzętowego, który odrzuca spóźnione klatki. Kolejno ([nextVideoMode]):
+     * odświeżenie bieżącej pozycji (opróżnia dekoder), restart od tej pozycji w trybie bezpiecznym (większy bufor, bez odrzucania
+     * spóźnionych klatek), restart z dekoderem programowym. Bez statystyk (licznik nigdy nie ruszył) strażnik nic nie robi.
+     */
+    private fun watchVideo(p: org.videolan.libvlc.MediaPlayer) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val timeMoves = vlcStamp > 0 && now - vlcStamp < 1_000
+        if (!started || pausedByUser || !p.isPlaying || bufferingPct < 100f || seeking() || !timeMoves || runCatching { p.videoTracksCount > 0 && p.videoTrack >= 0 }.getOrDefault(false).not()) {
+            frozenSince = 0L; return
+        }
+        val st = runCatching { val m = p.media; val s = m?.stats; m?.release(); s }.getOrNull() ?: return
+        val shown = st.displayedPictures
+        if (shown > 0) statsWork = true
+        if (shown != lastShown) { lastShown = shown; frozenSince = now; return }
+        if (!statsWork) return
+        if (frozenSince == 0L) { frozenSince = now; return }
+        if (now - frozenSince < FREEZE_MS) return
+        frozenSince = now; freezes++
+        android.util.Log.w(TAG, "obraz stoi przy grającym dźwięku (klatki: $shown, odrzucone: ${st.lostPictures}, tryb: $videoMode, zdarzenie: $freezes)")
+        val recent = now - lastFreezeAt < FREEZE_REPEAT_MS
+        lastFreezeAt = now
+        if (!recent) { runCatching { p.time = lastPos }; return }           // pierwsze zamrożenie: samo odświeżenie pozycji
+        val next = nextVideoMode(videoMode)
+        if (next == videoMode) { runCatching { p.time = lastPos }; return }
+        videoMode = next
+        I18n.makeToast(this, if (next == VIDEO_SOFTWARE) "LibVLC: obraz stawał – dekoder programowy" else "LibVLC: obraz stawał – tryb bezpieczny obrazu", Toast.LENGTH_LONG).show()
+        val at = lastPos
+        releasePlayer(); startPlayer(at)
     }
 
     /** (v2) Pigułka jakości z rozmiaru obrazu („4K”, „1080p”) – te same klasy co w odtwarzaczu Media3. */
@@ -590,11 +804,9 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
             seekAccum += delta
             val abs = kotlin.math.abs(seekAccum)
             val txt = if (abs >= 60_000) "${abs / 60_000} min ${(abs % 60_000) / 1000} s".replace(" 0 s", "") else "${abs / 1000} s"
-            if (v2) {
-                seekBadge.text = (if (seekAccum < 0) "−" else "+") + txt
-                seekBadge.setCompoundDrawables(PlayerIcon(if (seekAccum < 0) PlayerIcon.REW else PlayerIcon.FWD,
-                    android.content.res.ColorStateList.valueOf(pl.iptv.tv.ui.theme.ObsidianGlass.FOCUS_RING)).apply { setBounds(0, 0, Ui.dp(18), Ui.dp(18)) }, null, null, null)
-            } else seekBadge.text = (if (seekAccum < 0) "⏪  −" else "⏩  +") + txt
+            // (7.40) ikona przewijania rysowana w kolorze motywu w obu motywach (bez emoji)
+            seekBadge.text = (if (seekAccum < 0) "−" else "+") + txt
+            PlayerChrome.badgeIcon(seekBadge, if (seekAccum < 0) PlayerIcon.REW else PlayerIcon.FWD)
             if (bar != Bar.FULL) setBar(Bar.SEEK) else scheduleHide()
         }
         updateControls(lastPos)
@@ -605,6 +817,9 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
             val p = mp ?: return
             lastPos = positionNow()
             p.length.takeIf { it > 0 }?.let { lastDur = it }
+            watchStall(p)
+            // restart odtwarzacza przez strażnika obrazu uruchamia własny zegar – ten kończy pracę
+            if (ticks % 10 == 0) { watchVideo(p); if (mp !== p) return }
             if (p.isPlaying) {
                 playedMs += TICK_MS
                 if (loading.visibility == View.VISIBLE) loading.visibility = View.GONE
@@ -616,6 +831,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
                 if (cue != shownCue) { shownCue = cue; subView.setCues(cue?.let { listOf(Cue.Builder().setText(it).build()) } ?: emptyList()) }
             }
             if (bar != Bar.HIDDEN) { updateControls(); if (bar == Bar.FULL && ticks % 10 == 0) updateNextVisibility() }
+            if (ticks % 5 == 0) narrator.sync()                  // (7.40) Lektor AI – stan co 0,5 s
             if (++ticks % SAVE_EVERY_TICKS == 0) saveProgress()
             handler.postDelayed(this, TICK_MS)
         }
@@ -678,10 +894,11 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     private fun optionsMenu() = menu("Opcje", buildList {
         add("Ścieżka dźwięku" to { audioMenu() })
         add("Napisy" to { subtitlesMenu() })
+        add(narrator.label() to { narrator.menu() })
         add("Opóźnienie napisów: ${delayLabel()}" to { delayMenu() })
         add("Styl napisów" to { styleMenu() })
         add("Dopasowanie obrazu" to { pictureMenu() })
-        if (nextVideo != null) add("⏭ Następny odcinek" to { playNext() })
+        if (nextVideo != null) add("Następny odcinek" to { playNext() })
         add("Odtwórz w Media3 (Cast, okno, inne odcinki)" to { openInMedia3() })
     })
 
@@ -695,25 +912,35 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         if (items.isEmpty()) items += "Brak ścieżek dźwięku do wyboru" to {}
         items += "Opóźnienie dźwięku: ${usDelayLabel(p.audioDelay)}  ·  + $DELAY_STEP ms" to { mp?.let { it.setAudioDelay(it.audioDelay + DELAY_STEP * 1000L) }; audioMenu() }
         items += "Opóźnienie dźwięku  ·  − $DELAY_STEP ms" to { mp?.let { it.setAudioDelay(it.audioDelay - DELAY_STEP * 1000L) }; audioMenu() }
+        items += narrator.label() to { narrator.menu() }
         menu("Ścieżka dźwięku", items)
     }
 
     private fun subtitlesMenu() {
         val p = mp ?: return
+        val T = pl.iptv.tv.data.SubTranslate
         val cur = if (externalSub != null || subsOff) -1 else p.spuTrack
         val items = ArrayList<Pair<String, () -> Unit>>()
         items += ((if (subsOff || (externalSub == null && cur < 0)) "✔ " else "") + "Wyłączone") to { langManual = true; subsOff = true; clearExternal(); mp?.setSpuTrack(-1); Unit }
+        // (7.40) pod angielskimi napisami – tłumaczenie na polski (razem najwyżej MAX_OFFERS, wbudowane pierwsze). LibVLC nie udostępnia
+        // tekstu napisów wbudowanych, więc ich tłumaczenie otwiera ten sam film w odtwarzaczu Media3
+        var offers = 0
         p.spuTracks.orEmpty().filter { it.id >= 0 }.forEach { t ->
             items += ((if (t.id == cur) "✔ " else "") + "Wbudowane: " + (t.name ?: "ścieżka ${t.id}")) to { langManual = true; subsOff = false; clearExternal(); mp?.setSpuTrack(t.id); Unit }
+            if (Prefs.stremioSubTranslate && offers < T.MAX_OFFERS && StremioDecoders.isEnglish(null, t.name)) { offers++; items += T.OFFER_IN_MEDIA3 to { openInMedia3() } }
         }
         val seen = HashMap<String, Int>()
-        StremioSubSearch.rank(addonSubs, Prefs.stremioSubLang).forEach { s ->
-            val k = s.lang.lowercase() + "|" + s.addon; val no = (seen[k] ?: 0) + 1; seen[k] = no
-            items += ((if (externalSub?.url == s.url) "✔ " else "") + "${StremioSubs.langName(s.lang)}${if (no > 1) " ($no)" else ""}  ·  ${s.addon}") to { langManual = true; selectExternal(s) }
+        StremioSubSearch.rank(addonSubs, Prefs.stremioSubLang, reserved = offers).forEach { s ->
+            if (T.isTranslated(s)) items += ((if (externalSub?.url == s.url) "✔ " else "") + T.OFFER_LABEL) to { langManual = true; selectExternal(s) }
+            else {
+                val k = s.lang.lowercase() + "|" + s.addon; val no = (seen[k] ?: 0) + 1; seen[k] = no
+                items += ((if (externalSub?.url == s.url) "✔ " else "") + "${StremioSubs.langName(s.lang)}${if (no > 1) " ($no)" else ""}  ·  ${s.addon}") to { langManual = true; selectExternal(s) }
+            }
         }
         if (items.size == 1) items += "Brak napisów (włącz wtyczkę napisów, np. OpenSubtitles)" to {}
         items += StremioPlayerActivity.SUBS_SEARCH_AGAIN to { I18n.makeToast(this, "Szukanie napisów…", Toast.LENGTH_SHORT).show()
             lifecycleScope.launch { runCatching { loadAddonSubs(fresh = true) }; if (!isFinishing && mp != null) subtitlesMenu() }; Unit }
+        items += narrator.label() to { narrator.menu() }
         menu("Napisy", items)
     }
 
@@ -737,21 +964,45 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun delayLabel() = String.format(java.util.Locale.US, "%+.2f s", subDelayMs / 1000f)
+    private fun delayLabel() = pl.iptv.tv.data.StremioSubDelay.label(subDelayMs)
+
+    /** Film / odcinek, dla którego zapamiętywane jest przesunięcie napisów (wspólne z odtwarzaczem Media3). */
+    private fun delayKey() = videoId.ifBlank { metaId }
 
     /** Przesuwa napisy o [deltaMs] (dodatnie – później): z wtyczek – w naszej warstwie, wbudowane – w LibVLC. */
-    private fun changeDelay(deltaMs: Int) {
-        subDelayMs = (subDelayMs + deltaMs).coerceIn(-30_000, 30_000); Prefs.stremioSubDelay = subDelayMs
+    private fun changeDelay(deltaMs: Int) = setDelay(subDelayMs + deltaMs)
+
+    /** (7.40) Przesunięcie zapisywane dla tego filmu / odcinka ([pl.iptv.tv.data.StremioSubDelay]); działa od razu. */
+    private fun setDelay(ms: Int) {
+        subDelayMs = pl.iptv.tv.data.StremioSubDelay.clamp(ms.toLong())
+        pl.iptv.tv.data.StremioSubDelay.save(delayKey(), subDelayMs)
         runCatching { mp?.setSpuDelay(subDelayMs * 1000L) }; shownCue = null
+    }
+
+    /** (7.40) Dopasowanie do dialogu (napisy z wtyczki): następna / bieżąca kwestia zaczyna się w tej chwili filmu. */
+    private fun snapDelay(next: Boolean) {
+        if (externalSub == null) return
+        pl.iptv.tv.data.StremioSubDelay.snap(lines, positionNow(), subDelayMs, next)?.let { setDelay(it) }
     }
 
     private fun delayMenu() {
         handler.removeCallbacks(hideBar)
         dialog?.dismiss()
+        val D = pl.iptv.tv.data.StremioSubDelay
         val d = Dialogs.menuLive(this, "Opóźnienie napisów") {
-            listOf("Teraz: ${delayLabel()}  (+ napisy później, − wcześniej)" to {},
-                "+ $DELAY_STEP ms" to { changeDelay(DELAY_STEP) }, "− $DELAY_STEP ms" to { changeDelay(-DELAY_STEP) },
-                "+ 1 s" to { changeDelay(1000) }, "− 1 s" to { changeDelay(-1000) }, "Wyzeruj" to { changeDelay(-subDelayMs) })
+            buildList {
+                add("Teraz: ${delayLabel()}  (+ napisy później, − wcześniej)" to {})
+                if (externalSub != null && lines.isNotEmpty()) {
+                    add("⏱ " + D.SNAP_NEXT to { snapDelay(true) })
+                    add("⏱ " + D.SNAP_CURRENT to { snapDelay(false) })
+                }
+                for (s in D.STEPS) {
+                    val l = if (s >= 1000) "${s / 1000} s" else "$s ms"
+                    add("+ $l" to { changeDelay(s) }); add("− $l" to { changeDelay(-s) })
+                }
+                add("Wyzeruj" to { setDelay(0) })
+                add(D.SET_DEFAULT + " (teraz domyślne: ${D.label(Prefs.stremioSubDelay)})" to { D.setDefault(delayKey(), subDelayMs) })
+            }
         }
         dialog = d
         d.setOnDismissListener { if (dialog === d) dialog = null; scheduleHide() }
@@ -794,6 +1045,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     private suspend fun loadAddonSubs(fresh: Boolean = false) {
         val found = runCatching { StremioSubSearch.search(type, metaId, videoId, stream, fresh) }.getOrDefault(emptyList())
         addonSubs = StremioSubSearch.rank(found, Prefs.stremioSubLang)
+        addonSubsLoaded = true
         // ścieżki już sprawdzone bez wyników wtyczek – jeszcze raz, teraz z napisami z wtyczek
         if (langApplied && mp != null && !langManual && externalSub == null) { langApplied = false; handler.post(langRun) }
     }
@@ -807,6 +1059,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
             val audio = p.audioTracks.orEmpty().filter { it.id >= 0 }
             val plAudio = audio.firstOrNull { StremioDecoders.isPolish(null, it.name) }
             val polishAudio = plAudio != null || (stream.claimsPolishAudio && audio.size <= 1)
+            if (audio.isNotEmpty()) polishAudioKnown = polishAudio
             if (plAudio != null && p.audioTrack != plAudio.id) p.setAudioTrack(plAudio.id)
             if (polishAudio) { if (!subsOff && externalSub == null) p.setSpuTrack(-1); return@runCatching }
             val plSpu = p.spuTracks.orEmpty().filter { it.id >= 0 }.firstOrNull { StremioDecoders.isPolish(null, it.name) }
@@ -886,15 +1139,18 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     private fun positionOf(p: org.videolan.libvlc.MediaPlayer): Long = if (seeking()) lastPos else runCatching { p.time }.getOrDefault(-1).takeIf { it > 0 } ?: lastPos
 
     private fun releasePlayer() {
-        handler.removeCallbacks(tick); handler.removeCallbacks(langRun); handler.removeCallbacks(hideBar)
+        handler.removeCallbacks(tick); handler.removeCallbacks(langRun); handler.removeCallbacks(hideBar); handler.removeCallbacks(startWatch)
+        narrator.stop()
         val p = mp; val l = lib
         mp = null; lib = null
-        if (p == null) { runCatching { l?.release() }; return }
+        // (7.40) silnik jest wspólny – zostaje na kolejny film / powrót do odtwarzacza, zwalniany po bezczynności
+        if (l != null) libraryIdle()
+        if (p == null) return
         if (!ended) lastPos = positionOf(p)
         runCatching { p.setEventListener(null) }
         runCatching { p.detachViews() }
         // stop() LibVLC czeka na wątek wejścia (sieć) – poza głównym wątkiem, żeby wyjście z odtwarzacza było natychmiastowe
-        Thread({ runCatching { p.stop() }; runCatching { p.release() }; runCatching { l?.release() } }, "StremioVlcRelease").start()
+        Thread({ runCatching { p.stop() }; runCatching { p.release() } }, "StremioVlcRelease").start()
     }
 
     override fun onStop() {
@@ -902,5 +1158,5 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         mp?.let { p -> lastPos = positionOf(p); saveProgress(push = true); startAtMs = lastPos; releasePlayer() }
     }
 
-    override fun onDestroy() { dialog?.dismiss(); releasePlayer(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
+    override fun onDestroy() { dialog?.dismiss(); releasePlayer(); narrator.release(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
 }

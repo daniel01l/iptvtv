@@ -86,6 +86,11 @@ class IptvApp : Application(), coil.ImageLoaderFactory {
         private var started = 0
         /** Czy jakiś ekran aplikacji jest widoczny (przypomnienie jako okno, nie powiadomienie). */
         val isForeground get() = started > 0
+        /** (7.40) Ekran aplikacji na wierzchu (dowolny, także odtwarzacze spoza BaseActivity) – punkt powrotu po aktualizacji. */
+        @Volatile private var top: java.lang.ref.WeakReference<Activity>? = null
+        val topActivity: Activity? get() = top?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+        /** (7.40) Ostatnie naciśnięcie klawisza / dotknięcie w aplikacji (czas od rozruchu) – odróżnia HOME użytkownika od HOME systemu tuż po starcie. */
+        @Volatile var lastUserInputAt = 0L
     }
 
     private val stopHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -159,7 +164,10 @@ class IptvApp : Application(), coil.ImageLoaderFactory {
         S.safe("secure") { if (pl.iptv.tv.BuildConfig.SECURE) pl.iptv.tv.data.Prefs.adminCode = "" }          // bez raportów do administratora
         S.safe("updater") { pl.iptv.tv.update.Updater.autoCheck(this) }
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityStarted(a: Activity) { started++ }
+            override fun onActivityStarted(a: Activity) {
+                // (7.40) aplikacja wraca na ekran: alarm otwarcia po włączeniu urządzenia i zapasowe powroty po aktualizacji niepotrzebne
+                if (started++ == 0) { runCatching { BootReceiver.cancelShow(a) }; runCatching { pl.iptv.tv.update.UpdatedReceiver.cancelFallbacks(a) } }
+            }
             // (7.23) jedna polityka orientacji dla wszystkich ekranów (także przyszłych) – przed utworzeniem okna, bez chwilowego poziomu
             override fun onActivityPreCreated(a: Activity, b: Bundle?) { pl.iptv.tv.ui.OrientationPolicy.apply(a) }
             override fun onActivityStopped(a: Activity) {
@@ -172,7 +180,9 @@ class IptvApp : Application(), coil.ImageLoaderFactory {
             // (7.8) tłumaczenie interfejsu na każdym ekranie (bez narzutu przy języku polskim)
             // (7.27) tryb ekranu okna zgodny z AFR (bez powrotu do trybu domyślnego przy przejściu między ekranami – brak ponownej negocjacji HDMI)
             override fun onActivityResumed(a: Activity) { pl.iptv.tv.ui.OrientationPolicy.apply(a); pl.iptv.tv.ui.I18n.attach(a.window); pl.iptv.tv.ui.AutoFrameRate.keep(a)
-                runCatching { pl.iptv.tv.ui.CastHub.onActivityResumed(a) } }   // (7.28) pilot Cast na każdym ekranie w trakcie sesji
+                runCatching { pl.iptv.tv.ui.CastHub.onActivityResumed(a) }
+                top = java.lang.ref.WeakReference(a)
+                runCatching { pl.iptv.tv.update.Updater.onForeground(a) } }   // (7.28) pilot Cast na każdym ekranie w trakcie sesji
             override fun onActivityPaused(a: Activity) {}
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
             override fun onActivityDestroyed(a: Activity) {}

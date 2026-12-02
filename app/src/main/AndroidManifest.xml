@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- (7.40) adres aktywnej sieci (Wi-Fi / Ethernet) do kodów QR strony urządzenia -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <queries>
         <!-- (7.17) wyszukiwanie głosowe (Uniwersalna wyszukiwarka) – sprawdzenie, czy urządzenie ma rozpoznawanie mowy -->
@@ -86,6 +88,10 @@
         <!-- (Po 7.33) Kreator playlisty STube („Mix na okazję”) -->
         <activity android:name=".ui.StubePlaylistCreatorActivity" android:screenOrientation="behind"
             android:windowSoftInputMode="adjustResize|stateHidden" />
+        <!-- (7.40) ekran aktualizacji z postępem (pobieranie, sprawdzenie, instalacja) -->
+        <activity android:name=".update.UpdateActivity" android:exported="false" android:screenOrientation="behind"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode" />
         <receiver android:name=".update.InstallReceiver" android:exported="false" />
         <receiver android:name=".update.UpdatedReceiver" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
@@ -96,6 +102,14 @@
         <!-- STube: odtwarzanie w tle (sesja multimediów; eksport wymagany dla kontrolerów multimediów systemu) -->
         <service android:name=".ui.YtPlaybackService" android:exported="true" android:foregroundServiceType="mediaPlayback">
             <intent-filter><action android:name="androidx.media3.session.MediaSessionService" /></intent-filter>
+        </service>
+        <!-- (7.40) Android Auto (Media Audio): deklaracja obsługi multimediów w aucie i usługa biblioteki multimediów (Media3) -->
+        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
+        <service android:name=".ui.DiPtvAutoMediaService" android:exported="true" android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
         </service>
         <activity android:name=".ui.RecordingPlayerActivity" android:theme="@style/PlayerTheme" android:screenOrientation="behind" />
         <receiver android:name=".reminders.ReminderReceiver" android:exported="false" />

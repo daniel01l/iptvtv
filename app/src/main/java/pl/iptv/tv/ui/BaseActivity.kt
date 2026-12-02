@@ -97,6 +97,9 @@ open class BaseActivity : AppCompatActivity() {
         }
     }
 
+    /** (7.40) Każde naciśnięcie / dotknięcie – znacznik aktywności użytkownika (HOME systemu po starcie ≠ HOME użytkownika). */
+    override fun onUserInteraction() { super.onUserInteraction(); pl.iptv.tv.IptvApp.lastUserInputAt = android.os.SystemClock.elapsedRealtime() }
+
     /** ▼ z najniższego elementu – pasek „Teraz odtwarzane”. */
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (event.action == android.view.KeyEvent.ACTION_DOWN && event.keyCode in NAV_KEYS) KeyActivity.lastUserKeyAt = event.eventTime

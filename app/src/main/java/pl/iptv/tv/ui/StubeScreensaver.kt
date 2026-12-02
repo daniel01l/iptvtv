@@ -102,6 +102,78 @@ object StubeSaver {
     }
 
     fun time(ms: Long): String { val s = (ms / 1000).coerceAtLeast(0); return "%d:%02d".format(s / 60, s % 60) }
+
+    // ---------------- (7.40) tekst na wygaszaczu: wers piosenki albo napisy filmu ----------------
+
+    const val TEXT_TOGGLE = "Tekst piosenki / napisy na wygaszaczu"
+    const val TEXT_NOTE = "Pod equalizerem: bieżący wers zsynchronizowanego tekstu piosenki, a przy filmach – napisy wideo (gdy film je ma). Tekst ma własne miejsce w każdym stylu – nie nachodzi na equalizer."
+    const val TAG_TEXT = "stube_saver_text"
+    /** Ostatni wers tekstu zostaje na ekranie najwyżej tyle (koniec utworu / długa przerwa). */
+    const val LYRIC_HOLD_MS = 10_000L
+    /** Napisy generowane automatycznie: krótsze kwestie to tylko przejścia między wierszami. */
+    const val ROLL_MIN_MS = 60L
+
+    /** Kwestia tekstu na wygaszaczu: widoczna od [startMs] do [endMs]. */
+    data class Cue(val startMs: Long, val endMs: Long, val text: String)
+
+    val textOn: Boolean get() = runCatching { Prefs.ytSaverText }.getOrDefault(true)
+
+    /** Kwestia trwająca w [posMs] (wyszukiwanie binarne po początku); przerwa między kwestiami – null. */
+    fun cueAt(cues: List<Cue>, posMs: Long): String? {
+        var lo = 0; var hi = cues.size - 1; var at = -1
+        while (lo <= hi) { val mid = (lo + hi) ushr 1; if (cues[mid].startMs <= posMs) { at = mid; lo = mid + 1 } else hi = mid - 1 }
+        return cues.getOrNull(at)?.takeIf { posMs < it.endMs }?.text
+    }
+
+    /** Wersy zsynchronizowanego tekstu: każdy trwa do następnego (pusty wers = przerwa instrumentalna), ostatni – [LYRIC_HOLD_MS]. */
+    fun fromLyrics(lines: List<YtLyrics.Line>): List<Cue> {
+        val out = ArrayList<Cue>(lines.size)
+        for (i in lines.indices) {
+            val t = lines[i].text.trim(); if (t.isEmpty()) continue
+            val end = lines.getOrNull(i + 1)?.ms ?: (lines[i].ms + LYRIC_HOLD_MS)
+            if (end > lines[i].ms) out += Cue(lines[i].ms, minOf(end, lines[i].ms + 3 * LYRIC_HOLD_MS), t)
+        }
+        return out
+    }
+
+    private val SPACES = Regex("""\s+""")
+
+    /**
+     * Napisy filmu → kwestie (najwyżej 2 wiersze). Napisy automatyczne YouTube są „przewijane”: każda kwestia powtarza
+     * poprzedni wiersz i dopisuje nowy, a między nimi są kwestie-przejścia po kilkanaście ms – tutaj zostaje tylko nowy wiersz
+     * (bez powtórzeń i migotania). [rolling] – wymuszenie; inaczej rozpoznawane po udziale krótkich kwestii.
+     */
+    fun fromSubtitles(lines: List<pl.iptv.tv.data.StremioSubs.Line>, rolling: Boolean = false): List<Cue> {
+        if (lines.isEmpty()) return emptyList()
+        val roll = rolling || lines.count { it.endMs - it.startMs < ROLL_MIN_MS } * 5 >= lines.size
+        val out = ArrayList<Cue>(lines.size)
+        var prev: List<String> = emptyList()
+        for (l in lines) {
+            val rows = l.text.lines().map { SPACES.replace(it, " ").trim() }.filter { it.isNotEmpty() }
+            if (rows.isEmpty()) continue
+            if (!roll) { if (l.endMs > l.startMs) out += Cue(l.startMs, l.endMs, rows.take(2).joinToString("\n")); continue }
+            val fresh = rows.filter { it !in prev }
+            prev = rows
+            if (l.endMs - l.startMs < ROLL_MIN_MS || fresh.isEmpty()) continue
+            out += Cue(l.startMs, l.endMs, fresh.takeLast(2).joinToString("\n"))
+        }
+        // nowy wiersz zostaje do pojawienia się następnego (w oryginale znika na czas przejścia)
+        if (roll) for (i in 0 until out.size - 1) { val gap = out[i + 1].startMs - out[i].endMs; if (gap in 1..400) out[i] = out[i].copy(endMs = out[i + 1].startMs) }
+        return out
+    }
+
+    /**
+     * Napisy filmu na wygaszacz: język zapamiętany w odtwarzaczu ([preferred]), język STube ([hl]), polski, angielski – w każdym
+     * najpierw napisy autora, potem automatyczne; inaczej pierwsze napisy autora / pierwsze z listy.
+     */
+    fun pickSubtitle(list: List<pl.iptv.tv.data.YtSubtitle>, preferred: String, hl: String): pl.iptv.tv.data.YtSubtitle? {
+        if (list.isEmpty()) return null
+        for (code in listOf(preferred, hl, "pl", "en").filter { it.isNotBlank() }.distinct()) {
+            val same = list.filter { it.lang.startsWith(code.take(2), true) }
+            (same.firstOrNull { !it.auto } ?: same.firstOrNull())?.let { return it }
+        }
+        return list.firstOrNull { !it.auto } ?: list.first()
+    }
 }
 
 /**
@@ -119,6 +191,29 @@ class StubeScreensaverVisualizer(c: Context) : View(c) {
     private var c1 = Color.WHITE; private var c2 = Color.WHITE
 
     fun setColors(a: Int, b: Int) { c1 = a; c2 = b; shaderKey = 0; invalidate() }
+
+    /**
+     * (7.40) Pasy ekranu zajęte przez napisy (px od górnej / dolnej krawędzi) – equalizer rysuje się wyłącznie między nimi,
+     * więc tytuł, postęp i tekst nigdy na niego nie nachodzą ([StubeScreensaver] liczy je dla każdego stylu z wymiarów napisów).
+     */
+    var topInset = 0f
+        set(v) { if (v != field) { field = v; shaderKey = 0; invalidate() } }
+    var bottomInset = 0f
+        set(v) { if (v != field) { field = v; shaderKey = 0; invalidate() } }
+
+    private fun neonBase(h: Float) = h - maxOf(bottomInset, h * 0.14f)
+    private fun neonMax(h: Float) = minOf(h * 0.52f, neonBase(h) - topInset - 14f * d).coerceAtLeast(h * 0.12f)
+    private fun mirrorMid(h: Float) = (topInset + h - bottomInset) / 2f
+    private fun mirrorMax(h: Float) = minOf(h * 0.33f, (h - bottomInset - topInset) / 2f - 8f * d).coerceAtLeast(h * 0.08f)
+
+    /**
+     * Koło „Pulsar”: środek dokładnie w środku ekranu i promień zewnętrzny (koniec najdłuższych promieni) mieszczący się między
+     * pasami napisów – [cx, cy, promień].
+     */
+    fun pulsarGeometry(w: Float, h: Float): FloatArray {
+        val rOut = minOf(h / 2f - maxOf(topInset, bottomInset), w * 0.36f).coerceAtLeast(minOf(w, h) * 0.2f)
+        return floatArrayOf(w / 2f, h / 2f, rOut)
+    }
 
     /** Liczba narysowanych klatek i ostatnie poziomy (testy). */
     var frames = 0; private set
@@ -154,11 +249,11 @@ class StubeScreensaverVisualizer(c: Context) : View(c) {
         shaderKey = key
         when (style) {
             StubeSaver.Style.NEON_PEAKS -> {
-                bar.shader = LinearGradient(0f, h * 0.86f, 0f, h * 0.34f, c2, c1, Shader.TileMode.CLAMP)
+                bar.shader = LinearGradient(0f, neonBase(h), 0f, neonBase(h) - neonMax(h), c2, c1, Shader.TileMode.CLAMP)
                 bg.shader = LinearGradient(0f, 0f, 0f, h, intArrayOf(dim(c1, 0.10f), Color.BLACK, dim(c2, 0.16f)), null, Shader.TileMode.CLAMP)
             }
             StubeSaver.Style.MIRROR_WAVE -> {
-                bar.shader = LinearGradient(0f, h * 0.16f, 0f, h * 0.84f, intArrayOf(c2, c1, c2), null, Shader.TileMode.CLAMP)
+                bar.shader = LinearGradient(0f, mirrorMid(h) - mirrorMax(h), 0f, mirrorMid(h) + mirrorMax(h), intArrayOf(c2, c1, c2), null, Shader.TileMode.CLAMP)
                 bg.shader = LinearGradient(0f, 0f, w, h, intArrayOf(dim(c2, 0.12f), Color.BLACK, dim(c1, 0.12f)), null, Shader.TileMode.CLAMP)
             }
             StubeSaver.Style.PULSAR -> {
@@ -194,7 +289,7 @@ class StubeScreensaverVisualizer(c: Context) : View(c) {
     /** Pionowe paski z gradientem i znaczniki szczytów opadające z grawitacją. */
     private fun drawNeon(c: Canvas, w: Float, h: Float, b: FloatArray, dt: Float) {
         val n = b.size; val left = w * 0.06f; val slot = (w * 0.88f) / n; val bw = slot * 0.62f
-        val base = h * 0.86f; val maxH = h * 0.52f; val r = bw * 0.3f; val capH = 3f * d
+        val base = neonBase(h); val maxH = neonMax(h); val r = bw * 0.3f; val capH = 3f * d
         for (i in 0 until n) {
             val x = left + i * slot + (slot - bw) / 2
             val top = base - maxOf(b[i] * maxH, 2f * d)
@@ -212,7 +307,7 @@ class StubeScreensaverVisualizer(c: Context) : View(c) {
     /** Symetryczne słupki od środkowej osi z poświatą. */
     private fun drawMirror(c: Canvas, w: Float, h: Float, b: FloatArray) {
         val n = b.size; val left = w * 0.05f; val slot = (w * 0.9f) / n; val bw = slot * 0.56f
-        val mid = h * 0.5f; val maxH = h * 0.33f; val r = bw * 0.5f
+        val mid = mirrorMid(h); val maxH = mirrorMax(h); val r = bw * 0.5f
         for (i in 0 until n) {
             // bas na środku ekranu, wysokie tony na brzegach (fala rozchodzi się od środka)
             val k = if (i % 2 == 0) n / 2 + i / 2 else n / 2 - 1 - i / 2
@@ -226,9 +321,12 @@ class StubeScreensaverVisualizer(c: Context) : View(c) {
 
     /** Obracająca się okładka w kole i promieniste paski; promień koła pulsuje z basem. */
     private fun drawPulsar(c: Canvas, w: Float, h: Float, b: FloatArray, dt: Float, play: Boolean) {
-        val cx = w / 2; val cy = h * 0.44f
+        // (7.40) środek koła = środek ekranu; całość (koło + najdłuższe promienie) mieści się między pasami napisów
+        val geo = pulsarGeometry(w, h)
+        val cx = geo[0]; val cy = geo[1]; val rOut = geo[2]
+        val gap = minOf(10f * d, rOut * 0.06f); val rBase = rOut * 0.46f
         var bass = 0f; for (i in 0 until 6) bass += b[i]; bass /= 6f
-        val r = minOf(w, h) * 0.19f * (1f + 0.07f * bass)
+        val r = rBase * (1f + 0.07f * bass)
         if (play) angle = (angle + 10f * dt) % 360f
         val sh = coverShader; val bm = cover
         if (sh != null && bm != null && !bm.isRecycled) {
@@ -239,7 +337,7 @@ class StubeScreensaverVisualizer(c: Context) : View(c) {
         c.drawCircle(cx, cy, r, disc)
         line.color = c1; line.strokeWidth = 2f * d; line.alpha = 200
         c.drawCircle(cx, cy, r + 3f * d, line)
-        val n = b.size; val len = minOf(w, h) * 0.2f; val gap = 10f * d
+        val n = b.size; val len = (rOut - rBase * 1.07f - gap).coerceAtLeast(4f * d)
         line.strokeWidth = maxOf(3f * d, (Math.PI * (r + gap) / n * 0.55).toFloat())
         for (i in 0 until n) {
             line.color = mix(c1, c2, i.toFloat() / (n - 1)); line.alpha = 235
@@ -265,9 +363,19 @@ class StubeScreensaverVisualizer(c: Context) : View(c) {
 }
 
 /**
- * (7.34) Wygaszacz STube: equalizer ([StubeScreensaverVisualizer]) + tytuł, wykonawca, pasek postępu, czas, zegar i bieżący
- * wers zsynchronizowanego tekstu. Napisy zmieniają położenie co [StubeSaver.DRIFT_MS] (powoli, bez skoku). Dotknięcie
- * wybudza ([onWake]); na ekranie dotykowym przycisk stylu przełącza styl bez wybudzania. Stan odtwarzacza przez [Source].
+ * (7.34) Wygaszacz STube: equalizer ([StubeScreensaverVisualizer]) + tytuł, wykonawca, pasek postępu, czas, zegar i tekst.
+ * Napisy zmieniają położenie co [StubeSaver.DRIFT_MS] (powoli, bez skoku). Dotknięcie wybudza ([onWake]); na ekranie dotykowym
+ * przyciski stylu i tekstu działają bez wybudzania. Stan odtwarzacza przez [Source].
+ *
+ * (7.40) Tekst na wygaszaczu ([StubeSaver.textOn], przełącznik pod wyborem stylu): bieżący wers zsynchronizowanego tekstu piosenki,
+ * a przy filmach – napisy wideo ([Source.subtitles]; automatyczne bez powtórzeń – [StubeSaver.fromSubtitles]). Tekst jest osobnym
+ * widokiem z własnym pasem ekranu, a equalizer rysuje się wyłącznie poza pasami napisów ([layoutNow] → `topInset` / `bottomInset`):
+ *  - Słupki Neon: tytuł i postęp u góry z lewej, tekst pod nimi na środku, słupki niżej;
+ *  - Lustrzana Fala: tytuł u góry z lewej, fala w środku wolnej strefy, tekst pod falą;
+ *  - Pulsar Kołowy: koło dokładnie w środku ekranu, tekst nad nim, tytuł i postęp pod nim (wyśrodkowane, jeden wiersz tytułu);
+ *  - OLED Minimal: tytuł u góry z lewej, tekst na środku ekranu, cienkie słupki przy dolnej krawędzi.
+ * Tekst wczytywany raz na utwór w tle (lifecycleScope), wyszukiwanie wersu binarne, zmiana wersu tylko przy innej treści –
+ * bez układania widoków w każdej klatce.
  */
 class StubeScreensaver(private val a: Activity, private val src: Source, private val onWake: () -> Unit) : FrameLayout(a) {
     interface Source {
@@ -279,6 +387,10 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         val durationMs: Long
         /** Muzyka gra (także na odbiorniku Cast – wtedy bez próbek PCM, equalizer z symulacji). */
         val playing: Boolean
+        /** (7.40) Napisy bieżącego filmu (WebVTT) – tekst na wygaszaczu, gdy to nie piosenka albo piosenka bez tekstu. */
+        val subtitles: List<pl.iptv.tv.data.YtSubtitle> get() = emptyList()
+        /** (7.40) Bieżący materiał to piosenka – najpierw zsynchronizowany tekst, napisy jako zapas (film – same napisy). */
+        val music: Boolean get() = true
     }
 
     val visualizer = StubeScreensaverVisualizer(a)
@@ -287,24 +399,37 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
     private val artistTv = TextView(a).apply { setTextColor(0xFFC9D1E0.toInt()); textSize = 16f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
     private val progress = ProgressLine(a)
     private val timeTv = TextView(a).apply { setTextColor(0xFF9AA4B8.toInt()); textSize = 13f }
-    private val lyricTv = TextView(a).apply { textSize = 19f; maxLines = 2; ellipsize = TextUtils.TruncateAt.END; tag = StubeSaver.TAG_LYRIC; typeface = Ui.typeface(android.graphics.Typeface.BOLD) }
+    private val lyricTv = TextView(a).apply {
+        textSize = 20f; maxLines = 2; ellipsize = TextUtils.TruncateAt.END; tag = StubeSaver.TAG_LYRIC; gravity = Gravity.CENTER
+        typeface = Ui.typeface(android.graphics.Typeface.BOLD); setShadowLayer(8f, 0f, 2f, Color.BLACK); visibility = View.GONE
+    }
     private val clockTv = TextView(a).apply { setTextColor(0xFFDDE3EE.toInt()); textSize = 30f; alpha = 0.75f }
     private val hintTv = TextView(a).apply { setTextColor(0xFF8892A6.toInt()); textSize = 13f; text = StubeSaver.HINT }
-    private val styleBtn = TextView(a).apply {
-        setTextColor(Color.WHITE); textSize = 14f; tag = StubeSaver.TAG_STYLE; alpha = 0.8f; isClickable = true
+    private fun pill(tagName: String, onClick: () -> Unit) = TextView(a).apply {
+        setTextColor(Color.WHITE); textSize = 14f; tag = tagName; alpha = 0.8f; isClickable = true; maxLines = 1
         setPadding(Ui.dp(16), Ui.dp(9), Ui.dp(16), Ui.dp(9))
         background = GradientDrawable().apply { cornerRadius = Ui.dp(22).toFloat(); setColor(0x33FFFFFF); setStroke(Ui.dp(1), 0x55FFFFFF) }
-        setOnClickListener { applyStyle(StubeSaver.nextStyle()) }
+        setOnClickListener { onClick() }
     }
-    private var lines: List<YtLyrics.Line> = emptyList()
+    private val styleBtn = pill(StubeSaver.TAG_STYLE) { applyStyle(StubeSaver.nextStyle()) }
+    private val textBtn = pill(StubeSaver.TAG_TEXT) { setTextEnabled(!StubeSaver.textOn) }
+    private val buttons = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    private val touch = !Tutorial.isTv(a)
+    private var cues: List<StubeSaver.Cue> = emptyList()
     private var delayMs = 0L
     private var boundId: String? = null
     private var job: Job? = null
+    private var textJob: Job? = null
     private var driftStep = -1
     private val shownAt = android.os.SystemClock.uptimeMillis()
-    /** Bieżący wers pokazany w wygaszaczu i krok przesunięcia (testy). */
+    /** Bieżący wers / napis pokazany w wygaszaczu i krok przesunięcia (testy). */
     val lyricShown: String get() = if (lyricTv.visibility == View.VISIBLE) lyricTv.text.toString() else ""
     val driftSteps get() = driftStep
+    /** Wczytane kwestie tekstu (testy). */
+    val cueCount get() = cues.size
+    /** Widoki napisów do sprawdzenia układu (testy). */
+    val infoView: View get() = info
+    val lyricView: View get() = lyricTv
 
     private val tick = object : Runnable { override fun run() { refresh(); postDelayed(this, StubeSaver.TICK_MS) } }
 
@@ -316,43 +441,112 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         info.addView(titleTv); info.addView(artistTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Ui.dp(2) })
         info.addView(progress, LinearLayout.LayoutParams(-1, Ui.dp(4)).apply { topMargin = Ui.dp(12) })
         info.addView(timeTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Ui.dp(4) })
-        info.addView(lyricTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Ui.dp(14) })
-        addView(info); addView(clockTv); addView(hintTv)
-        if (!Tutorial.isTv(a)) addView(styleBtn)
+        addView(info); addView(lyricTv); addView(clockTv); addView(hintTv)
+        if (touch) {
+            buttons.addView(styleBtn); buttons.addView(textBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(10) })
+            addView(buttons)
+        }
         applyStyle(StubeSaver.style)
         refresh()
     }
 
-    /** Układ napisów zależny od stylu (paski nie zasłaniają tekstu) i kolory. */
+    /** Styl equalizera i układ napisów dla niego. */
     fun applyStyle(s: StubeSaver.Style) {
         visualizer.style = s
         styleBtn.text = "Styl: " + s.label
-        // marginesy mieszczą przesunięcie przeciw wypaleniu (napisy nigdy nie wychodzą poza ekran); zegar nad kolumną napisów
-        val sw = resources.displayMetrics.widthPixels
-        val mx = (sw * 0.05f).toInt() + Ui.dp(StubeSaver.DRIFT_X_DP); val my = Ui.dp(40) + Ui.dp(StubeSaver.DRIFT_Y_DP)
-        val w = minOf(Ui.dp(520), sw - 2 * mx)
-        val clockH = Ui.dp(52)
+        layoutNow()
+        if (boundId != null) refresh()
+    }
+
+    /** Przełącznik tekstu na wygaszaczu (przycisk dotykowy, okno stylu w odtwarzaczu): zapis, wczytanie tekstu w razie potrzeby, układ. */
+    fun setTextEnabled(on: Boolean) {
+        Prefs.ytSaverText = on
+        if (on && cues.isEmpty()) loadText() else if (!on) { textJob?.cancel(); lyricTv.visibility = View.GONE }
+        layoutNow(); refresh()
+    }
+
+    /**
+     * Układ napisów dla bieżącego stylu i rozmiaru ekranu oraz strefa equalizera ([StubeScreensaverVisualizer.topInset] /
+     * `bottomInset`). Wysokości z pomiaru widoków; marginesy mieszczą przesunięcie przeciw wypaleniu (napisy nigdy nie wychodzą
+     * poza ekran ani na equalizer). Pas tekstu jest rezerwowany, gdy tekst jest włączony i wczytany – equalizer nie skacze przy
+     * każdej zmianie wersu.
+     */
+    fun layoutNow() {
+        val s = visualizer.style
+        val dm = resources.displayMetrics
+        val sw = if (width > 0) width else dm.widthPixels; val sh = if (height > 0) height else dm.heightPixels
+        val wide = sw > sh
+        val drX = Ui.dp(StubeSaver.DRIFT_X_DP); val drY = Ui.dp(StubeSaver.DRIFT_Y_DP)
+        val mx = (sw * 0.05f).toInt() + drX; val my = Ui.dp(24) + drY
+        val rowH = Ui.dp(52)
         val pulsar = s == StubeSaver.Style.PULSAR
+        val textBand = StubeSaver.textOn && cues.isNotEmpty()
+        // tytuł: jeden wiersz w „Pulsarze” (wyśrodkowany pod kołem) i na niskich ekranach poziomych – więcej miejsca dla equalizera
+        titleTv.maxLines = if (pulsar || (wide && sh < Ui.dp(620))) 1 else 2
         info.gravity = if (pulsar) Gravity.CENTER_HORIZONTAL else Gravity.START
-        titleTv.gravity = info.gravity; lyricTv.gravity = info.gravity
-        info.layoutParams = LayoutParams(w, -2, if (pulsar) Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL else Gravity.TOP or Gravity.START).apply { setMargins(mx, my + (if (pulsar) 0 else clockH), mx, my + Ui.dp(if (!pulsar) 0 else if (Tutorial.isTv(a)) 30 else 96)) }   // telefon: nad przyciskiem stylu
+        titleTv.gravity = info.gravity; artistTv.gravity = info.gravity
+        timeTv.visibility = if (pulsar) View.GONE else View.VISIBLE          // „Pulsar”: czas w wierszu wykonawcy
+        val infoW = minOf(Ui.dp(if (pulsar) 620 else 520), sw - 2 * mx).coerceAtLeast(Ui.dp(120))
+        info.measure(MeasureSpec.makeMeasureSpec(infoW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        val infoH = info.measuredHeight
+        val lyricH = lyricTv.lineHeight * 2 + Ui.dp(6)
+        // wiersz zegara (i przycisków dotykowych): napisy z lewej zaczynają się pod nim na wąskim ekranie albo gdy są przyciski
+        val underRow = !wide || touch
+        val infoTop = my + if (underRow) rowH else 0
+        var lyricW = minOf(Ui.dp(760), sw - 2 * mx).coerceAtLeast(Ui.dp(120))
+        var top = 0; var bottom = 0
+        val lyricLp: LayoutParams
+        when (s) {
+            StubeSaver.Style.PULSAR -> {
+                info.layoutParams = LayoutParams(infoW, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(mx, 0, mx, my) }
+                val lyricTop = my + if (underRow) rowH else 0
+                if (!underRow) lyricW = minOf(lyricW, sw - 2 * (mx + Ui.dp(130))).coerceAtLeast(Ui.dp(120))      // obok zegara
+                lyricLp = LayoutParams(lyricW, lyricH, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = lyricTop }
+                bottom = my + infoH + drY + Ui.dp(12)
+                top = if (textBand) lyricTop + lyricH + drY + Ui.dp(10) else my + rowH
+            }
+            StubeSaver.Style.MIRROR_WAVE -> {
+                info.layoutParams = LayoutParams(infoW, -2, Gravity.TOP or Gravity.START).apply { setMargins(mx, infoTop, mx, 0) }
+                lyricLp = LayoutParams(lyricW, lyricH, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = my }
+                top = infoTop + infoH + drY + Ui.dp(12)
+                bottom = if (textBand) my + lyricH + drY + Ui.dp(10) else Ui.dp(24)
+            }
+            StubeSaver.Style.OLED_MINIMAL -> {
+                info.layoutParams = LayoutParams(infoW, -2, Gravity.TOP or Gravity.START).apply { setMargins(mx, infoTop, mx, 0) }
+                lyricLp = LayoutParams(lyricW, lyricH, Gravity.CENTER)
+            }
+            else -> {
+                info.layoutParams = LayoutParams(infoW, -2, Gravity.TOP or Gravity.START).apply { setMargins(mx, infoTop, mx, 0) }
+                val lyricTop = infoTop + infoH + drY + Ui.dp(10)
+                lyricLp = LayoutParams(lyricW, lyricH, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = lyricTop }
+                top = (if (textBand) lyricTop + lyricH else infoTop + infoH) + drY + Ui.dp(12)
+            }
+        }
+        lyricTv.layoutParams = lyricLp
+        visualizer.topInset = top.toFloat(); visualizer.bottomInset = bottom.toFloat()
         clockTv.layoutParams = LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(mx, my, mx, 0) }
         hintTv.layoutParams = LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(mx, 0, mx, Ui.dp(14)) }
-        // przycisk stylu (ekran dotykowy) w wierszu zegara po lewej – nie zasłania pasków przy dolnej krawędzi
-        styleBtn.layoutParams = LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(Ui.dp(16), my, 0, 0) }
+        // przyciski (ekran dotykowy) w wierszu zegara po lewej – nie zasłaniają equalizera
+        if (touch) buttons.layoutParams = LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(Ui.dp(16), my, 0, 0) }
+        textBtn.text = "Tekst: " + if (StubeSaver.textOn) "wł." else "wył."
         // OLED Minimal – napisy przygaszone (mniej świecących pikseli)
         val dimmed = s == StubeSaver.Style.OLED_MINIMAL
-        info.alpha = if (dimmed) 0.6f else 0.95f; clockTv.alpha = if (dimmed) 0.45f else 0.75f
+        info.alpha = if (dimmed) 0.6f else 0.95f; clockTv.alpha = if (dimmed) 0.45f else 0.75f; lyricTv.alpha = if (dimmed) 0.7f else 1f
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) post { layoutNow() }       // obrót telefonu / pierwszy pomiar – układ z faktycznych wymiarów
     }
 
     private fun bind() {
         boundId = src.videoId
-        lines = emptyList(); lyricTv.visibility = View.GONE
+        cues = emptyList(); lyricTv.visibility = View.GONE
         val theme = StubeSaver.themeColors()
         visualizer.cover = null; setColors(theme)
-        job?.cancel()
+        job?.cancel(); textJob?.cancel()
         val owner = a as? LifecycleOwner ?: return
-        val id = src.videoId; val title = src.title; val artist = src.artist; val thumb = src.thumb; val sec = src.durationMs / 1000
+        val id = src.videoId; val thumb = src.thumb
         job = owner.lifecycleScope.launch {
             // okładka: mała kopia programowa (kolory + koło „Pulsar”) – ten sam ImageLoader i pamięć co miniatury STube
             if (thumb.isNotBlank()) runCatching {
@@ -360,11 +554,37 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
                 val bm = (coil.Coil.imageLoader(a).execute(req).drawable as? BitmapDrawable)?.bitmap
                 if (bm != null && boundId == id) { visualizer.cover = squareOf(bm); StubeSaver.coverColors(bm)?.let(::setColors) }
             }
-            runCatching { YtLyrics.find(title, artist, sec, id) }.getOrNull()?.takeIf { it.isSynced }?.let { r ->
-                if (boundId == id) { lines = r.synced; delayMs = YtLyrics.delayFor(id); refresh() }
+        }
+        if (StubeSaver.textOn) loadText()
+    }
+
+    /**
+     * Tekst bieżącego materiału (raz na utwór, w tle): piosenka – zsynchronizowany tekst ([YtLyrics]), a gdy go nie ma albo to film –
+     * napisy wideo w języku odtwarzacza / STube / polskim ([StubeSaver.pickSubtitle]). Nic nie znaleziono – wygaszacz bez tekstu.
+     */
+    private fun loadText() {
+        val owner = a as? LifecycleOwner ?: return
+        val id = src.videoId; val title = src.title; val artist = src.artist; val sec = src.durationMs / 1000
+        val music = src.music; val subs = src.subtitles
+        textJob?.cancel()
+        textJob = owner.lifecycleScope.launch {
+            var found: List<StubeSaver.Cue> = emptyList(); var delay = 0L
+            if (music) runCatching { YtLyrics.find(title, artist, sec, id) }.getOrNull()?.takeIf { it.isSynced }?.let { r ->
+                found = StubeSaver.fromLyrics(r.synced); delay = YtLyrics.delayFor(id)
             }
+            if (found.isEmpty()) StubeSaver.pickSubtitle(subs, runCatching { Prefs.ytSubLang }.getOrDefault(""), pl.iptv.tv.data.StubeLocale.hl)?.let { s ->
+                found = runCatching {
+                    val text = pl.iptv.tv.data.StremioApi.subtitleText(s.url)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { StubeSaver.fromSubtitles(pl.iptv.tv.data.StremioSubs.parse(text), s.auto) }
+                }.getOrDefault(emptyList())
+                delay = 0L
+            }
+            if (boundId == id && StubeSaver.textOn && found.isNotEmpty()) { cues = found; delayMs = delay; layoutNow(); refresh() }
         }
     }
+
+    /** Kwestie tekstu podane wprost (testy układu i synchronizacji – bez sieci). */
+    fun showCues(list: List<StubeSaver.Cue>, delay: Long = 0L) { textJob?.cancel(); cues = list; delayMs = delay; layoutNow(); refresh() }
 
     private fun squareOf(bm: Bitmap): Bitmap {
         val s = minOf(bm.width, bm.height)
@@ -375,19 +595,31 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         visualizer.setColors(c[0], c[1]); progress.color = c[0]; lyricTv.setTextColor(c[0]); progress.invalidate()
     }
 
-    /** Odświeżenie napisów (co [StubeSaver.TICK_MS]): utwór, postęp, wers, zegar, przesunięcie przeciw wypaleniu. */
+    /** Odświeżenie napisów (co [StubeSaver.TICK_MS]): utwór, postęp, wers / napis, zegar, przesunięcie przeciw wypaleniu. */
     fun refresh() {
         if (boundId != src.videoId) bind()
-        titleTv.text = src.title.ifBlank { "STube" }
-        artistTv.text = src.artist; artistTv.visibility = if (src.artist.isBlank()) View.GONE else View.VISIBLE
+        val title = src.title.ifBlank { "STube" }
+        val titleChanged = titleTv.text.toString() != title
+        if (titleChanged) titleTv.text = title
         val pos = src.positionMs; val dur = src.durationMs
+        val time = if (dur > 0) StubeSaver.time(pos) + " / " + StubeSaver.time(dur) else StubeSaver.time(pos)
+        val pulsar = visualizer.style == StubeSaver.Style.PULSAR
+        // „Pulsar”: wykonawca i czas w jednym wierszu pod tytułem (zwarty blok pod kołem)
+        val artistLine = if (pulsar) listOf(src.artist, time).filter { it.isNotBlank() }.joinToString("   ·   ") else src.artist
+        if (artistTv.text.toString() != artistLine) artistTv.text = artistLine
+        val artistVis = if (artistLine.isBlank()) View.GONE else View.VISIBLE
+        val artistChanged = artistTv.visibility != artistVis
+        if (artistChanged) artistTv.visibility = artistVis
         progress.fraction = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f; progress.invalidate()
-        timeTv.text = if (dur > 0) StubeSaver.time(pos) + " / " + StubeSaver.time(dur) else StubeSaver.time(pos)
-        val line = StubeSaver.lyricAt(lines, pos - delayMs)
-        if (line != null) { if (lyricTv.text.toString() != line) lyricTv.text = line; lyricTv.visibility = View.VISIBLE } else lyricTv.visibility = View.GONE
-        clockTv.text = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+        if (timeTv.text.toString() != time) timeTv.text = time
+        val line = if (StubeSaver.textOn) StubeSaver.cueAt(cues, pos - delayMs) else null
+        if (line != null) { if (lyricTv.text.toString() != line) lyricTv.text = line; if (lyricTv.visibility != View.VISIBLE) lyricTv.visibility = View.VISIBLE }
+        else if (lyricTv.visibility != View.INVISIBLE && lyricTv.visibility != View.GONE) lyricTv.visibility = View.INVISIBLE
+        val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+        if (clockTv.text.toString() != clock) clockTv.text = clock
         val up = android.os.SystemClock.uptimeMillis() - shownAt
         if (up > 8_000 && hintTv.alpha == 1f) hintTv.animate().alpha(0f).setDuration(1500).start()
+        if (titleChanged || artistChanged) layoutNow()          // inna wysokość bloku tytułu – strefa equalizera od nowa
         applyDrift((up / StubeSaver.DRIFT_MS).toInt())
     }
 
@@ -398,7 +630,7 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         driftStep = step
         val (fx, fy) = StubeSaver.drift(step)
         val dx = fx * Ui.dp(StubeSaver.DRIFT_X_DP); val dy = fy * Ui.dp(StubeSaver.DRIFT_Y_DP)
-        for ((v, sign) in listOf(info to 1f, clockTv to -1f)) {
+        for ((v, sign) in listOf(info to 1f, lyricTv to 1f, clockTv to -1f)) {
             if (first || StubeSaver.testMode) { v.translationX = dx * sign; v.translationY = dy * sign }
             else v.animate().translationX(dx * sign).translationY(dy * sign).setDuration(StubeSaver.DRIFT_ANIM_MS).start()
         }
@@ -412,7 +644,7 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
 
     override fun onDetachedFromWindow() {
         StubeAudioSpectrumAnalyzer.active = false
-        removeCallbacks(tick); job?.cancel()
+        removeCallbacks(tick); job?.cancel(); textJob?.cancel()
         super.onDetachedFromWindow()
     }
 

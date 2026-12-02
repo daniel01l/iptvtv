@@ -243,6 +243,19 @@ object PlayerChrome {
     }
 
     /** Kolory paska postępu PlayerView (DefaultTimeBar) i krok przewijania pilotem na pasku. */
+    /** (7.40) Kolor rysowanych ikon na plakietkach odtwarzaczy: Nowoczesny v2 – błękit ramki fokusu, inne motywy – akcent motywu. */
+    fun overlayTint(): Int = if (ModernV2.active) pl.iptv.tv.ui.theme.ObsidianGlass.FOCUS_RING else (Ui.accent or 0xFF000000.toInt())
+
+    /**
+     * (7.40) Rysowana ikona ([PlayerIcon]) przed tekstem plakietki – zamiast kolorowych emoji systemu (⏪ ⏩ ⏭), które nie pasowały do
+     * żadnego motywu; [icon] null – bez ikony.
+     */
+    fun badgeIcon(tv: TextView, icon: String?, sizeDp: Int = 18) {
+        if (icon == null) { tv.setCompoundDrawables(null, null, null, null); tv.compoundDrawablePadding = 0; return }
+        tv.setCompoundDrawables(PlayerIcon(icon, android.content.res.ColorStateList.valueOf(overlayTint())).apply { setBounds(0, 0, Ui.dp(sizeDp), Ui.dp(sizeDp)) }, null, null, null)
+        tv.compoundDrawablePadding = Ui.dp(8)
+    }
+
     fun styleTimeBar(root: View, played: Int, stepMs: Long = 10_000) {
         (root.findViewById<View>(androidx.media3.ui.R.id.exo_progress) as? androidx.media3.ui.DefaultTimeBar)?.apply {
             setPlayedColor(played); setScrubberColor(played); setBufferedColor(0x66FFFFFF); setUnplayedColor(0x33FFFFFF)

@@ -411,7 +411,7 @@ object STubeScreen {
 
     fun clearCategoryCache() = synchronized(categoryCache) { categoryCache.clear() }
 
-    /** Wiek filmu z daty publikacji ISO 8601 („3 godz. temu”, „2 dni temu”) – podpis kafelków subskrypcji; null przy braku daty. */
+    /** Wiek filmu z daty publikacji ISO 8601 (do doby – godziny: „3 godz. temu”, dalej dni: „1 dzień temu”, „2 dni temu”) – podpis kafelków subskrypcji; null przy braku daty. */
     fun ago(iso: String, now: Long = System.currentTimeMillis()): String? {
         if (iso.isBlank()) return null
         val t = runCatching { java.time.Instant.parse(iso).toEpochMilli() }.getOrNull() ?: return null
@@ -419,7 +419,7 @@ object STubeScreen {
         return when {
             min < 60 -> "${min.coerceAtLeast(1)} min temu"
             min < 24 * 60 -> "${min / 60} godz. temu"
-            min < 2 * 24 * 60 -> "wczoraj"
+            min < 2 * 24 * 60 -> "1 dzień temu"
             min < 30L * 24 * 60 -> "${min / (24 * 60)} dni temu"
             min < 365L * 24 * 60 -> "${min / (30L * 24 * 60)} mies. temu"
             else -> (min / (365L * 24 * 60)).let { y -> if (y == 1L) "rok temu" else if (y % 10 in 2..4 && y % 100 !in 12..14) "$y lata temu" else "$y lat temu" }

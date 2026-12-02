@@ -39,12 +39,13 @@ class StubeV2Controls(c: Context, private val playerOf: () -> Player?, onPrev: (
     val border = ProgressBorder()
     val panel = LinearLayout(c).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false; clipToPadding = false
-        background = border; setPadding(dp(20), dp(12), dp(16), dp(12)); tag = PANEL_TAG; isFocusable = false
+        background = border; setPadding(dp(20), dp(10), dp(16), dp(6)); tag = PANEL_TAG; isFocusable = false
     }
-    val timeText = TextView(c).apply { textSize = 15f; setTextColor(G.TEXT); tag = "keepcolor"; typeface = Ui.typeface(android.graphics.Typeface.BOLD) }
+    val timeText = TextView(c).apply { textSize = 15f; setTextColor(G.TEXT); tag = "keepcolor"; typeface = Ui.typeface(android.graphics.Typeface.BOLD)
+        fontFeatureSettings = "tnum"; maxLines = 1 }      // cyfry stałej szerokości – pasek obok nie drga przy zmianie czasu
     val timeBar = DefaultTimeBar(c).apply {
         setPlayedColor(G.FOCUS_RING); setScrubberColor(G.FOCUS_RING); setUnplayedColor(Ui.withAlpha(Color.WHITE, 0x30)); setBufferedColor(Ui.withAlpha(Color.WHITE, 0x50))
-        setKeyTimeIncrement(SEEK_STEP_MS); isFocusable = true; contentDescription = SEEK_LABEL
+        setKeyTimeIncrement(BAR_STEP_MS); isFocusable = true; contentDescription = SEEK_LABEL
         background = android.graphics.drawable.StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_focused), G.focus(12, pl.iptv.tv.ui.DevicePerformanceProfile.uiLow)); addState(intArrayOf(), android.graphics.drawable.ColorDrawable(0)) }
     }
@@ -67,8 +68,8 @@ class StubeV2Controls(c: Context, private val playerOf: () -> Player?, onPrev: (
     private var scrubbing = false
 
     init {
-        timeBox.addView(timeText, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) })
-        timeBox.addView(timeBar, LinearLayout.LayoutParams(-1, dp(28)))
+        timeBox.addView(timeText); timeBox.addView(timeBar)
+        stackTime(28)
         timeBar.addListener(object : TimeBar.OnScrubListener {
             override fun onScrubStart(t: TimeBar, p: Long) { scrubbing = true }
             override fun onScrubMove(t: TimeBar, p: Long) { timeText.text = label(p, playerOf()?.duration ?: 0L) }
@@ -92,8 +93,35 @@ class StubeV2Controls(c: Context, private val playerOf: () -> Player?, onPrev: (
         controls.addView(pills, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
     }
 
+    /** Czas nad paskiem postępu (pion telefonu); [barDp] – wysokość paska. */
+    private fun stackTime(barDp: Int) {
+        timeBox.orientation = LinearLayout.VERTICAL; timeBox.gravity = Gravity.NO_GRAVITY; timeText.minWidth = 0
+        timeText.layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) }
+        timeBar.layoutParams = LinearLayout.LayoutParams(-1, dp(barDp))
+    }
+
+    /** (7.40) Czas po lewej, pasek postępu na resztę szerokości – dolny wiersz panelu (poziom / TV). */
+    private fun inlineTime() {
+        timeBox.orientation = LinearLayout.HORIZONTAL; timeBox.gravity = Gravity.CENTER_VERTICAL; timeText.minWidth = dp(112)
+        timeText.layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4); marginEnd = dp(10) }
+        timeBar.layoutParams = LinearLayout.LayoutParams(0, dp(28), 1f)
+    }
+
+    /** Kolejność przycisków transportu: [playFirst] – ⏯ ⏮ ⏭ (panel TV / poziom), inaczej ⏮ ⏯ ⏭ (na obrazie w pionie). */
+    private fun orderTransport(playFirst: Boolean) {
+        val want = if (playFirst) listOf(play, prev, next) else listOf(prev, play, next)
+        if ((0 until transport.childCount).map(transport::getChildAt) == want) return
+        transport.removeAllViews()
+        want.forEach { transport.addView(it) }      // parametry układu zostają przy przyciskach
+    }
+    /** ⏯ jako pierwszy w panelu (testy). */
+    val playFirst: Boolean get() = transport.getChildAt(0) === play
+
     /** Transport z powrotem w panelu (przed pigułkami). */
     private fun transportToControls() {
+        // (7.40) w panelu ⏯ stoi pierwszy, za nim ⏮ ⏭ i kafelki: na ⏯ strzałki ◄ ► przewijają film, więc ⏮ ⏭ należą do rzędu
+        // funkcji (▲ z ⏯ → ⏮, ◄ z ⏮ → ⏯) – kursor niczego nie przeskakuje
+        orderTransport(playFirst = true)
         if (transport.parent === controls) return
         detach(transport)
         for ((b, s) in listOf(prev to 40, play to 52, next to 40)) (b.layoutParams as? LinearLayout.LayoutParams)?.let { it.width = dp(s); it.height = dp(s); it.marginStart = 0; it.marginEnd = dp(10) }
@@ -106,23 +134,30 @@ class StubeV2Controls(c: Context, private val playerOf: () -> Player?, onPrev: (
      */
     fun placePortraitOverlay(host: ViewGroup) {
         detach(timeBox); detach(controls); detach(panel); detach(transport); detach(overlayBottom)
+        orderTransport(playFirst = false)      // na obrazie (dotyk) klasycznie: ⏮ ⏯ ⏭
         for ((b, s) in listOf(prev to 44, play to 60, next to 44)) (b.layoutParams as? LinearLayout.LayoutParams)?.let { it.width = dp(s); it.height = dp(s); it.marginStart = dp(14); it.marginEnd = dp(14) }
         host.addView(transport, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         timeText.textSize = 13f; timeText.setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        stackTime(24)
         overlayBottom.removeAllViews()
         overlayBottom.addView(timeBox, LinearLayout.LayoutParams(-1, -2))
-        (timeBar.layoutParams as? LinearLayout.LayoutParams)?.height = dp(24)
         host.addView(overlayBottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
     }
 
-    /** Poziom / TV: jeden pływający panel u dołu obrazu (w kontrolerze odtwarzacza – pokazywany i chowany razem z nim). */
+    /**
+     * Poziom / TV: jeden pływający panel u dołu obrazu (w kontrolerze odtwarzacza – pokazywany i chowany razem z nim).
+     * (7.40) Dwa wiersze – u góry ⏮ ⏯ ⏭ i kafelki funkcji, pod nimi czas i pasek postępu na całą szerokość: ▼ z ⏯ prowadzi na pasek
+     * (◄ ► co minutę), ▲ – na pierwszy kafelek funkcji; ten sam układ nawigacji co w motywie Nowoczesnym.
+     */
     fun placeLandscape(host: ViewGroup) {
         detach(timeBox); detach(controls); detach(panel); detach(overlayBottom)
         transportToControls()
-        timeText.textSize = 15f; timeText.setShadowLayer(0f, 0f, 0f, 0); (timeBar.layoutParams as? LinearLayout.LayoutParams)?.height = dp(28)
+        timeText.textSize = 15f; timeText.setShadowLayer(0f, 0f, 0f, 0)
+        inlineTime()
+        panel.orientation = LinearLayout.VERTICAL
         panel.removeAllViews()
-        panel.addView(timeBox, LinearLayout.LayoutParams(dp(230), -2).apply { marginEnd = dp(14) })
-        panel.addView(controls, LinearLayout.LayoutParams(0, -2, 1f))
+        panel.addView(controls, LinearLayout.LayoutParams(-1, -2))
+        panel.addView(timeBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
         panel.background = border
         host.addView(panel, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(32), 0, dp(32), dp(20)) })
     }
@@ -130,7 +165,7 @@ class StubeV2Controls(c: Context, private val playerOf: () -> Player?, onPrev: (
     /** Pion telefonu: czas i pasek postępu pod wideo ([top]), ⏮ ⏯ ⏭ i pigułki pod tytułem ([below]). */
     fun placePortrait(top: ViewGroup, below: ViewGroup) {
         detach(timeBox); detach(controls); detach(panel); detach(overlayBottom)
-        transportToControls()
+        transportToControls(); stackTime(28)
         top.addView(timeBox, FrameLayout.LayoutParams(-1, -2).apply { setMargins(dp(8), dp(4), dp(8), 0) })
         below.addView(android.widget.HorizontalScrollView(top.context).apply { isHorizontalScrollBarEnabled = false; isFocusable = false; clipChildren = false; addView(controls) },
             FrameLayout.LayoutParams(-1, -2))
@@ -170,6 +205,8 @@ class StubeV2Controls(c: Context, private val playerOf: () -> Player?, onPrev: (
         const val PANEL_TAG = "stube_v2_panel"
         const val SEEK_LABEL = "Pasek postępu – przewijanie"
         const val SEEK_STEP_MS = 10_000L
+        /** (7.40) Krok ◄ ► na pasku postępu (na ⏯ i przy ukrytym panelu – [SEEK_STEP_MS]). */
+        const val BAR_STEP_MS = 60_000L
         const val TICK_MS = 500L
 
         fun clock(ms: Long): String {

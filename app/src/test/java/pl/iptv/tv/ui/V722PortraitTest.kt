@@ -199,7 +199,10 @@ class V722PortraitTest {
         all(bar).first { it.tag == PortraitPlayerUi.ICON_TAG + "lyrics" }.performClick(); waitFor { panel.lyricLines == 3 }
         assertEquals(3, panel.lyricLines); assertEquals(YtPortraitPanel.TAB_LYRICS, panel.tab)
         panel.updateLine(force = true); assertTrue(panel.currentLine >= 0)
-        all(bar).first { it.tag == PortraitPlayerUi.ICON_TAG + "music" }.performClick(); waitFor { a.stageShown }
+        // (7.40) strumień testowy nie istnieje (404) – okno awaryjne odtwarzacza pojawia się w chwili zależnej od tempa maszyny
+        // i blokuje widok muzyczny; test dotyczy układu, więc okno jest zamykane przed przełączeniem
+        a.fallbackDialog?.dismiss(); idle(100)
+        all(bar).first { it.tag == PortraitPlayerUi.ICON_TAG + "music" }.performClick(); waitFor { a.fallbackDialog?.dismiss(); a.stageShown }
         assertTrue("music=${a.isMusic} fb=${a.fallbackDialog?.isShowing} engine=${YtEngine.video?.id}/${YtEngine.playable?.javaClass?.simpleName} err=${YtEngine.error} mv=${Prefs.ytMusicView} wanted=${a.stageWanted} pip=${a.isInPictureInPictureMode} poster=${Prefs.ytStagePoster} casting=${CastHub.casting}", a.stageShown)                                           // tryb muzyczny – pełny odtwarzacz audio
         val player = YtEngine.player; val playable = YtEngine.playable
         // obrót do poziomu: ten sam odtwarzacz i strumień, dawny układ (obraz na cały ekran, panel ukryty), widok muzyczny – układ szeroki

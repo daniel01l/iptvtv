@@ -39,6 +39,7 @@ object StubeImportUi {
         // serwer odbioru (jak przy listach M3U) – działa, dopóki okno jest otwarte lub włączono go w Ustawieniach
         val serverWasOn = RemoteServer.running
         RemoteServer.start(a)
+        RemoteServer.playlistWindowOpen = true      // link do playlisty z telefonu przyjmowany, dopóki to okno jest otwarte
         val d0 = a.resources.displayMetrics.density
         fun px(v: Int) = (v * d0).toInt()
 
@@ -50,7 +51,7 @@ object StubeImportUi {
         val phone = TextView(a).apply {
             tag = "text2"; textSize = 14f; setPadding(0, px(10), 0, 0)
             val ip = RemoteServer.localIps().firstOrNull()
-            text = if (ip != null) "Z telefonu (ta sama sieć Wi-Fi): otwórz http://$ip:${RemoteServer.PORT}, wpisz PIN ${RemoteServer.ensurePin()} i wklej link w polu „link do listy”."
+            text = if (ip != null) "Z telefonu (ta sama sieć Wi-Fi): otwórz http://$ip:${RemoteServer.port}, wpisz PIN ${RemoteServer.ensurePin()} i wklej link w polu „link do listy”."
             else "Z telefonu: brak połączenia z siecią lokalną."
         }
         val status = TextView(a).apply { textSize = 16f; visibility = View.GONE }
@@ -65,7 +66,12 @@ object StubeImportUi {
             orientation = LinearLayout.VERTICAL; setPadding(px(24), px(8), px(24), px(4))
             listOf<View>(intro, input, phone).forEach { addView(it, LinearLayout.LayoutParams(-1, -2)) }
             // (7.21) kod QR z adresem strony – bez wpisywania IP na telefonie
-            RemoteServer.localIps().firstOrNull()?.let { ip -> addView(QrCode.image(a, "http://$ip:${RemoteServer.PORT}", 120), LinearLayout.LayoutParams(px(120), px(120)).apply { topMargin = px(6) }) }
+            RemoteServer.localIps().firstOrNull()?.let { ip -> addView(QrCode.image(a, "http://$ip:${RemoteServer.port}", 120), LinearLayout.LayoutParams(px(120), px(120)).apply { topMargin = px(6) }) }
+            // (7.40) stan strony i informacja o zgodzie na odbieranie list (z odnośnikiem do ustawienia)
+            addView(RemoteAccessUi.statusNote(a), LinearLayout.LayoutParams(-1, -2))
+            if (!RemoteAccessUi.consent) addView(TextView(a).apply { tag = "text2"; textSize = 13f; setPadding(0, px(6), 0, 0)
+                text = "Link do playlisty wysłany z telefonu zostanie przyjęty, dopóki to okno jest otwarte." }, LinearLayout.LayoutParams(-1, -2))
+            RemoteAccessUi.consentNote(a) { current?.let { c -> runCatching { c.dismiss() } } }?.let { addView(it, LinearLayout.LayoutParams(-1, -2)) }
             listOf<View>(status, bar, details).forEach { addView(it, LinearLayout.LayoutParams(-1, -2)) }
             addView(saveLink, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(8) })
         }
@@ -134,6 +140,7 @@ object StubeImportUi {
             job?.cancel(); job = null
             if (current === d) current = null
             StubeImport.onPending = null
+            RemoteServer.playlistWindowOpen = false
             if (!serverWasOn && !RemoteServer.wanted) RemoteServer.stop()   // czyszczenie: serwer tylko na czas okna
         }
         d.show(); current = d

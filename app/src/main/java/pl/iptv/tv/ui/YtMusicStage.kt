@@ -1178,10 +1178,18 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
      * obwódką akcentu, tło ściemnione; wiersze z ikonami, zaznaczony – kolor zaznaczenia motywu. WSTECZ zamyka ([closeOptions]).
      */
     /** [into] (7.23) – kontener spoza widoku muzycznego (zwykły odtwarzacz wideo, przycisk „Opcje odtwarzania”): to samo okno nad obrazem. */
-    fun showOptions(title: String, opts: List<Opt>, headerIcon: String = PlayerIcon.MUSIC, into: ViewGroup? = null) {
-        closeOptions(refocus = false)
-        if (opts.isEmpty()) return
-        sheetOpener = findFocus()
+    /**
+     * (7.40) [id] – znacznik okna ([optionsId]; okno „Opcje wideo” odświeża się na żywo), [focus] – wiersz z kursorem (−1: zaznaczony ✔
+     * albo pierwszy). Okno podmieniające już otwarte (odświeżenie wartości) pojawia się bez animacji i pamięta przycisk, z którego
+     * je otwarto.
+     */
+    fun showOptions(title: String, opts: List<Opt>, headerIcon: String = PlayerIcon.MUSIC, into: ViewGroup? = null, id: String = "", focus: Int = -1) {
+        val replacing = sheet != null
+        val keep = sheetOpener
+        closeOptions(refocus = false, notify = false)
+        if (opts.isEmpty()) { if (replacing) onOptions?.invoke(false); return }
+        sheetOpener = keep ?: (into ?: this).findFocus() ?: findFocus()
+        optionsId = id
         val c = context
         val dim = FrameLayout(c).apply {
             isClickable = true; setOnClickListener { closeOptions() }
@@ -1234,19 +1242,30 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         (into ?: this).addView(dim, LayoutParams(-1, -1))
         sheet = dim
         bodyRef?.let { (it as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS }
-        card.alpha = 0f; card.translationX = if (wide) dp(40).toFloat() else 0f; card.translationY = if (wide) 0f else dp(60).toFloat()
-        card.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(180).start()
-        rows.getChildAt(opts.indexOfFirst { it.label.startsWith("✔") }.coerceAtLeast(0))?.requestFocus()
+        if (!replacing) {
+            card.alpha = 0f; card.translationX = if (wide) dp(40).toFloat() else 0f; card.translationY = if (wide) 0f else dp(60).toFloat()
+            card.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(180).start()
+        }
+        (rows.getChildAt(focus) ?: rows.getChildAt(opts.indexOfFirst { it.label.startsWith("✔") }.coerceAtLeast(0)))?.requestFocus()
+        if (!replacing) onOptions?.invoke(true)
     }
 
+    /** (7.40) Znacznik otwartego okna opcji („” – zwykłe / zamknięte). */
+    var optionsId = ""; private set
+    /** (7.40) Okno opcji otwarte (true) / zamknięte (false) – odtwarzacz wstrzymuje na ten czas chowanie paska. */
+    var onOptions: ((Boolean) -> Unit)? = null
+    /** (7.40) Wiersz okna opcji z kursorem (−1 – brak). */
+    val focusedOption: Int get() = optionRows.indexOfFirst { it.isFocused }
+
     /** Zamyka okno opcji; fokus wraca na przycisk, z którego je otwarto. */
-    fun closeOptions(refocus: Boolean = true) {
+    fun closeOptions(refocus: Boolean = true, notify: Boolean = true) {
         val s = sheet ?: return
-        sheet = null
+        sheet = null; optionsId = ""
         (s.parent as? ViewGroup)?.removeView(s)
         bodyRef?.let { (it as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS }
         if (refocus) { val o = sheetOpener; if (o != null && o.isAttachedToWindow) o.requestFocus() else if (isShown) playBtn.requestFocus() }
         sheetOpener = null
+        if (notify) onOptions?.invoke(false)
     }
 
     // ---------------- lista „Następne” ----------------

@@ -67,6 +67,10 @@ class YtPlayerActivity : AppCompatActivity() {
         /** Otwarcie bieżącego filmu silnika (mini-player, powiadomienie) – bez wczytywania od nowa. */
         const val EXTRA_RESUME_CURRENT = "resume_current"
         const val SEEK_STEP_MS = 10_000L
+        /** (7.40) ◄ ► na pasku postępu (panel widoczny, kursor na pasku): krok 1 min; na ⏯ i przy ukrytym panelu – [SEEK_STEP_MS]. */
+        const val BAR_STEP_MS = 60_000L
+        /** (7.40) Znacznik okna „Opcje wideo” ([YtMusicStage.optionsId]) – odświeżane na żywo przy zmianie ścieżek. */
+        const val VIDEO_OPTIONS_ID = "video_options"
         /** (7.23) Arkusz wyniku wyszukiwarki „Dodaj do kolejki”. */
         const val QUEUE_ADD = "Dodaj"; const val QUEUE_ADD_NEXT = "Dodaj i odtwórz następnie"
         /** (7.23) Pigułka „Proponowane / Co następuje”: od [UP_NEXT_FRACTION] długości utworu, przez [UP_NEXT_MS] z ładującym się obramowaniem. */
@@ -115,12 +119,9 @@ class YtPlayerActivity : AppCompatActivity() {
     private var upNextShownFor: String? = null
     val upNextPill: UpNextPill? get() = if (::upNextLabel.isInitialized) upNextLabel else null
     private lateinit var optionsBar: LinearLayout
-    private lateinit var optionsScroll: android.widget.HorizontalScrollView
-    private lateinit var speedBtn: TextView
-    private lateinit var qualityBtn: TextView
-    private lateinit var audioBtn: TextView
-    private lateinit var subsBtn: TextView
-    private lateinit var eqBtn: TextView
+    private lateinit var optionsScroll: TileScrollView
+    /** (7.40) „Opcje wideo” – jedno okno z jakością, prędkością, ścieżką dźwięku, napisami i korektorem ([videoOptions]). */
+    private lateinit var optionsBtn: TextView
     private lateinit var chaptersBtn: TextView
     private lateinit var queueBtn: TextView
     /** (7.39) „Więcej z kanału” – filmy twórcy od najnowszych (nie przy piosenkach). */
@@ -242,6 +243,8 @@ class YtPlayerActivity : AppCompatActivity() {
         playerView = PlayerView(this).apply {
             useController = true; controllerShowTimeoutMs = 4000; setShowNextButton(false); setShowPreviousButton(false)
             setKeepContentOnPlayerReset(true)
+            // (7.40) bez ⏪ ⏩ obok ⏯ – przewijanie strzałkami ◄ ► na ⏯ (10 s) i na pasku postępu (1 min)
+            setShowRewindButton(false); setShowFastForwardButton(false)
         }
         root.addView(playerView, FrameLayout.LayoutParams(-1, -1))
         status = TextView(this).apply {
@@ -275,12 +278,9 @@ class YtPlayerActivity : AppCompatActivity() {
             background = GradientDrawable().apply { setColor(pl.iptv.tv.ui.theme.ObsidianViews.overlay(0xC0101010.toInt())); cornerRadius = Ui.dp(16).toFloat() }
         }
         optionsBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(4), Ui.dp(6), Ui.dp(4), Ui.dp(6)); clipChildren = false; clipToPadding = false }
-        speedBtn = barButton(PlayerIcon.SPEED, "1.0×") { speedMenu() }
-        qualityBtn = barButton(PlayerIcon.QUALITY, "Auto") { qualityMenu() }
-        audioBtn = barButton(PlayerIcon.AUDIO, "Audio") { audioMenu() }
-        subsBtn = barButton(PlayerIcon.CC, "Napisy") { subtitlesMenu() }
-        eqBtn = barButton(PlayerIcon.EQ, "Dźwięk") { eqPanel() }
+            setPadding(Ui.dp(10), Ui.dp(6), Ui.dp(10), Ui.dp(6)); clipChildren = false; clipToPadding = false }
+        // (7.40) jakość, prędkość, ścieżka dźwięku, napisy i korektor – w jednym oknie „Opcje wideo” (oba motywy)
+        optionsBtn = barButton(PlayerIcon.SETTINGS, V2_OPTIONS) { videoOptions() }
         chaptersBtn = barButton(PlayerIcon.CHAPTERS, "Rozdziały") { chaptersMenu() }.apply { visibility = View.GONE }
         queueBtn = barButton(PlayerIcon.QUEUE, "Następne") { openPanel(TAB_RELATED) }
         channelBtn = barButton(PlayerIcon.TVSET, MORE_FROM_CHANNEL) { openPanel(TAB_CHANNEL) }.apply { visibility = View.GONE }
@@ -290,8 +290,9 @@ class YtPlayerActivity : AppCompatActivity() {
         // (7.5) telefon: sam dźwięk – obraz odpięty (bez dekodowania), słuchanie przy wyłączonym / zablokowanym ekranie
         audioOnlyBtn = barButton(PlayerIcon.AUDIO_ONLY, "Tylko dźwięk") { toggleAudioOnly() }.apply { visibility = if (Tutorial.isTv(this@YtPlayerActivity)) View.GONE else View.VISIBLE }
         musicBtn = barButton(PlayerIcon.MUSIC, "Widok muzyczny") { setMusicView(true) }.apply { visibility = View.GONE }
-        optionsScroll = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFocusable = false; addView(optionsBar)
-            clipChildren = false; clipToPadding = false }
+        // (7.40) rząd kafelków: miękkie wygaszanie przy granicy, łagodne przewijanie za zaznaczonym kafelkiem ([TileScrollView])
+        optionsScroll = TileScrollView(this).apply { addView(optionsBar) }
+        stage.onOptions = { open -> if (!stageShown) playerView.controllerShowTimeoutMs = if (open) 0 else 4000 }   // pasek nie chowa się pod oknem opcji
         infoBox.addView(titleView); infoBox.addView(channelView)
         infoBox.addView(chapterLabel, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Ui.dp(8) })
         infoBox.addView(optionsScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(12) })
@@ -312,7 +313,7 @@ class YtPlayerActivity : AppCompatActivity() {
         seekBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; visibility = View.GONE
             setPadding(Ui.dp(40), Ui.dp(24), Ui.dp(40), Ui.dp(28))
-            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xCC000000.toInt(), 0x00000000))
+            // (7.40) bez przyciemnienia obrazu – plakietka czasu ma własne tło, pasek postępu jest czytelny bez gradientu
         }
         seekBadge = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 20f; setTypeface(typeface, android.graphics.Typeface.BOLD); setShadowLayer(6f, 0f, 2f, Color.BLACK)
@@ -335,7 +336,12 @@ class YtPlayerActivity : AppCompatActivity() {
         setContentView(root)
         applyOrientationRequest(); applyOrientationLayout()
         // pasek postępu jak w YouTube: czerwony, ◄► na pasku przewija o 10 s
-        PlayerChrome.styleTimeBar(playerView, PlayerChrome.YT_RED)
+        PlayerChrome.styleTimeBar(playerView, PlayerChrome.YT_RED, BAR_STEP_MS)
+        // (7.40) pasek postępu z kursorem (▼ z ⏯) – delikatne podświetlenie, żeby było widać, że ◄ ► przewijają teraz co minutę
+        if (v2c == null) playerView.findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.background = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), GradientDrawable().apply { setColor(Ui.withAlpha(Color.WHITE, 0x26)); cornerRadius = Ui.dp(10).toFloat() })
+            addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        }
         hideSettingsGear()
         fromStartPending = intent.getBooleanExtra(EXTRA_FROM_START, false) && savedInstanceState == null
         // (7.23) odtworzona aktywność (savedInstanceState) – film z intentu był już wczytany, bieżący utwór z silnika
@@ -456,7 +462,8 @@ class YtPlayerActivity : AppCompatActivity() {
         }
         override fun onError(reason: String): Boolean { showFallback(reason); return true }
         override fun onSkipped(seg: SbSegment) {
-            skipLabel.text = "⏭  Pominięto: ${SponsorBlock.label(seg.category)}"
+            skipLabel.text = "Pominięto: ${SponsorBlock.label(seg.category)}"
+            PlayerChrome.badgeIcon(skipLabel, PlayerIcon.NEXT)
             skipLabel.visibility = View.VISIBLE
             handler.removeCallbacks(hideSkip); handler.postDelayed(hideSkip, 3000)
         }
@@ -471,7 +478,7 @@ class YtPlayerActivity : AppCompatActivity() {
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) status.visibility = View.GONE }
         override fun onIsPlayingChanged(isPlaying: Boolean) { keepScreen(); updateAutoPip(); if (isPlaying && !ambientMusic) hideAmbient(); if (::stage.isInitialized) stage.updatePlay() }
-        override fun onTracksChanged(tracks: Tracks) { applySavedQuality(); updateButtons() }
+        override fun onTracksChanged(tracks: Tracks) { applySavedQuality(); updateButtons(); refreshVideoOptions() }
     }
 
     /** Tytuł, kanał, rozdziały, przyciski i „Co następuje” wg bieżącego filmu. */
@@ -550,7 +557,7 @@ class YtPlayerActivity : AppCompatActivity() {
         val cur = Prefs.ytSpeedPct.takeIf { it in SPEEDS } ?: 100
         playerMenu("Prędkość odtwarzania", SPEEDS.map { pct ->
             ((if (pct == cur) "✔  " else "     ") + speedLabel(pct) + if (pct == 100) "  (normalna)" else "") to { setSpeed(pct) }
-        })
+        }, PlayerIcon.SPEED)
     }
 
     // ---------------- jakość, ścieżki dźwięku, napisy (TrackSelectionParameters) ----------------
@@ -625,7 +632,7 @@ class YtPlayerActivity : AppCompatActivity() {
     private fun audioMenu() {
         val gs = groups(C.TRACK_TYPE_AUDIO)
         if (gs.size < 2) { toast("Ten film ma jedną ścieżkę dźwięku" + (gs.firstOrNull()?.let { " (${label(it.getTrackFormat(0), 0)})" } ?: "")); return }
-        playerMenu("Ścieżka dźwięku", gs.mapIndexed { i, g ->
+        playerMenu(icon = PlayerIcon.AUDIO, title = "Ścieżka dźwięku", items = gs.mapIndexed { i, g ->
             ((if (g.isSelected) "✔  " else "     ") + label(g.getTrackFormat(0), i)) to { selectTrack(C.TRACK_TYPE_AUDIO, g) }
         })
     }
@@ -634,19 +641,11 @@ class YtPlayerActivity : AppCompatActivity() {
         val gs = groups(C.TRACK_TYPE_TEXT)
         if (gs.isEmpty()) { toast("Brak napisów dla tego filmu"); return }
         val anyOn = gs.any { it.isSelected }
-        playerMenu("Napisy", listOf((if (!anyOn) "✔  " else "     ") + "Wyłączone" to { selectTrack(C.TRACK_TYPE_TEXT, null) }) +
+        playerMenu(icon = PlayerIcon.CC, title = "Napisy", items = listOf((if (!anyOn) "✔  " else "     ") + "Wyłączone" to { selectTrack(C.TRACK_TYPE_TEXT, null) }) +
             gs.mapIndexed { i, g -> ((if (g.isSelected) "✔  " else "     ") + label(g.getTrackFormat(0), i)) to { selectTrack(C.TRACK_TYPE_TEXT, g) } })
     }
 
     private fun updateButtons() {
-        speedBtn.text = speedLabel(if (live) 100 else Prefs.ytSpeedPct.takeIf { it in SPEEDS } ?: 100)
-        val h = playingHeight()
-        qualityBtn.text = qualityPillText().ifBlank { "Auto" }
-        audioBtn.visibility = if (groups(C.TRACK_TYPE_AUDIO).size > 1) View.VISIBLE else View.GONE
-        val subs = groups(C.TRACK_TYPE_TEXT)
-        subsBtn.visibility = if (subs.isEmpty()) View.GONE else View.VISIBLE
-        subsBtn.text = subs.firstOrNull { it.isSelected }?.let { label(it.getTrackFormat(0), 0) } ?: "Napisy"
-        eqBtn.text = if (Prefs.ytEqPreset == YtEq.FLAT) "Dźwięk" else YtEq.PRESETS.getOrElse(Prefs.ytEqPreset) { "Dźwięk" }
         queueBtn.text = "Następne" + StubeQueue.cached.size.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
         autoplayBtn.text = autoplayLabel()
         pipBtn.visibility = if (pipSupported && !YtEngine.audioOnly) View.VISIBLE else View.GONE
@@ -734,6 +733,8 @@ class YtPlayerActivity : AppCompatActivity() {
         shelfHandle.visibility = if (avail && !shelfOpen) View.VISIBLE else View.GONE
         // (v2) uchwyt nad pływającym panelem sterowania (nie nachodzi na pigułki)
         if (v2c != null && !portraitActive) (shelfHandle.layoutParams as? FrameLayout.LayoutParams)?.let { lp -> val m = (v2c?.panel?.height ?: 0) + Ui.dp(28); if (lp.bottomMargin != m) { lp.bottomMargin = m; shelfHandle.layoutParams = lp } }
+        // (7.40, v2) półka nad dwuwierszowym panelem (wyższy niż dawny jednowierszowy)
+        if (v2c != null && !portraitActive) (shelf.layoutParams as? FrameLayout.LayoutParams)?.let { lp -> val m = maxOf(Ui.dp(96), (v2c?.panel?.height ?: 0) + Ui.dp(28)); if (lp.bottomMargin != m) { lp.bottomMargin = m; shelf.layoutParams = lp } }
         if (show) upNextLabel.hide()
     }
 
@@ -758,7 +759,8 @@ class YtPlayerActivity : AppCompatActivity() {
             val next = suggestions.firstOrNull() ?: run { cancelAutoplay(); return }
             val left = ((autoplayAt - android.os.SystemClock.uptimeMillis()) / 1000).toInt()
             if (left <= 0) { autoplayAt = 0; skipLabel.visibility = View.GONE; playNow(next); return }
-            skipLabel.text = "▶  Za $left s: ${next.title}\nWSTECZ lub dowolny klawisz – anuluj"
+            skipLabel.text = "Za $left s: ${next.title}\nWSTECZ lub dowolny klawisz – anuluj"
+            PlayerChrome.badgeIcon(skipLabel, PlayerIcon.PLAY)
             skipLabel.visibility = View.VISIBLE
             handler.postDelayed(this, 500)
         }
@@ -779,15 +781,16 @@ class YtPlayerActivity : AppCompatActivity() {
     private fun updateUpNext() {
         val q = StubeQueue.cached.firstOrNull { !(it.isVideo && it.ref == videoId) }
         val text = when {
-            q != null && q.isVideo -> "⏭ Co następuje:  ▶ ${q.title}" + q.subtitle.ifBlank { null }?.let { "\n$it" }.orEmpty()
+            q != null && q.isVideo -> "Co następuje:  ${q.title}" + q.subtitle.ifBlank { null }?.let { "\n$it" }.orEmpty()
             q != null -> {
                 val prog = pl.iptv.tv.data.Repository.byKey(q.ref)?.let { pl.iptv.tv.data.Repository.current(it) }
-                "⏭ Co następuje:  📺 ${q.title}" + (prog?.let { "\n${it.title} • do ${Fmt.time(it.end)}" } ?: "")
+                "Co następuje:  ${q.title}" + (prog?.let { "\n${it.title} • do ${Fmt.time(it.end)}" } ?: "")
             }
-            suggestions.isNotEmpty() -> "Proponowane:  ▶ ${suggestions.first().title}"
+            suggestions.isNotEmpty() -> "Proponowane:  ${suggestions.first().title}"
             else -> ""
         }
         upNextText = text
+        PlayerChrome.badgeIcon(upNextLabel, if (text.isEmpty()) null else PlayerIcon.NEXT)      // (7.40) rysowana ikona zamiast emoji
         // (7.23) bez pokazywania przy kontrolkach – tylko aktualizacja treści już widocznej pigułki
         if (upNextLabel.shown && text.isNotEmpty()) upNextLabel.text = text else if (text.isEmpty()) upNextLabel.hide()
     }
@@ -1316,8 +1319,69 @@ class YtPlayerActivity : AppCompatActivity() {
 
     /** Menu wyboru: w widoku muzycznym – okno w stylu widoku ([YtMusicStage.showOptions]), inaczej zwykłe okno systemowe z motywem. */
     private fun playerMenu(title: String, items: List<Pair<String, () -> Unit>>, icon: String = PlayerIcon.CHAPTERS) {
-        if (stageShown || (ModernV2.active && ::stage.isInitialized)) stage.showOptions(title, items.map { (l, a) -> YtMusicStage.Opt("", l, action = a) }, headerIcon = icon, into = if (stageShown) null else rootView)
+        // (7.40) podmenu okna „Opcje wideo”: to samo okno w stylu motywu; po wyborze i po WSTECZ – powrót do „Opcji wideo”
+        val back = pendingBack; pendingBack = null; optionsBack = null
+        if (back != null && ::stage.isInitialized) {
+            optionsBack = back
+            stage.showOptions(title, items.map { (l, a) -> YtMusicStage.Opt("", l, action = { optionsBack = null; a(); back() }) }, headerIcon = icon, into = if (stageShown) null else rootView)
+            return
+        }
+        // (7.40) oba motywy: to samo okno co „Opcje odtwarzania” trybu muzycznego (panel motywu, nagłówek z ikoną, ✔ przy wybranej
+        // pozycji) – dawniej w Nowoczesnym zwykłe okno systemowe z listą
+        if (::stage.isInitialized) stage.showOptions(title, items.map { (l, a) -> YtMusicStage.Opt("", l, action = a) }, headerIcon = icon, into = if (stageShown) null else rootView)
         else Dialogs.menu(this, title, items)
+    }
+
+    /** Podmenu otwierane z „Opcji wideo”: powrót ustawiany tuż przed wywołaniem menu ([playerMenu] go zabiera). */
+    private var pendingBack: (() -> Unit)? = null
+    /** Otwarte podmenu „Opcji wideo”: WSTECZ wraca do okna opcji (zamiast zamykać wszystko). */
+    private var optionsBack: (() -> Unit)? = null
+    /** Klucze wierszy otwartego okna „Opcje wideo” (kolejność wierszy). */
+    private var videoOptionKeys: List<String> = emptyList()
+
+    /** WSTECZ w oknie opcji: podmenu „Opcji wideo” → z powrotem do nich, inaczej zamknięcie okna. */
+    private fun closeOptionsBack() {
+        val b = optionsBack; optionsBack = null
+        stage.closeOptions()
+        b?.invoke()
+    }
+
+    /**
+     * (7.40) Okno „Opcje wideo” (jeden kafelek zamiast osobnych Jakość / Dźwięk / Prędkość / Napisy), w stylu bieżącego motywu
+     * ([YtMusicStage.showOptions] – v2: szkło, Nowoczesny: panel motywu): wiersz = ustawienie z bieżącą wartością po prawej; OK otwiera
+     * listę wyboru, wybór działa od razu na odtwarzanym filmie i wraca do tego okna z nową wartością (kursor na tym samym wierszu),
+     * WSTECZ z listy – też tutaj. Wartości odświeżają się na żywo przy zmianie ścieżek odtwarzacza ([refreshVideoOptions]).
+     * Wiersze tylko dla dostępnych ustawień (transmisja – bez prędkości, jedna ścieżka dźwięku / brak napisów – bez wiersza).
+     */
+    fun videoOptions(focusKey: String = "") {
+        if (!::stage.isInitialized || isFinishing) return
+        optionsBack = null; pendingBack = null
+        val keys = ArrayList<String>(); val opts = ArrayList<YtMusicStage.Opt>()
+        fun row(key: String, icon: String, label: String, value: String, open: () -> Unit) {
+            keys += key
+            opts += YtMusicStage.Opt(icon, label, value) { pendingBack = { videoOptions(key) }; open(); pendingBack = null }
+        }
+        if (qualities().isNotEmpty()) row("quality", PlayerIcon.QUALITY, "Jakość obrazu", qualityPillText().ifBlank { "Auto" }) { qualityMenu() }
+        if (!live) row("speed", PlayerIcon.SPEED, "Prędkość odtwarzania", speedLabel(Prefs.ytSpeedPct.takeIf { it in SPEEDS } ?: 100)) { speedMenu() }
+        val audio = groups(C.TRACK_TYPE_AUDIO)
+        if (audio.size > 1) row("audio", PlayerIcon.AUDIO, "Ścieżka dźwięku", audio.indexOfFirst { it.isSelected }.takeIf { it >= 0 }?.let { label(audio[it].getTrackFormat(0), it) }.orEmpty()) { audioMenu() }
+        val subs = groups(C.TRACK_TYPE_TEXT)
+        // wiersz „Napisy” zawsze widoczny: film bez napisów – wartość „Brak” (OK tylko informuje i zostawia okno otwarte)
+        if (subs.isNotEmpty()) row("subs", PlayerIcon.CC, "Napisy", subs.indexOfFirst { it.isSelected }.takeIf { it >= 0 }?.let { label(subs[it].getTrackFormat(0), it) } ?: "Wyłączone") { subtitlesMenu() }
+        else { keys += "subs"; opts += YtMusicStage.Opt(PlayerIcon.CC, "Napisy", "Brak") { toast("Brak napisów dla tego filmu"); videoOptions("subs") } }
+        keys += "eq"; opts += YtMusicStage.Opt(PlayerIcon.EQ, "Dźwięk – korektor", YtEq.PRESETS.getOrElse(Prefs.ytEqPreset) { "Płaski" }) { eqPanel()?.setOnDismissListener { videoOptions("eq") } }
+        keys += "more"; opts += YtMusicStage.Opt(PlayerIcon.CHAPTERS, "Więcej opcji…") { optionsMenu() }
+        videoOptionKeys = keys
+        stage.showOptions(V2_OPTIONS, opts, headerIcon = PlayerIcon.SETTINGS, into = if (stageShown) null else rootView, id = VIDEO_OPTIONS_ID, focus = keys.indexOf(focusKey))
+    }
+
+    /** Okno „Opcje wideo” otwarte (testy). */
+    val videoOptionsShown: Boolean get() = ::stage.isInitialized && stage.optionsId == VIDEO_OPTIONS_ID
+
+    /** Zmiana ścieżek odtwarzacza (inna jakość, napisy, dźwięk) przy otwartym oknie „Opcje wideo” – wartości od razu aktualne, kursor zostaje. */
+    private fun refreshVideoOptions() {
+        if (!videoOptionsShown) return
+        videoOptions(videoOptionKeys.getOrNull(stage.focusedOption).orEmpty())
     }
 
     /**
@@ -1363,6 +1427,8 @@ class YtPlayerActivity : AppCompatActivity() {
             })
             add(YtMusicStage.Opt(PlayerIcon.INFO, "Wygaszacz teraz") { showAmbient() })
             add(YtMusicStage.Opt(PlayerIcon.INFO, StubeSaver.STYLE_TITLE, StubeSaver.style.label) { saverStyleMenu() })
+            // systemowe udostępnianie linku YouTube (z bieżącą pozycją)
+            if (videoId.isNotBlank()) add(YtMusicStage.Opt(PlayerIcon.SHARE, ShareLinks.TITLE) { ShareLinks.share(this@YtPlayerActivity, titleView.text.toString(), ShareLinks.youtube(videoId, YtEngine.player?.currentPosition ?: 0)) })
             add(YtMusicStage.Opt(PlayerIcon.STOP, "Zatrzymaj odtwarzanie") { YtEngine.stop(); finish() })
         }
         // (7.23) przycisk „Opcje odtwarzania” (pasek w pionie) – to samo okno także nad zwykłym wideo
@@ -1370,31 +1436,11 @@ class YtPlayerActivity : AppCompatActivity() {
     }
 
     /** Opcje odtwarzania (MENU na pilocie). */
-    private fun optionsMenu() {
-        if (stageShown || ModernV2.active) { showMusicOptions(); return }      // (v2) to samo okno opcji co w trybie muzycznym
-        Dialogs.menu(this, "Opcje odtwarzania", buildList {
-            add("⏩ Prędkość: " + speedLabel(if (live) 100 else Prefs.ytSpeedPct) to { speedMenu() })
-            add("🎞 Jakość: " + (if (Prefs.ytQuality > 0) "${Prefs.ytQuality}p" else "automatycznie") to { qualityMenu() })
-            if (groups(C.TRACK_TYPE_AUDIO).size > 1) add("🔊 Ścieżka dźwięku" to { audioMenu() })
-            if (groups(C.TRACK_TYPE_TEXT).isNotEmpty()) add("💬 Napisy" to { subtitlesMenu() })
-            add("🎚 Dźwięk: " + YtEq.PRESETS.getOrElse(Prefs.ytEqPreset) { "Płaski" } to { eqPanel(); Unit })
-            if (chapters.isNotEmpty()) add("☰ Rozdziały (${chapters.size})" to { chaptersMenu() })
-            if (!live) add(if (stageShown) "🎬 Teledysk (wideo)" to { setMusicView(false) } else "🎵 Widok muzyczny" to { setMusicView(true) })
-            add("📋 Propozycje i kolejka" to { openPanel(TAB_RELATED) })
-            if (channelAvailable) add("📺 " + MORE_FROM_CHANNEL to { openPanel(TAB_CHANNEL) })
-            add("🔁 " + autoplayLabel() to { toggleAutoplay() })
-            if (pipSupported) add("⧉ Obraz w obrazie (PiP)" to { enterPip(); Unit })
-            add("📺 Wygaszacz teraz" to { showAmbient() })
-            add("🎚 ${StubeSaver.STYLE_TITLE}: ${StubeSaver.style.label}" to { saverStyleMenu() })
-            // (v2) systemowe udostępnianie linku YouTube (z bieżącą pozycją)
-            if (videoId.isNotBlank()) add("↗ ${ShareLinks.TITLE}" to { ShareLinks.share(this@YtPlayerActivity, titleView.text.toString(), ShareLinks.youtube(videoId, YtEngine.player?.currentPosition ?: 0)); Unit })
-            add("⏹ Zatrzymaj odtwarzanie" to { YtEngine.stop(); finish() })
-            add("⏭ SponsorBlock: " + (if (Prefs.sbEnabled) "włączony" else "wyłączony") to {
-                Prefs.sbEnabled = !Prefs.sbEnabled
-                toast("SponsorBlock " + if (Prefs.sbEnabled) "włączony (od następnego filmu)" else "wyłączony (od następnego filmu)")
-            })
-        })
-    }
+    /**
+     * Opcje odtwarzania (MENU na pilocie, „Więcej opcji…”). (7.40) W obu motywach to samo okno co w trybie muzycznym
+     * ([showMusicOptions] – panel motywu, rysowane ikony, wartości po prawej); dawna lista systemowa z emoji w Nowoczesnym usunięta.
+     */
+    private fun optionsMenu() = showMusicOptions()
 
     // ---------------- koniec filmu, kolejka, panel boczny ----------------
 
@@ -1496,6 +1542,8 @@ class YtPlayerActivity : AppCompatActivity() {
         override val positionMs get() = player?.currentPosition ?: 0L
         override val durationMs get() = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
         override val playing get() = player?.isPlaying == true || CastHub.casting
+        override val subtitles get() = current?.subtitles.orEmpty()
+        override val music get() = isMusic
     }
 
     /**
@@ -1523,11 +1571,21 @@ class YtPlayerActivity : AppCompatActivity() {
     private fun updateAmbient() { (ambient as? StubeScreensaver)?.refresh() }
 
     /** (7.34) Wybór stylu equalizera wygaszacza (opcje odtwarzacza); otwarty wygaszacz zmienia styl od razu. */
-    private fun saverStyleMenu() {
+    /**
+     * (7.34) Wybór stylu equalizera wygaszacza (opcje odtwarzacza); wybrany styl od razu pokazuje wygaszacz.
+     * (7.40) Pod stylami przełącznik „Tekst piosenki / napisy na wygaszaczu” ([StubeSaver.textOn]) – okno zostaje otwarte z nową
+     * wartością (kursor na przełączniku); okno w stylu trybu muzycznego w obu motywach.
+     */
+    private fun saverStyleMenu(focus: Int = -1) {
         val styles = StubeSaver.Style.values()
-        Dialogs.menu(this, StubeSaver.STYLE_TITLE, styles.map { s ->
-            (if (s == StubeSaver.style) "✔ " else "") + s.label to { Prefs.ytSaverStyle = s.ordinal; (ambient as? StubeScreensaver)?.applyStyle(s); showAmbient() }
-        })
+        val opts = styles.map { s ->
+            YtMusicStage.Opt(PlayerIcon.EQ, (if (s == StubeSaver.style) "✔ " else "") + s.label) { Prefs.ytSaverStyle = s.ordinal; (ambient as? StubeScreensaver)?.applyStyle(s); showAmbient() }
+        } + YtMusicStage.Opt(PlayerIcon.LYRICS, StubeSaver.TEXT_TOGGLE, if (StubeSaver.textOn) "wł." else "wył.") {
+            Prefs.ytSaverText = !StubeSaver.textOn
+            (ambient as? StubeScreensaver)?.setTextEnabled(StubeSaver.textOn)
+            saverStyleMenu(styles.size)
+        }
+        if (::stage.isInitialized) stage.showOptions(StubeSaver.STYLE_TITLE, opts, headerIcon = PlayerIcon.EQ, into = if (stageShown) null else rootView, focus = focus)
     }
 
     /** Wygaszacz należy się teraz: pauza albo (tryb muzyczny + muzyka gra + włączone w Ustawieniach). */
@@ -1632,11 +1690,10 @@ class YtPlayerActivity : AppCompatActivity() {
         v2c = v
         // pigułki: „Opcje wideo” (prędkość, jakość, audio, napisy, dźwięk, rozdziały…), „Kolejka odtwarzania”, „Tryb muzyczny”,
         // „Autoodtwarzanie”, „PiP” oraz dotychczasowe (Przesyłaj, Tylko dźwięk, Rozdziały) – te same akcje
-        optionsBar.addView(PlayerChrome.button(this, PlayerIcon.CHAPTERS, V2_OPTIONS) { optionsMenu() }, 0, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(10) })
         musicBtn.text = V2_MUSIC
         (optionsScroll.parent as? ViewGroup)?.removeView(optionsScroll)
         // przewijany rząd pigułek przycina zawartość do swojego obszaru (dawniej przewinięte pigułki nachodziły na ⏮ ⏯ ⏭)
-        optionsScroll.clipChildren = true; optionsScroll.clipToPadding = true; optionsScroll.setPadding(Ui.dp(6), 0, Ui.dp(6), 0)
+        optionsBar.setPadding(Ui.dp(6), Ui.dp(4), Ui.dp(6), Ui.dp(4))
         v.pills.addView(optionsScroll, FrameLayout.LayoutParams(-1, -2))
         v2Buttons()
         // kontroler: domyślne paski Media3 ukryte (panel v2 przejmuje ⏮ ⏯ ⏭ i oś czasu)
@@ -1728,7 +1785,6 @@ class YtPlayerActivity : AppCompatActivity() {
 
     /** v2: przyciski szczegółowe (prędkość, jakość, audio, napisy, dźwięk) w „Opcje wideo”; „Kolejka odtwarzania (N)”. */
     private fun v2Buttons() {
-        for (b in listOf(speedBtn, qualityBtn, audioBtn, subsBtn, eqBtn)) b.visibility = View.GONE
         queueBtn.text = V2_QUEUE_SHORT + StubeQueue.cached.size.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
         // autoodtwarzanie – sama ikona (stan w zaznaczeniu i opisie): wszystkie pigułki mieszczą się w panelu bez przewijania i ucinania
         fun iconOnly(b: TextView, desc: String) { b.text = ""; b.compoundDrawablePadding = 0; b.setPadding(Ui.dp(12), Ui.dp(9), Ui.dp(12), Ui.dp(9)); b.contentDescription = desc }
@@ -1809,13 +1865,24 @@ class YtPlayerActivity : AppCompatActivity() {
         if (event.keyCode == KeyEvent.KEYCODE_WINDOW) { if (event.action == KeyEvent.ACTION_DOWN) enterPip(); return true }
         // (7.23) okno opcji otwarte nad zwykłym wideo: WSTECZ zamyka je
         if (!stageShown && ::stage.isInitialized && stage.optionsOpen) {
-            if (event.keyCode == KeyEvent.KEYCODE_BACK) { if (event.action == KeyEvent.ACTION_DOWN) stage.closeOptions(); return true }
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) { if (event.action == KeyEvent.ACTION_DOWN) closeOptionsBack(); return true }
+            // (7.40) kursor nie wychodzi z okna: ▲ ▼ po wierszach (na krańcach zostaje), ◄ ► bez ruchu
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        val rows = stage.optionRows; val i = stage.focusedOption
+                        rows.getOrNull(if (i < 0) 0 else i + if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1)?.requestFocus()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> return true
+            }
             return super.dispatchKeyEvent(event)
         }
         // widok muzyczny prowadzi fokus sam (przyciski, pasek, lista, tekst); klawisze multimedialne działają jak w odtwarzaczu
         if (stageShown) {
             // okno opcji w widoku muzycznym: WSTECZ zamyka je (nie cały odtwarzacz)
-            if (stage.optionsOpen && event.keyCode == KeyEvent.KEYCODE_BACK) { if (event.action == KeyEvent.ACTION_DOWN) stage.closeOptions(); return true }
+            if (stage.optionsOpen && event.keyCode == KeyEvent.KEYCODE_BACK) { if (event.action == KeyEvent.ACTION_DOWN) closeOptionsBack(); return true }
             if (stage.optionsOpen) return super.dispatchKeyEvent(event)
             // (7.17) WSTECZ w polu tekstu – z powrotem na kafelek „Tekst” (dalsza nawigacja w widoku muzycznym), nie wyjście do STube
             if (event.keyCode == KeyEvent.KEYCODE_BACK && stage.handleBack(event)) return true
@@ -1842,6 +1909,10 @@ class YtPlayerActivity : AppCompatActivity() {
         if (event.action == KeyEvent.ACTION_UP && showControllerOk && (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER)) {
             showControllerOk = false; return true
         }
+        // (7.40) ◄ ► przy ukrytym panelu: puszczenie klawisza też pochłonięte – dawniej trafiało do PlayerView, który na każdą
+        // strzałkę pokazywał cały panel (kafelki u góry, przyciemnienie obrazu). Zostaje sam dolny pasek postępu z czasem.
+        if (hidden && p != null && event.action != KeyEvent.ACTION_DOWN &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) return true
         if (event.action == KeyEvent.ACTION_DOWN && p != null && hidden) {
             when (event.keyCode) {
                 // pasek ukryty: ◄► przewija o 10 s (jak w aplikacjach YouTube na TV)
@@ -1855,11 +1926,37 @@ class YtPlayerActivity : AppCompatActivity() {
         // pasek widoczny: ▲ z kontrolek odtwarzacza → przyciski opcji u góry, ▼ z przycisków → ⏯ (PlayerView sam tam nie prowadzi)
         if (event.action == KeyEvent.ACTION_DOWN && !hidden && !isInPip) {
             val f = window.decorView.findFocus()
-            if (v2c == null && event.keyCode == KeyEvent.KEYCODE_DPAD_UP && f != null && f.id in centerControls) {
-                (0 until optionsBar.childCount).map(optionsBar::getChildAt).firstOrNull { it.visibility == View.VISIBLE }?.let { it.requestFocus(); playerView.showController(); return true }
-            }
-            if (v2c == null && event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && f != null && isInside(f, optionsBar)) {
-                playPauseView()?.let { it.requestFocus(); playerView.showController(); return true }
+            // (7.40) wspólna nawigacja obu motywów: ⏯ – ◄ ► przewijają o 10 s, ▲ pierwszy kafelek funkcji, ▼ pasek postępu;
+            // pasek postępu – ◄ ► o 1 min, ▲ wraca na ⏯; kafelki – ◄ ► po kolei (na krańcach kursor zostaje), ▼ na ⏯
+            val key = event.keyCode
+            val arrow = key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN
+            if (f != null && p != null && arrow) {
+                val play = playPauseView(); val bar = timeBarView(); val c2 = v2c
+                val dir = if (key == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
+                fun go(v: View?): Boolean { if (v != null && v.isShown) v.requestFocus(); playerView.showController(); return true }
+                when {
+                    f === play -> return when (key) {
+                        KeyEvent.KEYCODE_DPAD_UP -> go(optionTiles().firstOrNull())
+                        KeyEvent.KEYCODE_DPAD_DOWN -> go(bar)
+                        else -> { seekShown(p, dir, SEEK_STEP_MS); true }
+                    }
+                    f === bar -> when (key) {
+                        KeyEvent.KEYCODE_DPAD_UP -> return go(play)
+                        KeyEvent.KEYCODE_DPAD_DOWN -> if (!shelfHandleShown && !shelfShown) return go(null)      // z półką – niżej: uchwyt / kafelki półki
+                        else -> { seekShown(p, dir, BAR_STEP_MS); return true }
+                    }
+                    // rząd funkcji (v2: ⏮ ⏭ i kafelki tuż za ⏯): ◄ ► po kolei; ◄ z pierwszej pozycji w v2 wchodzi na ⏯ (stoi obok –
+                    // kursor go nie przeskakuje), w Nowoczesnym kursor zostaje; ▼ – ⏯
+                    optionTiles().contains(f) -> {
+                        val tiles = optionTiles(); val i = tiles.indexOf(f)
+                        return when (key) {
+                            KeyEvent.KEYCODE_DPAD_DOWN -> go(play)
+                            KeyEvent.KEYCODE_DPAD_UP -> go(null)
+                            KeyEvent.KEYCODE_DPAD_LEFT -> go(if (i > 0) tiles[i - 1] else if (c2 != null) play else null)
+                            else -> go(tiles.getOrNull(i + 1))
+                        }
+                    }
+                }
             }
             // uchwyt pod paskiem postępu: ▼ z kontrolek → uchwyt; OK / ▼ na uchwycie wysuwa półkę od dołu, ▲ wraca na ⏯
             if (shelfHandleShown && f != null) {
@@ -1868,7 +1965,7 @@ class YtPlayerActivity : AppCompatActivity() {
                     playerView.showController()
                     when (event.keyCode) {
                         KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { openShelf(); return true }
-                        KeyEvent.KEYCODE_DPAD_UP -> { playPauseView()?.requestFocus(); return true }
+                        KeyEvent.KEYCODE_DPAD_UP -> { (timeBarView()?.takeIf { it.isShown } ?: playPauseView())?.requestFocus(); return true }
                         KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> return true
                     }
                 }
@@ -1896,9 +1993,30 @@ class YtPlayerActivity : AppCompatActivity() {
         return playerView.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
     }
 
-    /** Kontrolki środkowe paska (⏪ ⏯ ⏩) – z nich ▲ przechodzi do przycisków opcji (z osi czasu ▲ idzie do ⏯). */
-    private val centerControls = setOf(androidx.media3.ui.R.id.exo_play_pause, androidx.media3.ui.R.id.exo_rew_with_amount,
-        androidx.media3.ui.R.id.exo_ffwd_with_amount, androidx.media3.ui.R.id.exo_prev, androidx.media3.ui.R.id.exo_next)
+    /** Pasek postępu z fokusem: v2 – pasek panelu, inaczej oś czasu kontrolera Media3. */
+    private fun timeBarView(): View? = v2c?.timeBar ?: playerView.findViewById(androidx.media3.ui.R.id.exo_progress)
+
+    /** Widoczne kafelki funkcji (rząd przycisków: u góry w Nowoczesnym, w panelu w v2) – od lewej. */
+    private fun optionTiles(): List<View> =
+        // (v2) ⏮ ⏭ stoją za ⏯ jako pierwsze pozycje rzędu funkcji (▲ z ⏯ wchodzi na ⏮, ◄ z ⏮ wraca na ⏯)
+        listOfNotNull(v2c?.prev, v2c?.next).filter { it.isShown && it.isFocusable } +
+            (if (!optionsBar.isShown) emptyList() else (0 until optionsBar.childCount).map(optionsBar::getChildAt).filter { it.visibility == View.VISIBLE && it.isFocusable })
+
+    /** Panel sterowania widoczny w całości (testy). */
+    val controllerShown: Boolean get() = playerView.isControllerFullyVisible
+
+    /**
+     * (7.40) Przewinięcie przy widocznym panelu (kursor na ⏯ – [SEEK_STEP_MS], na pasku postępu – [BAR_STEP_MS]): każde naciśnięcie
+     * dodaje krok do bieżącej pozycji (dwa naciśnięcia = dwa kroki), panel zostaje na ekranie z aktualnym czasem.
+     */
+    private fun seekShown(p: Player, dir: Int, stepMs: Long) {
+        if (!p.isCurrentMediaItemLive) {
+            val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+            p.seekTo((p.currentPosition + dir * stepMs).coerceIn(0, dur))
+            v2c?.update()
+        }
+        playerView.showController()
+    }
 
     private fun isInside(v: View, parent: View): Boolean {
         var x: View? = v
@@ -1919,7 +2037,8 @@ class YtPlayerActivity : AppCompatActivity() {
 
     /** ◄► przy ukrytym pasku: przewinięcie ([SEEK_STEP_MS], przy przytrzymaniu większe) i cienki pasek z przesunięciem – bez pełnego menu. */
     private fun seekHidden(p: Player, dir: Int, repeat: Int) {
-        val step = if (repeat >= 6) SEEK_STEP_MS * 6 else if (repeat >= 2) SEEK_STEP_MS * 3 else SEEK_STEP_MS
+        // (7.40) zawsze 10 s na naciśnięcie (dwa naciśnięcia = 20 s; przytrzymanie = kolejne kroki po 10 s)
+        val step = SEEK_STEP_MS
         val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         val target = (p.currentPosition + dir * step).coerceIn(0, dur)
         seekAccum += target - p.currentPosition
@@ -1936,6 +2055,11 @@ class YtPlayerActivity : AppCompatActivity() {
                 lp.gravity = Gravity.TOP; lp.topMargin = (pv.topMargin + pv.height - seekBox.measuredHeight).coerceAtLeast(0)
             } else { lp.gravity = Gravity.BOTTOM; lp.topMargin = 0 }
             seekBox.layoutParams = lp
+        }
+        // (7.40) sam dolny pasek postępu wysuwa się od dołu (bez pełnego panelu)
+        if (seekBox.visibility != View.VISIBLE && !pl.iptv.tv.ui.DevicePerformanceProfile.uiLow) {
+            seekBox.animate().cancel(); seekBox.translationY = Ui.dp(36).toFloat(); seekBox.alpha = 0f
+            seekBox.animate().translationY(0f).alpha(1f).setDuration(140).start()
         }
         seekBox.visibility = View.VISIBLE
         handler.removeCallbacks(hideSeek); handler.postDelayed(hideSeek, 1500)

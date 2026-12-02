@@ -99,7 +99,7 @@ class V59Test {
         pv.showController(); idle()
         down(a, KeyEvent.KEYCODE_DPAD_LEFT); down(a, KeyEvent.KEYCODE_DPAD_LEFT, 12)
         val hint = pv.findViewById<TextView>(R.id.ctlHint).text.toString()
-        assertTrue(hint, hint.startsWith("⏪ −") && hint.contains("→"))       // przesunięcie i docelowa godzina
+        assertTrue(hint, hint.startsWith("−") && hint.contains("→"))       // przesunięcie i docelowa godzina
         // przycisk w zaznaczeniu powiększony
         play.requestFocus(); idle(400)
         assertTrue(play.scaleX > 1.05f)

@@ -85,6 +85,13 @@ class SettingsActivity : BaseActivity() {
             }
         }
         tab = savedInstanceState?.getInt("tab") ?: intent.getIntExtra("tab", 0)
+        // (7.40) odnośnik z okien ze stroną urządzenia: karta „Listy”, sekcja odbioru rozwinięta, kursor na przełączniku zgody
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_OPEN_RECEIVE, false)) {
+            tab = 0
+            val key = "0|" + Ui.stripIcon(RECEIVE_HEADER)
+            Prefs.settingsClosed = Prefs.settingsClosed - key; Prefs.settingsOpen = (Prefs.settingsOpen - key) + key
+            lastKey = "row|" + Ui.stripIcon(RECEIVE_TOGGLE)
+        }
         val narrow = resources.configuration.screenWidthDp < 700
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -661,8 +668,8 @@ class SettingsActivity : BaseActivity() {
     }
 
     private fun buildReceive() {
-        header("Odbieranie list z telefonu lub komputera")
-        toggle("Odbieraj listy z innych urządzeń", { Prefs.remoteOn }) { on ->
+        header(RECEIVE_HEADER)
+        toggle(RECEIVE_TOGGLE, { Prefs.remoteOn }) { on ->
             Prefs.remoteOn = on
             if (on) pl.iptv.tv.remote.RemoteServer.start(this) else if (!pl.iptv.tv.remote.RemoteServer.wanted) pl.iptv.tv.remote.RemoteServer.stop()
         }
@@ -675,13 +682,15 @@ class SettingsActivity : BaseActivity() {
         if (Prefs.remoteOn) {
             if (!pl.iptv.tv.remote.RemoteServer.running) pl.iptv.tv.remote.RemoteServer.start(this)
             val ips = pl.iptv.tv.remote.RemoteServer.localIps()
+            // (7.40) stan strony sprawdzony od środka: działa pod tym adresem albo przyczyna (zajęty port, brak sieci)
+            target().addView(RemoteAccessUi.statusNote(this))
             row("📺 Nazwa urządzenia", pl.iptv.tv.remote.RemoteServer.deviceName) {}
-            row("🌐 Adres", ips.joinToString(", ") { "$it:${pl.iptv.tv.remote.RemoteServer.PORT}" }.ifEmpty { "brak sieci" }) {}
+            row("🌐 Adres", ips.joinToString(", ") { "$it:${pl.iptv.tv.remote.RemoteServer.port}" }.ifEmpty { "brak sieci" }) {}
             // (7.21) kod QR z adresem strony – telefon otwiera ją bez wpisywania IP
-            ips.firstOrNull()?.let { ip -> target().addView(QrCode.image(this, "http://$ip:${pl.iptv.tv.remote.RemoteServer.PORT}", 120), LinearLayout.LayoutParams(Ui.dp(120), Ui.dp(120)).apply { setMargins(Ui.dp(14), Ui.dp(4), 0, Ui.dp(6)) }) }
+            ips.firstOrNull()?.let { ip -> target().addView(QrCode.image(this, "http://$ip:${pl.iptv.tv.remote.RemoteServer.port}", 120), LinearLayout.LayoutParams(Ui.dp(120), Ui.dp(120)).apply { setMargins(Ui.dp(14), Ui.dp(4), 0, Ui.dp(6)) }) }
             row("🔑 Kod PIN", pl.iptv.tv.remote.RemoteServer.ensurePin()) { Prefs.remotePin = ""; pl.iptv.tv.remote.RemoteServer.ensurePin(); build(true) }
             toggle("Od razu ustawiaj odebraną listę jako aktywną", { Prefs.remoteAutoActivate }) { Prefs.remoteAutoActivate = it }
-            note("Na telefonie (ta sama sieć Wi-Fi):\n• otwórz w przeglądarce http://${ips.firstOrNull() ?: "IP"}:${pl.iptv.tv.remote.RemoteServer.PORT}, wybierz plik i wpisz PIN, albo\n" +
+            note("Na telefonie (ta sama sieć Wi-Fi):\n• otwórz w przeglądarce http://${ips.firstOrNull() ?: "IP"}:${pl.iptv.tv.remote.RemoteServer.port}, wybierz plik i wpisz PIN, albo\n" +
                 "• w aplikacji D-iptv Player na telefonie: Ustawienia → Listy → Wyślij w tej samej sieci Wi-Fi – urządzenie pojawi się na liście.")
         }
         subheader("Przez Internet")
@@ -1521,6 +1530,8 @@ class SettingsActivity : BaseActivity() {
             { ambient.indexOf(Prefs.ytAmbientMin).let { i -> if (i < 0) 2 else i } }, look = false) { Prefs.ytAmbientMin = ambient[it] }
         // (7.34) wygaszacz z equalizerem: styl i działanie także podczas muzyki (tryb muzyczny)
         choice(StubeSaver.STYLE_TITLE, StubeSaver.Style.values().map { it.label }, { StubeSaver.style.ordinal }, look = false) { Prefs.ytSaverStyle = it }
+        toggle(StubeSaver.TEXT_TOGGLE, { Prefs.ytSaverText }) { Prefs.ytSaverText = it }
+        toggle("Android Auto: wers tekstu piosenki na ekranie samochodu", { Prefs.autoLyrics }) { Prefs.autoLyrics = it }
         toggle(StubeSaver.MUSIC_TOGGLE, { Prefs.ytSaverMusic }) { Prefs.ytSaverMusic = it }
         note(StubeSaver.MUSIC_NOTE)
         toggle("Po końcu filmu – następny z kolejki", { Prefs.queueAutoplay }) { Prefs.queueAutoplay = it }
@@ -1701,8 +1712,11 @@ class SettingsActivity : BaseActivity() {
         header("Aktualizacja")
         row("Zainstalowana wersja", U.currentName(this)) {}
         row("Sprawdź i zainstaluj aktualizację") {
-            toast("Sprawdzanie…")
-            lifecycleScope.launch { toast(runCatching { U.updateFromUrl(this@SettingsActivity) }.getOrElse { "Błąd: ${it.message}" }) }
+            // (7.40) ekran aktualizacji z postępem (sprawdzenie, pobieranie, instalacja); bez ekranu (testy) – dawna ścieżka
+            if (!U.begin(this, pl.iptv.tv.update.Updater.Source.Url)) {
+                toast("Sprawdzanie…")
+                lifecycleScope.launch { toast(runCatching { U.updateFromUrl(this@SettingsActivity) }.getOrElse { "Błąd: ${it.message}" }) }
+            }
         }
         toggle("Automatycznie sprawdzaj i instaluj (co 6 godz.)", { Prefs.updateAuto }) { Prefs.updateAuto = it }
         row("Zgoda na instalowanie aktualizacji", if (U.canInstall(this)) "✔ nadana" else "✖ brak – kliknij") {
@@ -1713,7 +1727,8 @@ class SettingsActivity : BaseActivity() {
             catch (_: ActivityNotFoundException) { toast("Brak menedżera plików") }
         }
         note("Nowe wersje pobierane są z oficjalnych wydań aplikacji (GitHub). Instalowane są tylko nowsze wersje z tym samym podpisem. " +
-            "Pierwsza aktualizacja wymaga potwierdzenia; na Androidzie 12+ kolejne mogą instalować się bez pytania.")
+            "Aktualizacja pokazuje postęp pobierania i instalacji, a po niej aplikacja sama wraca w to samo miejsce. " +
+            "Na Androidzie 12 i nowszych instaluje się bez pytania; starsze systemy pokazują jedno okno potwierdzenia.")
 
         if (pl.iptv.tv.BuildConfig.SECURE) return
         header("Aktualizuj inne urządzenie")
@@ -1838,7 +1853,7 @@ class SettingsActivity : BaseActivity() {
             "W tej samej sieci Wi-Fi" to {
                 Prefs.remoteOn = true; pl.iptv.tv.remote.RemoteServer.start(this)
                 val ip = pl.iptv.tv.remote.RemoteServer.localIps().firstOrNull() ?: "brak sieci"
-                Dialogs.confirm(this, "Odbiór w sieci Wi-Fi włączony", "Na telefonie otwórz w przeglądarce:\nhttp://$ip:${pl.iptv.tv.remote.RemoteServer.PORT}\n" +
+                Dialogs.confirm(this, "Odbiór w sieci Wi-Fi włączony", "Na telefonie otwórz w przeglądarce:\nhttp://$ip:${pl.iptv.tv.remote.RemoteServer.port}\n" +
                     "albo w D-iptv Player: Ustawienia → Listy → Wyślij w tej samej sieci Wi-Fi.\n\nPIN: ${pl.iptv.tv.remote.RemoteServer.ensurePin()}") { build(keepFocus = true) }
             },
             "Przez Internet (z dowolnej sieci)" to {
@@ -2203,6 +2218,11 @@ class SettingsActivity : BaseActivity() {
             "Nagrywanie", "Wyniki i pogoda", "Pilot", "System", "Konto YouTube", "Stremio")
         /** (7.35) Karta „Stremio” (na końcu – numery wcześniejszych kart bez zmian); te same pozycje co okno [StremioSettingsUi.show]. */
         val STREMIO_TAB = 12
+        /** (7.40) Sekcja i przełącznik zgody na odbieranie list / playlist (karta „Listy”) – cel odnośnika [receiveIntent]. */
+        const val RECEIVE_HEADER = "Odbieranie list z telefonu lub komputera"
+        const val RECEIVE_TOGGLE = "Odbieraj listy z innych urządzeń"
+        const val EXTRA_OPEN_RECEIVE = "open_receive"
+        fun receiveIntent(c: android.content.Context): Intent = Intent(c, SettingsActivity::class.java).putExtra("tab", 0).putExtra(EXTRA_OPEN_RECEIVE, true)
         /** Karta „Konto / Logowanie YouTube” (ostatnia – numery wcześniejszych kart bez zmian). */
         val YOUTUBE_TAB = 11
         val YT_REGIONS = listOf("PL", "DE", "GB", "US", "UA", "CZ", "SK", "LT")

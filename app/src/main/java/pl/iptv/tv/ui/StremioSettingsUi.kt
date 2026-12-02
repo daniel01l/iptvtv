@@ -71,6 +71,9 @@ object StremioSettingsUi {
 
     private fun hourLabel(h: Int) = if (h % 24 == 0) (h / 24).let { d -> if (d == 1) "co 1 dzień" else "co $d dni" } + " ($h h)" else "co $h h"
 
+    /** Stan klucza usługi głosu (bez pokazywania całego klucza). */
+    private fun keyState(k: String) = if (k.isBlank()) "brak" else "zapisany (…" + k.takeLast(4) + ")"
+
     private fun toast(a: Activity, s: String) = I18n.makeToast(a, s, Toast.LENGTH_SHORT).show()
 
     /** Pozycje w kolejności wyświetlania; [host] – ekran, z którego otwarto (menedżer wtyczek nie pokazuje odnośnika do siebie). */
@@ -84,6 +87,30 @@ object StremioSettingsUi {
 
         add(Item.Toggle("sub_translate", pl.iptv.tv.data.SubTranslate.TOGGLE, { Prefs.stremioSubTranslate }) { Prefs.stremioSubTranslate = it })
         add(Item.Note("Bez polskich napisów w menu „Napisy” odtwarzacza (Media3 i LibVLC) pojawia się „Polski – tłumaczenie AI (z angielskiego)”. Do usługi tłumaczenia wysyłany jest tylko tekst napisów; wynik jest zapamiętywany na urządzeniu."))
+
+
+        // (7.40) Lektor AI (PL): tryb, głos, napisy na ekranie, ściszanie filmu, klucze usług głosu
+        val N = AiNarrator; val T = pl.iptv.tv.data.NarratorTts
+        add(Item.Header(N.TITLE))
+        add(Item.Choice("narrator_mode", N.TITLE, N.MODE_LABELS, N.MODE_NOTES, { Prefs.narratorMode }) { Prefs.narratorMode = it })
+        add(Item.Choice("narrator_voice", N.VOICE_TITLE, T.LABELS, T.NOTES, { Prefs.narratorVoice.coerceIn(T.LABELS.indices) }) { Prefs.narratorVoice = it })
+        add(Item.Choice("narrator_engine", T.ENGINE_TITLE, T.ENGINE_LABELS, T.ENGINE_NOTES, { Prefs.narratorEngine }) { Prefs.narratorEngine = it })
+        add(Item.Action("narrator_test", N.TEST_TITLE, { T.LABELS.getOrElse(T.chain().first()) { "" } }) { a, _ ->
+            (a as? LifecycleOwner)?.lifecycleScope?.let { N.test(a, it) } })
+        add(Item.Toggle("narrator_subs", N.SHOW_SUBS, { Prefs.narratorShowSubs }) { Prefs.narratorShowSubs = it })
+        add(Item.Choice("narrator_duck", N.DUCK_TITLE, N.DUCK_LEVELS.map { "$it %" }, emptyList(),
+            { N.duckIndex(Prefs.narratorDuck) }) { Prefs.narratorDuck = N.DUCK_LEVELS[it] })
+        add(Item.Action("narrator_az_key", "Klucz Azure Speech (głosy Marek / Zofia)", { keyState(Prefs.narratorAzureKey) }) { a, refresh ->
+            Dialogs.input(a, "Klucz Azure Speech", Prefs.narratorAzureKey, "klucz zasobu Speech z portalu Azure") { v -> Prefs.narratorAzureKey = v; refresh() } })
+        add(Item.Action("narrator_az_region", "Region zasobu Azure Speech", { Prefs.narratorAzureRegion }) { a, refresh ->
+            Dialogs.input(a, "Region Azure Speech", Prefs.narratorAzureRegion, "np. westeurope, polandcentral") { v -> Prefs.narratorAzureRegion = v; refresh() } })
+        add(Item.Action("narrator_el_key", "Klucz ElevenLabs", { keyState(Prefs.narratorElevenKey) }) { a, refresh ->
+            Dialogs.input(a, "Klucz ElevenLabs", Prefs.narratorElevenKey, "klucz API z konta ElevenLabs") { v -> Prefs.narratorElevenKey = v; refresh() } })
+        add(Item.Action("narrator_el_voice", "Głos ElevenLabs (identyfikator)", { Prefs.narratorElevenVoice.ifBlank { "domyślny" } }) { a, refresh ->
+            Dialogs.input(a, "Identyfikator głosu ElevenLabs", Prefs.narratorElevenVoice, "Voice ID (20 znaków) albo nazwa głosu z „My Voices”; puste – domyślny") { v -> Prefs.narratorElevenVoice = v; refresh() } })
+        add(Item.Action("narrator_oa_key", "Klucz OpenAI (TTS)", { keyState(Prefs.narratorOpenAiKey) }) { a, refresh ->
+            Dialogs.input(a, "Klucz OpenAI", Prefs.narratorOpenAiKey, "klucz API z konta OpenAI") { v -> Prefs.narratorOpenAiKey = v; refresh() } })
+        add(Item.Note(N.NOTE))
 
         add(Item.Header("Wtyczki i źródła"))
         if (host !is StremioAddonsActivity) add(Item.Action("addons", ADDONS_TITLE) { a, _ -> a.startActivity(Intent(a, StremioAddonsActivity::class.java)) })

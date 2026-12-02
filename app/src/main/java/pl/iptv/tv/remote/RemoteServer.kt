@@ -66,9 +66,23 @@ object RemoteServer {
      * kodu nie mógł otworzyć strony, a ręcznie wpisany adres Wi-Fi działał.
      */
     fun localIps(): List<String> = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
+        val ranked = NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
             .flatMap { n -> n.inetAddresses.toList().filterIsInstance<Inet4Address>().map { n.name.orEmpty() to it.hostAddress!! } }
             .let { rankIps(it) }
+        // (7.40) adres sieci, przez którą urządzenie faktycznie jest teraz połączone (Wi-Fi / Ethernet), zawsze pierwszy – przy kilku
+        // interfejsach (Ethernet + Wi-Fi, hotspot, Wi-Fi Direct) sama nazwa interfejsu nie mówi, który adres widzi telefon
+        val active = activeIps().filter { it in ranked }
+        (active + ranked).distinct()
+    }.getOrDefault(emptyList())
+
+    /** Adresy IPv4 aktywnej sieci lokalnej (Wi-Fi / Ethernet) z systemu; pusto – brak albo sieć komórkowa / VPN. */
+    private fun activeIps(): List<String> = runCatching {
+        if (!::app.isInitialized) return emptyList()
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val net = cm.activeNetwork ?: return emptyList()
+        val caps = cm.getNetworkCapabilities(net) ?: return emptyList()
+        if (!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) return emptyList()
+        cm.getLinkProperties(net)?.linkAddresses.orEmpty().mapNotNull { (it.address as? Inet4Address)?.hostAddress }
     }.getOrDefault(emptyList())
 
     /** (7.25) Kolejność adresów: (nazwa interfejsu, IPv4) → najpierw Wi-Fi / Ethernet z adresem prywatnym, na końcu komórkowe / VPN / link-local. */
@@ -99,20 +113,72 @@ object RemoteServer {
     /** Kontekst bez uruchamiania serwera (dla przekaźnika internetowego). */
     fun init(c: Context) { app = c.applicationContext }
 
-    @Synchronized fun start(c: Context) {
+    /** (7.40) Port, na którym serwer faktycznie słucha ([PORT], a gdy zajęty – jeden z [PORT_TRIES] kolejnych); adresy i kody QR biorą go stąd. */
+    @Volatile var port = PORT; private set
+    const val PORT_TRIES = 5
+    const val NO_CONSENT = "Odbieranie list i playlist jest wyłączone na tym urządzeniu – włącz: Ustawienia → Listy → „Odbieraj listy z innych urządzeń”"
+    /** Przyczyna nieudanego startu (okna z adresem strony pokazują ją zamiast niedziałającego kodu QR); pusty – serwer działa. */
+    @Volatile var lastError = ""; private set
+    /** Okno „Dodaj playlistę” otwarte – link do playlisty z telefonu przyjmowany także bez stałej zgody na odbiór list. */
+    @Volatile var playlistWindowOpen = false
+
+    /**
+     * Start serwera strony (bez zmian, gdy już działa); true – słucha.
+     * (7.40) Strona bywała nieosiągalna, choć ekran pokazywał adres i kod QR:
+     *  - port zajęty (np. druga wersja aplikacji na tym samym urządzeniu) – start kończył się po cichu; teraz kolejne porty
+     *    ([PORT_TRIES]) i jawny [lastError];
+     *  - błąd `accept()` kończył wątek nasłuchu, a gniazdo zostawało otwarte ([running] = true, nikt nie odbierał połączeń) – teraz
+     *    chwilowy błąd nie przerywa pętli, a koniec wątku zawsze zamyka gniazdo (następny [start] uruchamia serwer od nowa).
+     */
+    @Synchronized fun start(c: Context): Boolean {
         app = c.applicationContext
-        if (running) return
+        if (running) return true
         ensurePin()
-        val s = runCatching { ServerSocket(PORT) }.getOrNull() ?: return
+        var s: ServerSocket? = null; var err = ""
+        for (p in PORT until PORT + PORT_TRIES) {
+            try {
+                val x = ServerSocket(); x.reuseAddress = true
+                x.bind(java.net.InetSocketAddress(p), 50)
+                s = x; port = p; break
+            } catch (e: Exception) { err = e.message ?: e.javaClass.simpleName }
+        }
+        if (s == null) { lastError = "port $PORT zajęty albo sieć niedostępna ($err)"; return false }
+        lastError = ""
         server = s
+        val sock0 = s
         Thread({
-            while (!s.isClosed) {
-                val sock = runCatching { s.accept() }.getOrNull() ?: break
+            var errors = 0
+            while (!sock0.isClosed) {
+                val sock = try { sock0.accept() } catch (e: Exception) {
+                    if (sock0.isClosed || ++errors > 20) break
+                    runCatching { Thread.sleep(200) }; continue
+                }
+                errors = 0
                 if (runCatching { pool.execute { runCatching { handle(sock) }; runCatching { sock.close() } } }.isFailure) runCatching { sock.close() }
             }
+            runCatching { sock0.close() }
+            synchronized(this@RemoteServer) { if (server === sock0) server = null }
         }, "RemoteServer").start()
         register()
+        return true
     }
+
+    /** Adres strony na telefon: `http://IP:port` + [path]; null – brak adresu w sieci lokalnej. */
+    fun pageUrl(path: String = ""): String? = localIps().firstOrNull()?.let { "http://$it:$port$path" }
+
+    /**
+     * Sprawdzenie od środka, czy serwer odpowiada (połączenie z własnym portem, `/api/info`) – w tle; false: serwer nie działa
+     * (okno pokazuje wtedy przyczynę zamiast adresu). Nie wykrywa blokady po stronie sieci (izolacja urządzeń w routerze, sieć gościnna).
+     */
+    fun selfCheck(): Boolean = runCatching {
+        Socket().use { sk ->
+            sk.connect(java.net.InetSocketAddress("127.0.0.1", port), 1500); sk.soTimeout = 2500
+            sk.getOutputStream().apply { write("GET /api/info HTTP/1.1\r\nHost: localhost\r\n\r\n".toByteArray()); flush() }
+            val head = ByteArray(12); var n = 0
+            while (n < head.size) { val r = sk.getInputStream().read(head, n, head.size - n); if (r < 0) break; n += r }
+            String(head, 0, n, Charsets.ISO_8859_1).startsWith("HTTP/1.1 200")
+        }
+    }.getOrDefault(false)
 
     @Synchronized fun stop() {
         runCatching { server?.close() }; server = null
@@ -155,6 +221,9 @@ object RemoteServer {
         var last4 = 0
         while (true) {
             val b = inp.read(); if (b < 0) return null
+            // (7.40) przeglądarka próbuje najpierw HTTPS (adres wpisany bez „http://”): początek uzgadniania TLS – zamknięcie od razu,
+            // żeby przeszła na zwykłe HTTP bez czekania na limit nagłówków
+            if (head.size() == 0 && b == 0x16) return null
             head.write(b); last4 = (last4 shl 8) or b
             if (last4 == 0x0D0A0D0A) break
             if (head.size() > 16_384) return null
@@ -202,7 +271,7 @@ object RemoteServer {
             r.method == "GET" -> respond(sock, 200, "text/html", page())
             r.method == "POST" && r.path.startsWith("/api/playlist") -> {
                 val h = r.headers
-                val res = receive(h["x-pin"].orEmpty(), dec(h["x-name"]), dec(h["x-url"]), r.body, dec(h["x-epg"]), dec(h["x-expiry"]), h["x-activate"] == "1")
+                val res = receiveFromPage(h["x-pin"].orEmpty(), dec(h["x-name"]), dec(h["x-url"]), r.body, dec(h["x-epg"]), dec(h["x-expiry"]), h["x-activate"] == "1")
                 respond(sock, if (res.first) 200 else 403, "application/json", JSONObject().put("ok", res.first).put("message", res.second).toString())
             }
             r.method == "POST" && r.path.startsWith("/api/apk") -> {
@@ -216,7 +285,7 @@ object RemoteServer {
             }
             r.method == "POST" && r.path.startsWith("/upload") -> {
                 val f = multipart(r)
-                val res = receive(f["pin"]?.text.orEmpty(), f["name"]?.text.orEmpty(), f["url"]?.text.orEmpty(), f["file"]?.bytes ?: ByteArray(0),
+                val res = receiveFromPage(f["pin"]?.text.orEmpty(), f["name"]?.text.orEmpty(), f["url"]?.text.orEmpty(), f["file"]?.bytes ?: ByteArray(0),
                     f["epg"]?.text.orEmpty(), f["expiry"]?.text.orEmpty(), f["activate"] != null)
                 respond(sock, 200, "text/html", page(if (res.first) "✔ ${res.second}" else "✖ ${res.second}"))
             }
@@ -283,6 +352,18 @@ object RemoteServer {
     val wanted: Boolean get() = Prefs.remoteOn || Prefs.stubeRemote || Prefs.castReceiver
 
     /** Zapisuje odebraną listę; zwraca (sukces, komunikat). */
+    /**
+     * (7.40) Lista / playlista wysłana ze strony urządzenia w sieci lokalnej: bez zgody (Ustawienia → Listy → „Odbieraj listy z innych
+     * urządzeń”) strona nic nie przyjmuje – wyjątek: link do playlisty przy otwartym oknie „Dodaj playlistę” w STube (użytkownik sam
+     * o niego poprosił). Przekaźnik internetowy (aplikacja Admin) ma własną zgodę i woła [receive] wprost.
+     */
+    fun receiveFromPage(pin: String, name: String, url: String, bytes: ByteArray, epg: String, expiry: String, activate: Boolean): Pair<Boolean, String> {
+        if (pin != Prefs.remotePin) return false to "Błędny kod PIN"
+        if (Prefs.remoteOn) return receive(pin, name, url, bytes, epg, expiry, activate)
+        if (playlistWindowOpen) musicPlaylistOffer(url, bytes)?.let { return it }
+        return false to NO_CONSENT
+    }
+
     fun receive(pin: String, name: String, url: String, bytes: ByteArray, epg: String, expiry: String, activate: Boolean): Pair<Boolean, String> {
         if (pin != Prefs.remotePin) return false to "Błędny kod PIN"
         // (7.14) link do playlisty muzycznej (YouTube / Spotify) albo lista „Wykonawca – Tytuł” → STube (ten sam kanał i PIN co lista M3U)
@@ -317,7 +398,7 @@ object RemoteServer {
 <style>body{font-family:sans-serif;background:#0f1218;color:#eee;max-width:560px;margin:auto;padding:16px}
 input,button{width:100%;padding:12px;margin:6px 0 14px;border-radius:8px;border:1px solid #445;background:#171c25;color:#eee;font-size:16px;box-sizing:border-box}
 button{background:#2f80ed;border:0;font-weight:bold}.m{padding:12px;border-radius:8px;background:#26324a}label{font-size:14px;color:#9aa3b2}</style></head>
-<body><h2>📥 Wyślij listę na: ${deviceName.replace("<", "")}</h2>${if (msg.isNotEmpty()) "<p class=m>$msg</p>" else ""}
+<body><h2>📥 Wyślij listę na: ${deviceName.replace("<", "")}</h2>${if (!Prefs.remoteOn) "<p class=m>⚠ $NO_CONSENT</p>" else ""}${if (msg.isNotEmpty()) "<p class=m>$msg</p>" else ""}
 <form method="post" action="/upload" enctype="multipart/form-data">
 <label>Kod PIN (widoczny na telewizorze)</label><input name="pin" inputmode="numeric" maxlength="4" required>
 <label>Nazwa listy</label><input name="name" placeholder="np. Moja lista">

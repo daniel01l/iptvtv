@@ -35,7 +35,7 @@ object TmdbKeyUi {
         val has = Prefs.tmdbApiKey.isNotBlank()
         pl.iptv.tv.remote.RemoteServer.start(a)
         val ip = pl.iptv.tv.remote.RemoteServer.localIps().firstOrNull()
-        val url = ip?.let { "http://$it:${pl.iptv.tv.remote.RemoteServer.PORT}/#tmdb" }
+        val url = ip?.let { "http://$it:${pl.iptv.tv.remote.RemoteServer.port}/#tmdb" }
         val box = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(8), Ui.dp(4), Ui.dp(8), 0) }
         fun text(s: String, size: Float = 14f, color: Int = pal.text2) = TextView(a).apply { text = s; textSize = size; setTextColor(color); tag = "keepcolor" }
         box.addView(text(if (has) "Klucz zapisany – Top 10, polskie opisy i części filmów są włączone." else "Bez klucza Stremio działa jak dotąd. Darmowy klucz API (v3) założysz na themoviedb.org → Ustawienia → API.", 15f, pal.text))
@@ -44,6 +44,9 @@ object TmdbKeyUi {
         if (url != null) {
             box.addView(text("Wpisz klucz z telefonu: zeskanuj kod (ta sama sieć Wi-Fi), PIN: ${pl.iptv.tv.remote.RemoteServer.ensurePin()}").apply { setPadding(0, Ui.dp(10), 0, Ui.dp(6)) })
             box.addView(QrCode.image(a, url, 140)); box.addView(text(url, 12f))
+            box.addView(RemoteAccessUi.statusNote(a, "/#tmdb"))
+            // klucz TMDB strona przyjmuje zawsze; listy i playlisty – tylko po zgodzie (informacja + odnośnik do ustawienia)
+            RemoteAccessUi.consentNote(a)?.let { box.addView(it) }
         }
         box.addView(text(StremioTmdb.ATTRIBUTION, 11f).apply { setPadding(0, Ui.dp(10), 0, 0) })
         // długa lista (10 platform) – przewijana; karty ze strefą na powiększenie fokusu (nic nie jest ucinane)

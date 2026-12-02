@@ -49,18 +49,35 @@ object StremioSubSearch {
     private fun isEnglish(lang: String) = lang.trim().lowercase().let { it == "eng" || it == "en" || it == "en-us" || it == "en-gb" || it == "english" || it == "angielski" }
 
     /** Kolejność w menu i dla automatu: polskie, [preferred] (zapamiętany wybór), angielskie, reszta alfabetycznie; stabilnie. */
-    fun rank(list: List<StremioSubtitle>, preferred: String = ""): List<StremioSubtitle> =
-        withTranslation(list).sortedWith(compareBy({ !isPolish(it.lang) }, { it.lang != SubTranslate.LANG }, { preferred.isBlank() || !it.lang.equals(preferred, true) }, { !isEnglish(it.lang) }, { it.lang.lowercase() }))
+    /**
+     * (7.40) [reserved] – ile propozycji tłumaczenia zajęły już napisy wbudowane w plik (mają pierwszeństwo; razem najwyżej
+     * [SubTranslate.MAX_OFFERS]). Pozycja „tłumaczenie AI” stoi zawsze bezpośrednio pod swoimi angielskimi napisami.
+     */
+    fun rank(list: List<StremioSubtitle>, preferred: String = "", reserved: Int = 0): List<StremioSubtitle> = withTranslation(
+        list.filterNot { SubTranslate.isTranslated(it) }
+            .sortedWith(compareBy({ !isPolish(it.lang) }, { preferred.isBlank() || !it.lang.equals(preferred, true) }, { !isEnglish(it.lang) }, { it.lang.lowercase() })),
+        reserved = reserved)
 
     /**
      * (7.39) Bez polskich napisów: do [SubTranslate.MAX_OFFERS] pozycji „Polski – tłumaczenie AI” utworzonych z angielskich
      * napisów (zaraz za polskimi, przed angielskimi). Z polskimi napisami albo przy wyłączonym tłumaczeniu – lista bez zmian.
      */
-    fun withTranslation(list: List<StremioSubtitle>, enabled: Boolean = runCatching { Prefs.stremioSubTranslate }.getOrDefault(true)): List<StremioSubtitle> {
+    fun withTranslation(list: List<StremioSubtitle>, enabled: Boolean = runCatching { Prefs.stremioSubTranslate }.getOrDefault(true), reserved: Int = 0): List<StremioSubtitle> {
         val base = list.filterNot { SubTranslate.isTranslated(it) }
-        if (!enabled || base.any { isPolish(it.lang) }) return base
-        return base + base.filter { isEnglish(it.lang) && it.url.startsWith("http") }.take(SubTranslate.MAX_OFFERS).map(SubTranslate::offer)
+        // (7.40) także gdy są polskie napisy (bywają źle dopasowane do wersji filmu): propozycja pod każdymi z pierwszych angielskich,
+        // w kolejności listy; razem z wbudowanymi ([reserved]) najwyżej MAX_OFFERS
+        var left = if (enabled) (SubTranslate.MAX_OFFERS - reserved).coerceAtLeast(0) else 0
+        if (left == 0) return base
+        val out = ArrayList<StremioSubtitle>(base.size + left)
+        for (s in base) {
+            out += s
+            if (left > 0 && isEnglish(s.lang) && s.url.startsWith("http")) { out += SubTranslate.offer(s); left-- }
+        }
+        return out
     }
+
+    /** Język napisów to angielski (kod wtyczki albo nazwa). */
+    fun english(lang: String): Boolean = isEnglish(lang)
 
     private suspend fun ask(a: StremioAddon, type: String, id: String, filename: String, size: Long): List<StremioSubtitle>? {
         for (attempt in 0..1) {
@@ -126,4 +143,57 @@ object StremioSubSearch {
     fun toSrt(lines: List<StremioSubs.Line>): String = buildString {
         lines.forEachIndexed { i, l -> append(i + 1).append('\n').append(stamp(l.startMs)).append(" --> ").append(stamp(l.endMs)).append('\n').append(l.text).append("\n\n") }
     }
+}
+
+/**
+ * (7.40) Przesunięcie napisów w odtwarzaczach Stremio (Media3 i LibVLC – wspólne): zapamiętywane **dla filmu / odcinka**
+ * ([save] – dawniej jedna wartość dla wszystkich filmów, więc korekta jednego filmu psuła następny); film bez własnej wartości
+ * startuje od wartości domyślnej ([Prefs.stremioSubDelay] – np. stałe opóźnienie zestawu audio, ustawiane jawnie z menu).
+ * [snap] – dopasowanie do dialogu jednym naciśnięciem: wskazana kwestia zaczyna się dokładnie w bieżącej chwili filmu.
+ */
+object StremioSubDelay {
+    const val RANGE_MS = 30_000
+    const val MAX_SAVED = 200
+    /** Kroki ręcznej korekty (ms) – od dokładnego do zgrubnego. */
+    val STEPS = listOf(50, 250, 1000)
+    const val SNAP_NEXT = "Dopasuj: następna kwestia zaczyna się TERAZ"
+    const val SNAP_CURRENT = "Dopasuj: bieżąca kwestia zaczyna się TERAZ"
+    const val SET_DEFAULT = "Ustaw jako domyślne dla wszystkich filmów"
+    const val EMBEDDED_NOTE = "Napisy wbudowane w plik można tylko opóźnić (wartość dodatnia)"
+
+    private fun map(): org.json.JSONObject = runCatching { org.json.JSONObject(Prefs.stremioSubDelays.ifBlank { "{}" }) }.getOrDefault(org.json.JSONObject())
+
+    /** Przesunięcie dla [videoKey] (film / odcinek); brak zapisu – wartość domyślna. */
+    fun load(videoKey: String): Int = (if (videoKey.isBlank()) null else map().takeIf { it.has(videoKey) }?.optInt(videoKey))
+        ?: runCatching { Prefs.stremioSubDelay }.getOrDefault(0)
+
+    /** Zapis przesunięcia filmu (wartość równa domyślnej – wpis usuwany); najstarsze wpisy ponad [MAX_SAVED] wypadają. */
+    fun save(videoKey: String, ms: Int) {
+        if (videoKey.isBlank()) { Prefs.stremioSubDelay = ms; return }
+        val m = map(); m.remove(videoKey)
+        if (ms != Prefs.stremioSubDelay) m.put(videoKey, ms)
+        while (m.length() > MAX_SAVED) m.remove(m.keys().next())
+        Prefs.stremioSubDelays = m.toString()
+    }
+
+    /** Wartość domyślna dla wszystkich filmów bez własnego zapisu (bieżący film zostaje przy tej samej wartości). */
+    fun setDefault(videoKey: String, ms: Int) { Prefs.stremioSubDelay = ms; save(videoKey, ms) }
+
+    fun clamp(ms: Long): Int = ms.coerceIn(-RANGE_MS.toLong(), RANGE_MS.toLong()).toInt()
+
+    /**
+     * Nowe przesunięcie, przy którym kwestia zaczyna się w [posMs] filmu: [next] – pierwsza kwestia jeszcze niepokazana (dialog już
+     * słychać, napisu nie ma – napisy się spóźniają), inaczej – kwestia właśnie pokazywana / ostatnio pokazana (napis wyprzedził
+     * dialog). Null – brak takiej kwestii.
+     */
+    fun snap(lines: List<StremioSubs.Line>, posMs: Long, delayMs: Int, next: Boolean): Int? {
+        if (lines.isEmpty()) return null
+        val t = posMs - delayMs
+        var lo = 0; var hi = lines.size - 1; var idx = -1
+        while (lo <= hi) { val mid = (lo + hi) ushr 1; if (lines[mid].startMs <= t) { idx = mid; lo = mid + 1 } else hi = mid - 1 }
+        val line = lines.getOrNull(if (next) idx + 1 else maxOf(idx, 0)) ?: return null
+        return clamp(posMs - line.startMs)
+    }
+
+    fun label(ms: Int): String = String.format(java.util.Locale.US, "%+.2f s", ms / 1000f)
 }

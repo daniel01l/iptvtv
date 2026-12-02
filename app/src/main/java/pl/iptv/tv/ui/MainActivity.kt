@@ -45,6 +45,40 @@ class MainActivity : BaseActivity() {
         /** Otwarta z pulpitu (X25 / PS5) przyciskiem „Live TV” – bez powrotu na pulpit i bez akcji startowej. */
         const val EXTRA_FROM_DASHBOARD = "from_dashboard"
         const val EDIT_GROUPS = "✎ Edytuj"
+        /** (7.40) Start po aktualizacji z ekranu postępu – powrót na ekran sprzed aktualizacji ([pl.iptv.tv.update.UpdateResume]). */
+        const val EXTRA_AFTER_UPDATE = "after_update"
+        /** (7.40) Akcja startowa wykonana w tym procesie (ponowne otwarcie po włączeniu urządzenia tylko przywraca ekran). */
+        @Volatile var startActionRan = false; private set
+        private var instances = 0
+        /** Lista kanałów istnieje (pod pulpitem / odtwarzaczem). */
+        val alive: Boolean get() = instances > 0
+        /**
+         * (7.40) Akcje startowe otwierające własny ekran: na czas wczytania listy ekran zasłania osłona startu (bez mignięcia
+         * listy kanałów), a te z [DEFER_DASHBOARD] nie przechodzą przez pulpit (dawniej pulpit budował się i pobierał treści
+         * tylko po to, żeby za chwilę zasłonił go kanał – główne źródło zacięć zimnego startu; WSTECZ i tak wraca na pulpit).
+         */
+        val SCREEN_ACTIONS = setOf(StartActions.LAST_CHANNEL, StartActions.CHANNEL, StartActions.GUIDE, StartActions.SETTINGS,
+            StartActions.DASHBOARD, StartActions.STUBE, StartActions.STREMIO, StartActions.APPS)
+        val DEFER_DASHBOARD = setOf(StartActions.LAST_CHANNEL, StartActions.CHANNEL, StartActions.GUIDE, StartActions.STUBE, StartActions.STREMIO)
+        /** Akcje niezależne od listy kanałów – wykonywane od razu, bez czekania na jej wczytanie. */
+        val EARLY_ACTIONS = setOf(StartActions.SETTINGS, StartActions.DASHBOARD, StartActions.STUBE, StartActions.STREMIO, StartActions.APPS)
+        /** Po otwarciu ekranu akcją startową: odświeżanie listy i EPG z sieci dopiero po tej chwili (start kanału bez konkurencji o procesor i łącze). */
+        const val START_SETTLE_MS = 6_000L
+        var settleForTest: Long? = null
+        val startSettleMs: Long get() = settleForTest ?: if (android.os.Build.FINGERPRINT == "robolectric") 0L else START_SETTLE_MS
+        /** Urządzenie tuż po włączeniu nie ma jeszcze sieci: kanał startowy czeka na nią najwyżej tyle (potem startuje mimo to). */
+        const val NET_WAIT_MS = 20_000L
+        const val NET_WAIT_TEXT = "Oczekiwanie na sieć…"
+        const val START_TEXT = "Uruchamianie…"
+        const val START_COVER_TAG = "start_cover"
+        /** Osłona startu: treść (logo, napis) dopiero po tej chwili – szybki start jej nie pokazuje; twardy limit widoczności. */
+        const val COVER_CONTENT_MS = 450L
+        const val COVER_OUT_MS = 500L
+        const val COVER_MAX_MS = 30_000L
+        /** Osłona i czekanie na sieć włączone (Robolectric – wył.; testy włączają). */
+        var coverForTest: Boolean? = null
+        var onlineForTest: Boolean? = null
+        fun resetStartForTest() { startActionRan = false; settleForTest = null; coverForTest = null; onlineForTest = null }
     }
 
     private lateinit var groupsRv: RecyclerView
@@ -283,7 +317,7 @@ class MainActivity : BaseActivity() {
     private fun wifiTransfer() {
         Prefs.remoteOn = true; pl.iptv.tv.remote.RemoteServer.start(this)
         val ip = pl.iptv.tv.remote.RemoteServer.localIps().firstOrNull()
-        val url = "http://${ip ?: "?"}:${pl.iptv.tv.remote.RemoteServer.PORT}"
+        val url = "http://${ip ?: "?"}:${pl.iptv.tv.remote.RemoteServer.port}"
         Ui.dialog(this).setTitle("📶 Lista przez Wi-Fi").setMessage(
             "Na telefonie lub komputerze w tej samej sieci otwórz w przeglądarce:\n\n$url\n\nPIN: ${pl.iptv.tv.remote.RemoteServer.ensurePin()}\n\n" +
                 "Albo w D-iptv Player na telefonie: Ustawienia → Listy → Wyślij w tej samej sieci Wi-Fi. Lista pojawi się tutaj automatycznie.")
@@ -390,8 +424,15 @@ class MainActivity : BaseActivity() {
         }
     }
 
+    private var counted = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // (7.40) spóźniony zapasowy start po aktualizacji (alarm / powiadomienie), gdy aplikacja już wróciła na swój ekran:
+        // druga lista kanałów nie powstaje – ekran pod spodem zostaje taki, jak jest
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_AFTER_UPDATE, false) && alive &&
+            runCatching { pl.iptv.tv.update.UpdateResume.pending(this) }.getOrNull() == null) { finish(); return }
+        instances++; counted = true
         setThemedContent(R.layout.activity_main)
         groupsRv = findViewById(R.id.groups)
         channelsRv = findViewById(R.id.channels)
@@ -468,10 +509,173 @@ class MainActivity : BaseActivity() {
         // motyw X25: pulpit nad listą kanałów – przed akcją startową (uruchomiony kanał / przewodnik jest nad pulpitem, WSTECZ wraca na pulpit);
         // nie przy pierwszym uruchomieniu (kreator i okna uprawnień są na tym ekranie)
         // (lista otwarta z pulpitu – „Live TV” – zostaje na wierzchu: pulpit mógł startować pierwszy, np. HOME w trybie launchera)
-        if (savedInstanceState == null && X25Theme.dashboardOn && Prefs.permissionsAsked && Prefs.setupDone && !intent.getBooleanExtra(EXTRA_FROM_DASHBOARD, false))
-            { X25Theme.openDashboard(this); dashboardOpened = true }
+        val fresh = savedInstanceState == null
+        // (7.40) powrót po aktualizacji: zamiast akcji startowej i pulpitu – ekran, z którego ruszyła aktualizacja
+        val resume = if (fresh) runCatching { pl.iptv.tv.update.UpdateResume.take(this) }.getOrNull() else null
+        if (resume != null) runCatching { pl.iptv.tv.update.UpdatedReceiver.cancelFallbacks(this) }
         // akcja startowa tylko przy świeżym uruchomieniu (nie po obrocie / odtworzeniu)
-        initialLoad(runStartAction = savedInstanceState == null && !intent.getBooleanExtra(EXTRA_SKIP_START, false))
+        val startRun = fresh && resume == null && !intent.getBooleanExtra(EXTRA_SKIP_START, false)
+        val ready = Prefs.permissionsAsked && Prefs.setupDone
+        val screenAction = startRun && ready && Prefs.startAction in SCREEN_ACTIONS
+        deferDashboard = screenAction && Prefs.startAction in DEFER_DASHBOARD
+        if (fresh && X25Theme.dashboardOn && ready && !intent.getBooleanExtra(EXTRA_FROM_DASHBOARD, false) && resume == null && !deferDashboard)
+            { X25Theme.openDashboard(this); dashboardOpened = true }
+        if (screenAction || resume != null) showStartCover()
+        // akcje niezależne od listy kanałów (STube, Stremio, Ustawienia, aplikacje, pulpit) – od razu, bez czekania na listę
+        val early = screenAction && Prefs.startAction in EARLY_ACTIONS
+        if (early) runStartAction()
+        initialLoad(runStartAction = startRun && !early, resume = resume)
+    }
+
+    // ---------- (7.40) osłona startu, czekanie na sieć, powrót po aktualizacji ----------
+    private var deferDashboard = false
+    /** Akcja startowa otwarła inny ekran (kanał, przewodnik, STube…) – odświeżanie z sieci czeka [startSettleMs]. */
+    private var startLaunched = false
+    /** Faza akcji startowej zakończona (wykonana albo nie miała czego otworzyć). */
+    private var startSettled = false
+    private var startCover: View? = null
+    /** Własna kolejka osłony i czekania na sieć: `handler` ekranu jest czyszczony w onPause (czyli w chwili otwarcia kanału). */
+    private val startHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var coverText: TextView? = null
+    private val coverEnabled: Boolean get() = coverForTest ?: (android.os.Build.FINGERPRINT != "robolectric")
+    /** Osłona startu widoczna (testy). */
+    val startCoverShown: Boolean get() = startCover != null
+
+    /** Tło motywu na cały ekran na czas wczytania listy przed akcją startową; treść pokazuje się dopiero przy dłuższym starcie. */
+    private fun showStartCover(text: String = START_TEXT) {
+        coverText?.let { it.text = text }
+        if (!coverEnabled || startCover != null) return
+        val box = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER; alpha = 0f }
+        box.addView(android.widget.ImageView(this).apply { runCatching { setImageDrawable(packageManager.getApplicationIcon(packageName)) } },
+            android.widget.LinearLayout.LayoutParams(Ui.dp(56), Ui.dp(56)))
+        val tv = TextView(this).apply { this.text = text; textSize = 15f; setTextColor(Ui.text2); gravity = android.view.Gravity.CENTER; setPadding(0, Ui.dp(14), 0, 0) }
+        box.addView(tv); coverText = tv
+        val cover = android.widget.FrameLayout(this).apply {
+            tag = START_COVER_TAG; background = Ui.bgDrawable(); isClickable = true; isFocusable = false
+            addView(box, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER))
+        }
+        startCover = cover
+        rootFrame.addView(cover, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        box.animate().alpha(1f).setStartDelay(COVER_CONTENT_MS).setDuration(220).start()
+        startHandler.postDelayed({ if (startCover === cover) hideStartCover(0) }, COVER_MAX_MS)
+    }
+
+    private fun hideStartCover(delayMs: Long) {
+        val v = startCover ?: return
+        startCover = null; coverText = null
+        val remove = Runnable { (v.parent as? ViewGroup)?.removeView(v) }
+        if (delayMs <= 0) remove.run() else startHandler.postDelayed(remove, delayMs)
+    }
+
+    /** Koniec fazy akcji startowej: [launched] – otwarto inny ekran; nic nie otwarto przy odroczonym pulpicie – pulpit teraz. */
+    private fun settleStart(launched: Boolean) {
+        var covered = launched
+        if (!launched && deferDashboard && X25Theme.dashboardOn) { X25Theme.openDashboard(this); covered = true }
+        deferDashboard = false
+        startLaunched = launched; startSettled = true
+        hideStartCover(if (covered) COVER_OUT_MS else 0)
+    }
+
+    private fun online(): Boolean = onlineForTest ?: runCatching {
+        (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).activeNetwork != null
+    }.getOrDefault(true)
+
+    private var netWait: android.net.ConnectivityManager.NetworkCallback? = null
+    private var netWaitTimeout: Runnable? = null
+    /** Kanały uruchomione po odczekaniu na sieć (testy). */
+    var netWaits = 0; private set
+
+    private fun endNetWait() {
+        netWait?.let { cb -> runCatching { (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(cb) } }
+        netWait = null
+        netWaitTimeout?.let { startHandler.removeCallbacks(it) }; netWaitTimeout = null
+    }
+
+    /**
+     * Kanał z akcji startowej. Urządzenie tuż po włączeniu często nie ma jeszcze sieci (Wi-Fi łączy się kilka–kilkanaście
+     * sekund) – dawniej kanał startował w próżnię i kończył błędem; teraz czeka na sieć (najwyżej [NET_WAIT_MS]) i rusza
+     * sam. Dowolne naciśnięcie pilota w tym czasie rezygnuje z automatycznego startu (zostaje lista kanałów).
+     */
+    private fun playAtStart(ch: Channel) {
+        if (online() || !(coverEnabled || onlineForTest != null)) { play(ch); return }
+        showStartCover(NET_WAIT_TEXT); status.text = NET_WAIT_TEXT
+        val go = Runnable {
+            if (netWait == null) return@Runnable
+            endNetWait(); status.text = ""
+            if (!isFinishing && !isDestroyed) { netWaits++; play(ch); hideStartCover(COVER_OUT_MS) }
+        }
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) { startHandler.post(go) }
+        }
+        netWait = cb
+        runCatching { (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).registerDefaultNetworkCallback(cb) }
+        netWaitTimeout = go.also { startHandler.postDelayed(it, NET_WAIT_MS) }
+    }
+
+    /** Sieć wróciła (testy / wywołanie zwrotne systemu). */
+    internal fun netAvailableForTest() { netWaitTimeout?.run() }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        // użytkownik przejął pilota w trakcie czekania na sieć – bez automatycznego startu kanału
+        if (netWait != null) { endNetWait(); status.text = ""; hideStartCover(0) }
+    }
+
+    /** Ekran odtworzony po aktualizacji (testy). */
+    var restoredAfterUpdate: String? = null; private set
+
+    /**
+     * (7.40) Po aktualizacji: ekran, z którego ruszyła – kanał na żywo (ostatni oglądany), film / odcinek Stremio od zapisanej
+     * pozycji, film STube, pulpit albo ekran menu z jego parametrami. Pod ekranami modułów ląduje ich ekran nadrzędny
+     * (STube / Stremio / pulpit), żeby WSTECZ prowadził tam, gdzie przed aktualizacją.
+     */
+    private fun restoreAfterUpdate(p: pl.iptv.tv.update.UpdateResume.Point) {
+        startActionRan = true
+        restoredAfterUpdate = p.screen
+        val full = pl.iptv.tv.BuildConfig.FULL_EDITION
+        val x = p.extras()
+        var launched = true
+        fun under(parent: Class<*>?) {
+            if (parent != null) startActivity(Intent(this, parent))
+            else if (X25Theme.dashboardOn) { X25Theme.openDashboard(this); dashboardOpened = true }
+        }
+        runCatching {
+            when (p.screen) {
+                "MainActivity" -> launched = false
+                "ModernHomeActivity" -> if (X25Theme.dashboardOn) X25Theme.openDashboard(this) else launched = false
+                "PlayerActivity" -> launched = Repository.byKey(Prefs.lastChannel)?.takeIf { !it.hidden }?.let { play(it) } != null
+                "YtPlayerActivity" -> {
+                    val id = x.getString(YtPlayerActivity.EXTRA_ID).orEmpty()
+                    if (!full) launched = false
+                    else { under(STubeActivity::class.java)
+                        if (id.isNotBlank()) startActivity(YtPlayerActivity.intent(this, id, x.getString(YtPlayerActivity.EXTRA_TITLE).orEmpty())
+                            .putExtra(YtPlayerActivity.EXTRA_CHANNEL, x.getString(YtPlayerActivity.EXTRA_CHANNEL)).putExtra(YtPlayerActivity.EXTRA_THUMB, x.getString(YtPlayerActivity.EXTRA_THUMB))) }
+                }
+                "StremioPlayerActivity", "StremioVlcPlayerActivity" -> {
+                    if (!full) launched = false
+                    else { under(StremioActivity::class.java)
+                        val meta = x.getString(StremioPlayerActivity.EXTRA_META).orEmpty()
+                        if (meta.isNotBlank()) lifecycleScope.launch {
+                            pl.iptv.tv.data.StremioStore.progressOf(meta)?.let { pr -> if (!isFinishing && !isDestroyed) startActivity(StremioPlayerActivity.resumeIntent(this@MainActivity, pr)) }
+                        } }
+                }
+                else -> {
+                    val i = pl.iptv.tv.update.UpdateResume.intentFor(this, p)
+                    if (i == null) launched = false
+                    else {
+                        when {
+                            p.screen.startsWith("Stremio") && p.screen != "StremioActivity" -> under(StremioActivity::class.java)
+                            (p.screen.startsWith("STube") || p.screen.startsWith("Stube")) && p.screen != "STubeActivity" -> under(STubeActivity::class.java)
+                            p.screen in setOf("SettingsActivity", "EditorActivity", "AppLibraryActivity", "SearchActivity", "VodSearchActivity", "GuideListActivity") -> under(null)
+                        }
+                        startActivity(i)
+                    }
+                }
+            }
+        }.onFailure { launched = false }
+        deferDashboard = !launched && X25Theme.dashboardOn && p.screen != "MainActivity"
+        settleStart(launched)
+        runCatching { toast("Zaktualizowano do wersji ${pl.iptv.tv.update.Updater.currentName(this)}") }
     }
 
     /** Okno: widoczność i kolejność kategorii (kanały ukrytej kategorii zostają w „Wszystkie”). */
@@ -503,7 +707,11 @@ class MainActivity : BaseActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_FROM_BOOT, false) && initialLoadDone) runStartAction()
+        // (7.40) drugi mechanizm powrotu po aktualizacji (odbiornik + HOME + alarm) – ekran już wraca, nic do zrobienia
+        if (intent.getBooleanExtra(EXTRA_AFTER_UPDATE, false)) return
+        // (7.40) tylko gdy akcja startowa jeszcze się w tym procesie nie wykonała (lista otwarta inną drogą) – ponowne
+        // otwarcie po włączeniu urządzenia nie uruchamia kanału / ekranu startowego drugi raz
+        if (intent.getBooleanExtra(EXTRA_FROM_BOOT, false) && initialLoadDone && !startActionRan) runStartAction()
         // HOME (launcher) przy motywie X25 – pulpit
         // (7.4) „Live TV” z pulpitu (lista już istniała pod pulpitem) – lista zostaje; dawniej od razu wracał pulpit
         else if (intent.getBooleanExtra(EXTRA_SKIP_START, false) && !intent.getBooleanExtra(EXTRA_FROM_DASHBOARD, false) && X25Theme.dashboardOn)
@@ -668,7 +876,10 @@ class MainActivity : BaseActivity() {
     }
 
     /** Podgląd kanału odpięty od wspólnego odtwarzacza (odtwarzanie trwa dalej na innym widoku albo bez obrazu). */
-    override fun onDestroy() { navRail?.detach(); if (::preview.isInitialized) Playback.detach(preview); super.onDestroy() }
+    override fun onDestroy() {
+        if (counted) { counted = false; instances = (instances - 1).coerceAtLeast(0); endNetWait(); startHandler.removeCallbacksAndMessages(null) }
+        navRail?.detach(); if (::preview.isInitialized) Playback.detach(preview); super.onDestroy()
+    }
 
     override fun onPause() { super.onPause(); isResumedNow = false; handler.removeCallbacksAndMessages(null); pl.iptv.tv.remote.RemoteServer.listener = null }
 
@@ -748,7 +959,7 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    private fun initialLoad(runStartAction: Boolean) = lifecycleScope.launch {
+    private fun initialLoad(runStartAction: Boolean, resume: pl.iptv.tv.update.UpdateResume.Point? = null) = lifecycleScope.launch {
         status.text = "Wczytywanie…"
         if (Repository.allChannels.isEmpty()) Repository.loadPlaylistFromCache()
         if (Repository.epg.programmes.isEmpty() && Prefs.startAction == StartActions.GUIDE) Repository.loadEpgFromCache()
@@ -758,7 +969,16 @@ class MainActivity : BaseActivity() {
             // pierwsze uruchomienie: kreator (zawiera też uprawnienia)
             Prefs.permissionsAsked = true
             startActivity(Intent(this@MainActivity, SetupActivity::class.java))
-        } else firstRunThen { if (runStartAction) runStartAction() }
+            hideStartCover(0)
+        } else if (resume != null) restoreAfterUpdate(resume)
+        else firstRunThen { if (runStartAction) runStartAction() else if (!startSettled) settleStart(false) }
+        // (7.40) akcja startowa otwarła ekran (kanał, przewodnik, STube…): najpierw program TV z pamięci urządzenia (pasek
+        // informacji kanału ma go od razu), a pobieranie listy i EPG z sieci dopiero po chwili – parsowanie dużej listy
+        // w pierwszych sekundach odtwarzania zacinało start kanału na słabszych urządzeniach
+        if (startLaunched) {
+            if (!Repository.epgAutoBlocked && Repository.epg.programmes.isEmpty()) { Repository.loadEpgFromCache(); refreshEpgOnly() }
+            kotlinx.coroutines.delay(startSettleMs)
+        }
         val src = Prefs.playlistSource
         // odświeżenie listy z sieci: pełna przebudowa tylko, gdy zmienił się skład kanałów
         val before = Repository.allChannels.map { it.key }
@@ -854,25 +1074,32 @@ class MainActivity : BaseActivity() {
     /** Wykonuje akcję wybraną w Ustawienia → Funkcje → Po włączeniu aplikacji. */
     private fun runStartAction() {
         // film STube gra w tle – powrót do menu bez przełączania na telewizję (dźwięk gra dalej, pasek „Teraz odtwarzane”)
-        if (YtEngine.active && YtEngine.player?.playWhenReady == true && Prefs.startAction in listOf(StartActions.LAST_CHANNEL, StartActions.CHANNEL)) return
+        if (YtEngine.active && YtEngine.player?.playWhenReady == true && Prefs.startAction in listOf(StartActions.LAST_CHANNEL, StartActions.CHANNEL)) { startActionRan = true; settleStart(false); return }
         val chs = Repository.channels
         fun channel(key: String) = Repository.byKey(key)?.takeIf { !it.hidden }
         val opened = dashboardOpened; dashboardOpened = false
+        startActionRan = true
+        endNetWait()
+        val full = pl.iptv.tv.BuildConfig.FULL_EDITION
+        // (7.40) launched – akcja otwarła inny ekran (osłona startu znika pod nim; odświeżanie z sieci po chwili)
+        var launched = false
         when (Prefs.startAction) {
-            StartActions.LAST_CHANNEL -> channel(Prefs.lastChannel)?.let { play(it) }
-            StartActions.CHANNEL -> (channel(Prefs.startChannel) ?: channel(Prefs.lastChannel))?.let { play(it) }
-            StartActions.GUIDE -> startActivity(Intent(this, GuideActivity::class.java).putExtra(GuideActivity.EXTRA_CHANNEL, Prefs.lastChannel))
+            StartActions.LAST_CHANNEL -> channel(Prefs.lastChannel)?.let { playAtStart(it); launched = true }
+            StartActions.CHANNEL -> (channel(Prefs.startChannel) ?: channel(Prefs.lastChannel))?.let { playAtStart(it); launched = true }
+            StartActions.GUIDE -> { startActivity(Intent(this, GuideActivity::class.java).putExtra(GuideActivity.EXTRA_CHANNEL, Prefs.lastChannel)); launched = true }
             StartActions.FAVORITES -> if (Repository.favorites().isNotEmpty()) openGroup(Repository.FAV)
             StartActions.RECENT -> if (Repository.recent().isNotEmpty()) openGroup(Repository.RECENT)
             StartActions.SEARCH -> if (Prefs.searchEnabled && chs.isNotEmpty()) openSearch()
-            StartActions.SETTINGS -> startActivity(Intent(this, SettingsActivity::class.java))
-            StartActions.EDITOR -> if (Repository.allChannels.isNotEmpty()) startActivity(Intent(this, EditorActivity::class.java))
+            StartActions.SETTINGS -> { startActivity(Intent(this, SettingsActivity::class.java)); launched = true }
+            StartActions.EDITOR -> if (Repository.allChannels.isNotEmpty()) { startActivity(Intent(this, EditorActivity::class.java)); launched = true }
             // (7.35) pulpit / STube / Stremio / biblioteka aplikacji; pulpit otwarty już przy starcie (motyw z pulpitem) – bez drugiego
-            StartActions.DASHBOARD -> if (!opened) X25Theme.openDashboard(this)
-            StartActions.STUBE -> if (pl.iptv.tv.BuildConfig.FULL_EDITION) startActivity(Intent(this, STubeActivity::class.java))
-            StartActions.STREMIO -> if (pl.iptv.tv.BuildConfig.FULL_EDITION) startActivity(Intent(this, StremioActivity::class.java))
-            StartActions.APPS -> startActivity(Intent(this, AppLibraryActivity::class.java))
+            StartActions.DASHBOARD -> { if (!opened) X25Theme.openDashboard(this); launched = true }
+            StartActions.STUBE -> if (full) { startActivity(Intent(this, STubeActivity::class.java)); launched = true }
+            StartActions.STREMIO -> if (full) { startActivity(Intent(this, StremioActivity::class.java)); launched = true }
+            StartActions.APPS -> { startActivity(Intent(this, AppLibraryActivity::class.java)); launched = true }
         }
+        // czekanie na sieć trzyma osłonę do startu kanału; w pozostałych przypadkach faza startu kończy się tutaj
+        if (netWait != null) { deferDashboard = false; startLaunched = true; startSettled = true } else settleStart(launched)
     }
 
     /** Pokazuje grupę także wtedy, gdy jest ukryta na liście grup (np. wyłączone „Ulubione”). */

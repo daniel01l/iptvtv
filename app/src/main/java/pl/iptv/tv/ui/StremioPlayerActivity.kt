@@ -146,6 +146,28 @@ class StremioPlayerActivity : AppCompatActivity() {
     var subsOff = false; private set
     private var resumeMs = 0L
 
+    /**
+     * (7.40) Lektor AI (PL): czyta te same napisy z wtyczek, które rysuje ta warstwa ([lines] – polskie albo „Polski – tłumaczenie AI”),
+     * ścisza dźwięk filmu na czas kwestii i ukrywa napisy na ekranie ([AiNarratorLink]). Wyłączony – nie tworzy silnika ani plików.
+     */
+    private val narratorBridge = object : AiNarratorLink.Bridge {
+        override fun positionMs(): Long = player?.currentPosition ?: 0L
+        override fun isPlaying(): Boolean = player?.isPlaying == true
+        override fun speed(): Float = player?.playbackParameters?.speed ?: 1f
+        override fun setVolume(volume: Float) { player?.volume = volume }
+        override fun polishAudio(): Boolean? = this@StremioPlayerActivity.polishAudio
+        override fun subsManual(): Boolean = langManual
+        override fun currentSub(): StremioSubtitle? = if (subsOff) null else externalSub
+        override fun lines(): List<StremioSubs.Line> = this@StremioPlayerActivity.lines
+        override fun addonSubs(): List<StremioSubtitle> = this@StremioPlayerActivity.addonSubs
+        override fun addonSubsLoaded(): Boolean = this@StremioPlayerActivity.addonSubsLoaded
+        override fun selectSub(s: StremioSubtitle) { selectExternal(s, quiet = true) }
+        override fun subDelayMs(): Long = this@StremioPlayerActivity.subDelayMs.toLong()
+        override fun showSubs(show: Boolean) { if (this@StremioPlayerActivity::subView.isInitialized) subView.visibility = if (show) View.VISIBLE else View.INVISIBLE }
+        override fun blocked(): Boolean = CastHub.isCasting(CastHub.Kind.STREMIO)
+    }
+    private val narrator by lazy { AiNarratorLink(this, lifecycleScope, narratorBridge) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         pl.iptv.tv.ui.TvResolution.applyMetrics(resources); pl.iptv.tv.ui.TvResolution.applyMetrics(applicationContext.resources)   // (7.20) siatka TV 960 × 540 dp
         super.onCreate(savedInstanceState)
@@ -558,10 +580,9 @@ class StremioPlayerActivity : AppCompatActivity() {
         p.seekTo(to)
         if (badge) {
             seekAccum += delta
-            if (v2Border != null) {      // (v2) ikona ⏪ / ⏩ rysowana (bez emoji)
-                seekBadge.text = (if (seekAccum < 0) "−" else "+") + seekLabel(kotlin.math.abs(seekAccum))
-                seekBadge.setCompoundDrawables(PlayerIcon(if (seekAccum < 0) PlayerIcon.REW else PlayerIcon.FWD, android.content.res.ColorStateList.valueOf(pl.iptv.tv.ui.theme.ObsidianGlass.FOCUS_RING)).apply { setBounds(0, 0, Ui.dp(18), Ui.dp(18)) }, null, null, null)
-            } else seekBadge.text = (if (seekAccum < 0) "⏪  −" else "⏩  +") + seekLabel(kotlin.math.abs(seekAccum))
+            // (7.40) ikona przewijania rysowana w kolorze motywu w obu motywach (dawniej w Nowoczesnym kolorowe emoji ⏪ / ⏩)
+            seekBadge.text = (if (seekAccum < 0) "−" else "+") + seekLabel(kotlin.math.abs(seekAccum))
+            PlayerChrome.badgeIcon(seekBadge, if (seekAccum < 0) PlayerIcon.REW else PlayerIcon.FWD)
             if (bar != Bar.FULL) setBar(Bar.SEEK) else scheduleHide()
         }
         updateControls(to)
@@ -719,6 +740,9 @@ class StremioPlayerActivity : AppCompatActivity() {
         externalSub = null; lines = emptyList(); addonSubs = stream.subtitles.filter(::usableSub); subView.setCues(emptyList())
         audioWarned = false; langApplied = false; langManual = false; polishAudio = null; subsOff = false
         langPlan = null; addonSubsLoaded = false; englishDone = false
+        narrator.reset()
+        embeddedTranslate = false; embSeq++; embJob?.cancel()
+        subDelayMs = pl.iptv.tv.data.StremioSubDelay.load(delayKey())      // (7.40) przesunięcie zapamiętane dla tego filmu / odcinka
         val http = OkHttpDataSource.Factory(Repository.http).setDefaultRequestProperties(stream.headers)
         val p = StremioDecoders.player(this, decoderStage, DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)), forceVideo)
         player = p
@@ -767,6 +791,7 @@ class StremioPlayerActivity : AppCompatActivity() {
         override fun run() {
             val p = player ?: return
             if (externalSub != null && !subsOff) subView.setCues(StremioSubs.at(lines, p.currentPosition, subDelayMs.toLong())?.let { listOf(Cue.Builder().setText(it).build()) } ?: emptyList())
+            if (saveCounter % 5 == 0) narrator.sync()           // (7.40) Lektor AI – stan co 0,5 s (bez lektora: jedno porównanie)
             if (++saveCounter % 100 == 0) saveProgress()        // co 10 s
             if (p.isPlaying) { playedMs += 100; if (playedMs >= StremioStore.WATCHED_AFTER_MS) markCurrentWatched() }   // (7.11) 3 min oglądania = obejrzany
             if (bar != Bar.HIDDEN) updateControls()
@@ -778,7 +803,31 @@ class StremioPlayerActivity : AppCompatActivity() {
     /** Napisy wbudowane z opóźnieniem: dodatnie – wyświetlane później (ujemne: od razu – wbudowanych nie da się pokazać wcześniej). */
     private fun showEmbeddedCues(cues: List<Cue>) {
         if (subsOff) { subView.setCues(emptyList()); return }
-        if (subDelayMs > 0) handler.postDelayed({ if (externalSub == null) subView.setCues(cues) }, subDelayMs.toLong()) else subView.setCues(cues)
+        if (embeddedTranslate) { translateEmbedded(cues); return }
+        if (subDelayMs > 0) handler.postDelayed({ if (externalSub == null && !embeddedTranslate) subView.setCues(cues) }, subDelayMs.toLong()) else subView.setCues(cues)
+    }
+
+    /**
+     * (7.40) Kwestia napisów wbudowanych → po polsku ([pl.iptv.tv.data.SubTranslate.translateLine], w tle): pokazywana, gdy
+     * tłumaczenie jest gotowe (powtórzone kwestie – od razu z pamięci), najpóźniej po [pl.iptv.tv.data.SubTranslate.LIVE_TIMEOUT_MS]
+     * oryginał. Dodatnie przesunięcie napisów wlicza czas tłumaczenia. Koniec kwestii i napisy graficzne – bez zmian.
+     */
+    private fun translateEmbedded(cues: List<Cue>) {
+        val seq = ++embSeq
+        embJob?.cancel()
+        val text = cues.mapNotNull { it.text?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }.joinToString("\n")
+        val lagMs = subDelayMs.coerceAtLeast(0).toLong()
+        if (text.isEmpty()) {
+            if (lagMs > 0) handler.postDelayed({ if (seq == embSeq && externalSub == null) subView.setCues(cues) }, lagMs) else subView.setCues(cues)
+            return
+        }
+        embJob = lifecycleScope.launch {
+            val t0 = android.os.SystemClock.uptimeMillis()
+            val polish = kotlinx.coroutines.withTimeoutOrNull(pl.iptv.tv.data.SubTranslate.LIVE_TIMEOUT_MS) { runCatching { pl.iptv.tv.data.SubTranslate.translateLine(text) }.getOrNull() } ?: text
+            val wait = lagMs - (android.os.SystemClock.uptimeMillis() - t0)
+            if (wait > 0) kotlinx.coroutines.delay(wait)
+            if (seq == embSeq && externalSub == null && !subsOff && embeddedTranslate) subView.setCues(listOf(Cue.Builder().setText(polish).build()))
+        }
     }
 
     // ---------------- obraz 4K / HDR: wymuszenie ścieżki obrazu ----------------
@@ -861,6 +910,7 @@ class StremioPlayerActivity : AppCompatActivity() {
 
     private fun releasePlayer() {
         handler.removeCallbacks(tick)
+        narrator.stop()
         player?.let { saveProgress(); it.release() }
         player = null
     }
@@ -914,7 +964,7 @@ class StremioPlayerActivity : AppCompatActivity() {
     }.getOrNull().orEmpty().let { if (it == "und") "" else it }
 
     private fun castClick() { CastHub.click(this, CastHub.Kind.STREMIO, castLocal) { castMedia() } }
-    override fun onDestroy() { failureDialog?.dismiss(); releasePlayer(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
+    override fun onDestroy() { failureDialog?.dismiss(); releasePlayer(); narrator.release(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
 
     /** (7.18) Źródło, za które wtyczka dostała już punkt w tym seansie. */
     private var creditedKey: String? = null
@@ -1029,7 +1079,7 @@ class StremioPlayerActivity : AppCompatActivity() {
             val got = runCatching { pl.iptv.tv.data.StremioSubSearch.loadFirstWorking(pl.iptv.tv.data.StremioSubSearch.sameLanguage(addonSubs, s), videoFps()) }.getOrNull()
             if (got != null) {
                 val (used, l) = got
-                lines = l; externalSub = used; subsOff = false
+                lines = l; externalSub = used; subsOff = false; embeddedTranslate = false; embSeq++; embJob?.cancel()
                 player?.let { p -> p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build() }
                 // ręczny wybór zapamiętany tylko do kolejności w menu; automat i tak zawsze szuka polskich
                 if (!quiet) Prefs.stremioSubLang = used.lang.ifBlank { Prefs.stremioSubLang }
@@ -1039,30 +1089,69 @@ class StremioPlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun subtitlesMenu() {
+    /** (7.40) Napisy wbudowane w plik tłumaczone na bieżąco (angielska ścieżka + „Przetłumacz na polski”). */
+    var embeddedTranslate = false; private set
+    private var embSeq = 0
+    private var embJob: kotlinx.coroutines.Job? = null
+
+    private class SubEntry(val label: String, val selected: Boolean, val action: () -> Unit)
+
+    /** Angielskie ścieżki tekstowe pliku, które da się tłumaczyć (nie graficzne PGS / VobSub / DVB) – najwyżej [pl.iptv.tv.data.SubTranslate.MAX_OFFERS]. */
+    private fun translatableEmbedded(groups: List<androidx.media3.common.Tracks.Group>): List<androidx.media3.common.Tracks.Group> =
+        if (!Prefs.stremioSubTranslate) emptyList() else groups.filter { g ->
+            val f = g.mediaTrackGroup.getFormat(0)
+            StremioDecoders.isEnglish(f.language, f.label) && f.sampleMimeType !in setOf(MimeTypes.APPLICATION_PGS, MimeTypes.APPLICATION_VOBSUB, MimeTypes.APPLICATION_DVBSUBS)
+        }.take(pl.iptv.tv.data.SubTranslate.MAX_OFFERS)
+
+    private fun pickEmbedded(g: androidx.media3.common.Tracks.Group, translate: Boolean) {
         val p = player ?: return
+        langManual = true; subsOff = false; externalSub = null; lines = emptyList()
+        embeddedTranslate = translate; embSeq++; embJob?.cancel(); subView.setCues(emptyList())
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
+        if (translate) I18n.makeToast(this, pl.iptv.tv.data.SubTranslate.LIVE_NOTE, Toast.LENGTH_LONG).show()
+    }
+
+    /**
+     * Pozycje wyboru napisów (menu na TV i arkusz w pionie – jedna lista): wyłączone, wbudowane, z wtyczek. (7.40) Pod każdymi
+     * angielskimi napisami – wbudowanymi (pierwszeństwo) i z wtyczek – pozycja „↳ Przetłumacz na polski (AI)”, razem najwyżej
+     * [pl.iptv.tv.data.SubTranslate.MAX_OFFERS], także gdy film ma polskie napisy.
+     */
+    private fun subEntries(): List<SubEntry> {
+        val p = player ?: return emptyList()
         val embedded = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-        val items = mutableListOf<Pair<String, () -> Unit>>()
-        items += (if (subsOff) "✔ " else "") + "Wyłączone" to { langManual = true; subsOff = true; externalSub = null; subView.setCues(emptyList())
-            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build() }
+        val transl = translatableEmbedded(embedded)
+        val out = ArrayList<SubEntry>()
+        out += SubEntry("Wyłączone", subsOff || (externalSub == null && embedded.none { it.isSelected })) {
+            langManual = true; subsOff = true; externalSub = null; embeddedTranslate = false; embSeq++; embJob?.cancel(); subView.setCues(emptyList())
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+        }
         embedded.forEachIndexed { i, g ->
             val f = g.mediaTrackGroup.getFormat(0)
             val sel = externalSub == null && !subsOff && g.isSelected
-            items += (if (sel) "✔ " else "") + "Wbudowane: " + (f.label ?: f.language?.let { StremioSubs.langName(it) } ?: "ścieżka ${i + 1}") to {
-                langManual = true; subsOff = false; externalSub = null; lines = emptyList()
-                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
-            }
+            out += SubEntry("Wbudowane: " + (f.label ?: f.language?.let { StremioSubs.langName(it) } ?: "ścieżka ${i + 1}"), sel && !embeddedTranslate) { pickEmbedded(g, false) }
+            if (g in transl) out += SubEntry(pl.iptv.tv.data.SubTranslate.OFFER_LABEL, sel && embeddedTranslate) { pickEmbedded(g, true) }
         }
         // numer w obrębie języka i wtyczki – kilka wersji tych samych napisów da się odróżnić
         val seen = HashMap<String, Int>()
-        pl.iptv.tv.data.StremioSubSearch.rank(addonSubs, Prefs.stremioSubLang).forEach { s ->
-            val k = s.lang.lowercase() + "|" + s.addon; val no = (seen[k] ?: 0) + 1; seen[k] = no
-            items += (if (externalSub?.url == s.url) "✔ " else "") + "${StremioSubs.langName(s.lang)}${if (no > 1) " ($no)" else ""}  ·  ${s.addon}" to { langManual = true; selectExternal(s) }
+        pl.iptv.tv.data.StremioSubSearch.rank(addonSubs, Prefs.stremioSubLang, reserved = transl.size).forEach { s ->
+            if (pl.iptv.tv.data.SubTranslate.isTranslated(s)) out += SubEntry(pl.iptv.tv.data.SubTranslate.OFFER_LABEL, externalSub?.url == s.url) { langManual = true; selectExternal(s) }
+            else {
+                val k = s.lang.lowercase() + "|" + s.addon; val no = (seen[k] ?: 0) + 1; seen[k] = no
+                out += SubEntry("${StremioSubs.langName(s.lang)}${if (no > 1) " ($no)" else ""}  ·  ${s.addon}", externalSub?.url == s.url) { langManual = true; selectExternal(s) }
+            }
         }
+        return out
+    }
+
+    private fun subtitlesMenu() {
+        val p = player ?: return
+        val items = mutableListOf<Pair<String, () -> Unit>>()
+        subEntries().forEach { e -> items += ((if (e.selected) "✔ " else "") + e.label) to e.action }
         items += SUBS_SEARCH_AGAIN to { I18n.makeToast(this, "Szukanie napisów…", Toast.LENGTH_SHORT).show()
             lifecycleScope.launch { runCatching { loadAddonSubs(fresh = true) }; if (!isFinishing) subtitlesMenu() }; Unit }
-        if (addonSubs.isEmpty() && embedded.isEmpty()) items += "Brak napisów (włącz wtyczkę napisów, np. OpenSubtitles)" to {}
+        if (addonSubs.isEmpty() && p.currentTracks.groups.none { it.type == C.TRACK_TYPE_TEXT }) items += "Brak napisów (włącz wtyczkę napisów, np. OpenSubtitles)" to {}
+        items += narrator.label() to { narrator.menu() }
         Dialogs.menu(this, "Napisy", items)
     }
 
@@ -1070,17 +1159,48 @@ class StremioPlayerActivity : AppCompatActivity() {
     fun usableSub(s: pl.iptv.tv.data.StremioSubtitle): Boolean = pl.iptv.tv.data.StremioSubSearch.usable(s)
     val SUB_LANG_MAX = 32
 
+    /** Film / odcinek, dla którego zapamiętywane jest przesunięcie napisów ([pl.iptv.tv.data.StremioSubDelay]). */
+    private fun delayKey() = videoId.ifBlank { metaId }
+
     /** Przesuwa napisy o [deltaMs] (dodatnie – później). */
-    fun changeDelay(deltaMs: Int) {
-        subDelayMs = (subDelayMs + deltaMs).coerceIn(-30_000, 30_000); Prefs.stremioSubDelay = subDelayMs
+    fun changeDelay(deltaMs: Int) = setDelay(subDelayMs + deltaMs)
+
+    /** (7.40) Przesunięcie napisów zapisywane dla tego filmu / odcinka (inne filmy zostają przy swoich wartościach); działa od razu. */
+    fun setDelay(ms: Int) {
+        subDelayMs = pl.iptv.tv.data.StremioSubDelay.clamp(ms.toLong())
+        pl.iptv.tv.data.StremioSubDelay.save(delayKey(), subDelayMs)
     }
 
-    private fun delayLabel() = String.format(java.util.Locale.US, "%+.2f s", subDelayMs / 1000f)
+    /**
+     * (7.40) Dopasowanie do dialogu jednym naciśnięciem (napisy z wtyczki): [next] – następna kwestia zaczyna się teraz (dialog już
+     * słychać, a napisu jeszcze nie ma), inaczej bieżąca kwestia zaczyna się teraz (napis pojawił się przed dialogiem). true – ustawiono.
+     */
+    fun snapDelay(next: Boolean): Boolean {
+        val p = player ?: return false
+        if (externalSub == null) return false
+        val d = pl.iptv.tv.data.StremioSubDelay.snap(lines, p.currentPosition, subDelayMs, next) ?: return false
+        setDelay(d)
+        return true
+    }
+
+    private fun delayLabel() = pl.iptv.tv.data.StremioSubDelay.label(subDelayMs)
 
     private fun delayMenu() = Dialogs.menuLive(this, "Opóźnienie napisów") {
-        listOf("Teraz: ${delayLabel()}  (+ napisy później, − wcześniej)" to {},
-            "+ ${DELAY_STEP} ms" to { changeDelay(DELAY_STEP) }, "− ${DELAY_STEP} ms" to { changeDelay(-DELAY_STEP) },
-            "+ 1 s" to { changeDelay(1000) }, "− 1 s" to { changeDelay(-1000) }, "Wyzeruj" to { changeDelay(-subDelayMs) })
+        val D = pl.iptv.tv.data.StremioSubDelay
+        buildList {
+            add("Teraz: ${delayLabel()}  (+ napisy później, − wcześniej)" to {})
+            if (externalSub != null && lines.isNotEmpty()) {
+                add("⏱ " + D.SNAP_NEXT to { snapDelay(true); Unit })
+                add("⏱ " + D.SNAP_CURRENT to { snapDelay(false); Unit })
+            }
+            for (s in D.STEPS) {
+                val l = if (s >= 1000) "${s / 1000} s" else "$s ms"
+                add("+ $l" to { changeDelay(s) }); add("− $l" to { changeDelay(-s) })
+            }
+            add("Wyzeruj" to { setDelay(0) })
+            add(D.SET_DEFAULT + " (teraz domyślne: ${D.label(Prefs.stremioSubDelay)})" to { D.setDefault(delayKey(), subDelayMs) })
+            if (externalSub == null && !subsOff) add(D.EMBEDDED_NOTE to {})
+        }
     }
 
     fun applySubStyle() {
@@ -1111,7 +1231,7 @@ class StremioPlayerActivity : AppCompatActivity() {
             (if (g.isSelected) "✔ " else "") + name to {
                 p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
             }
-        })
+        } + listOf(narrator.label() to { narrator.menu() }))
     }
 
     fun setAspect(i: Int) { Prefs.stremioAspect = i; playerView.resizeMode = ASPECTS[i].first }
@@ -1193,6 +1313,8 @@ class StremioPlayerActivity : AppCompatActivity() {
             else s.choices(audio.mapIndexed { i, g -> PortraitPlayerUi.trackName(g.mediaTrackGroup.getFormat(0), i) }, audio.indexOfFirst { it.isSelected }) { i ->
                 p?.let { PortraitPlayerUi.selectTrack(it, C.TRACK_TYPE_AUDIO, audio[i]) }; s.root.postDelayed({ if (s.isShowing) build() }, 300)
             }
+            s.section(AiNarrator.TITLE)
+            s.action(narrator.label()) { narrator.menu() }
         }
         build(); s.show(); return s
     }
@@ -1204,28 +1326,22 @@ class StremioPlayerActivity : AppCompatActivity() {
             s.clear()
             val p = player
             val text = p?.currentTracks?.groups.orEmpty().filter { it.type == C.TRACK_TYPE_TEXT }
-            val ext = addonSubs.sortedWith(compareBy({ !StremioDecoders.isPolishSubtitle(it.lang) }, { it.lang }))
             s.section("Napisy")
-            val off = subsOff || (externalSub == null && text.none { it.isSelected })
-            val labels = listOf("Wyłączone") + text.mapIndexed { i, g -> "Wbudowane: " + PortraitPlayerUi.trackName(g.mediaTrackGroup.getFormat(0), i) } + ext.map { "${StremioSubs.langName(it.lang)}  ·  ${it.addon}" }
-            val sel = when {
-                off -> 0
-                externalSub != null -> ext.indexOfFirst { it.url == externalSub?.url }.takeIf { it >= 0 }?.plus(1 + text.size) ?: 0
-                else -> text.indexOfFirst { it.isSelected }.plus(1)
-            }
-            s.choices(labels, sel) { i ->
-                langManual = true
-                when {
-                    i == 0 -> { subsOff = true; externalSub = null; subView.setCues(emptyList())
-                        p?.let { it.trackSelectionParameters = it.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build() } }
-                    i <= text.size -> { subsOff = false; externalSub = null; lines = emptyList(); p?.let { PortraitPlayerUi.selectTrack(it, C.TRACK_TYPE_TEXT, text[i - 1]) } }
-                    else -> selectExternal(ext[i - 1 - text.size])
-                }
+            // (7.40) ta sama lista co w menu na TV – z pozycjami „Przetłumacz na polski” pod angielskimi napisami
+            val entries = subEntries()
+            s.choices(entries.map { it.label.trim() }, entries.indexOfFirst { it.selected }.coerceAtLeast(0)) { i ->
+                entries.getOrNull(i)?.action?.invoke()
                 s.root.postDelayed({ if (s.isShowing) build() }, 300)
             }
+            s.section(AiNarrator.TITLE)
+            s.action(narrator.label()) { narrator.menu() }
             s.section(SUB_DELAY)
             s.slider(-PortraitPlayerUi.DELAY_RANGE_MS, PortraitPlayerUi.DELAY_RANGE_MS, 100, subDelayMs.coerceIn(-PortraitPlayerUi.DELAY_RANGE_MS, PortraitPlayerUi.DELAY_RANGE_MS),
                 { v -> String.format(java.util.Locale.US, "%+.1f s", v / 1000f).replace('.', ',') }) { changeDelay(it - subDelayMs) }
+            if (externalSub != null && lines.isNotEmpty()) {
+                s.action(pl.iptv.tv.data.StremioSubDelay.SNAP_NEXT, close = false) { snapDelay(true); build() }
+                s.action(pl.iptv.tv.data.StremioSubDelay.SNAP_CURRENT, close = false) { snapDelay(false); build() }
+            }
             s.section(SUB_COLOR)
             s.tiles(SUB_COLORS.map { it.second }, Prefs.stremioSubColor.coerceIn(SUB_COLORS.indices)) { Prefs.stremioSubColor = it; applySubStyle(); build() }
             s.section(SUB_SIZE)
@@ -1246,7 +1362,8 @@ class StremioPlayerActivity : AppCompatActivity() {
         if (type != "series") return
         nextVideo = StremioMetas.get(type, metaId)?.next(videoId)
         nextBtn.text = nextVideo?.let { "Następny odcinek · ${it.label.substringBefore(" – ")}" } ?: "Następny odcinek"
-        nextCard.text = nextVideo?.let { "⏭  Następny odcinek: ${it.label}   (OK)" }.orEmpty()
+        nextCard.text = nextVideo?.let { "Następny odcinek: ${it.label}   (OK)" }.orEmpty()
+        PlayerChrome.badgeIcon(nextCard, PlayerIcon.NEXT)
         updateNextButtonVisibility()
     }
 
@@ -1309,7 +1426,7 @@ class StremioPlayerActivity : AppCompatActivity() {
         if (nextLoading) return                      // (7.8) wielokrotne OK nie uruchamia kilku zapytań
         nextLoading = true
         saveProgress(push = true)
-        nextCard.text = "⏭  Wczytywanie: ${n.label}…"
+        nextCard.text = "Wczytywanie: ${n.label}…"
         lifecycleScope.launch {
             val prev = stream
             // bieżące źródło P2P (przez serwer torrent): następny odcinek też z P2P przez ten sam serwer
@@ -1589,9 +1706,10 @@ class StremioPlayerActivity : AppCompatActivity() {
     // ---------------- pilot ----------------
 
     private fun optionsMenu() = Dialogs.menu(this, "Opcje", buildList {
-        add("💬 Napisy" to { subtitlesMenu() }); add("⏱ Opóźnienie napisów (${delayLabel()})" to { delayMenu(); Unit })
-        add("Aa Styl napisów" to { styleMenu() }); add("🔊 Ścieżka dźwięku" to { audioMenu() }); add("⛶ Dopasowanie obrazu" to { aspectMenu(); Unit })
-        if (nextVideo != null) add("⏭ Następny odcinek" to { playNext() })
+        // (7.40) bez emoji przed pozycjami (kolorowe znaki systemu nie pasowały do motywu; menu LibVLC też ich nie ma)
+        add("Napisy" to { subtitlesMenu() }); add("Opóźnienie napisów (${delayLabel()})" to { delayMenu(); Unit })
+        add("Styl napisów" to { styleMenu() }); add("Ścieżka dźwięku" to { audioMenu() }); add(narrator.label() to { narrator.menu() }); add("Dopasowanie obrazu" to { aspectMenu(); Unit })
+        if (nextVideo != null) add("Następny odcinek" to { playNext() })
     })
 
     /** WSTECZ schował pasek – zwolnienie klawisza nie zamyka odtwarzacza. */

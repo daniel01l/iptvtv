@@ -162,7 +162,15 @@ object YtKeyless {
     suspend fun channel(url: String, force: Boolean = false): ChannelData = withContext(Dispatchers.IO) {
         val k = url.trim().removeSuffix("/")
         if (!force) synchronized(channelCache) { channelCache[k]?.takeIf { System.currentTimeMillis() - it.first < TTL }?.let { return@withContext it.second } }
-        val d = try { source.channel(k) } catch (e: Exception) { throw YtException(YtStreams.message(e)) }
+        val real = source === NewPipeSource
+        var failure: Exception? = null
+        var d = try { source.channel(k) } catch (e: Exception) { failure = e; ChannelData(id = channelId(k).orEmpty(), url = k) }
+        // (7.40) filmy ze strony kanału w języku STube (polskie tytuły, wiek filmu) – gdy się nie uda, zostają dane NewPipe
+        if (real) (d.id.takeIf { it.startsWith("UC") } ?: channelId(d.url) ?: channelId(k))?.let { id ->
+            val direct = YtSession.channelVideos(id).map { v -> v.copy(channel = v.channel.ifBlank { d.name }, channelUrl = v.channelUrl.ifBlank { d.url.ifBlank { k } }) }
+            if (direct.isNotEmpty()) d = d.copy(videos = direct)
+        }
+        failure?.let { e -> if (d.videos.isEmpty()) throw YtException(YtStreams.message(e)) }
         synchronized(channelCache) { if (channelCache.size > 40) channelCache.clear(); channelCache[k] = System.currentTimeMillis() to d }
         d
     }

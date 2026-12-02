@@ -226,6 +226,60 @@ object YtSession {
         return if (best.startsWith("//")) "https:$best" else best
     }
 
+    private val VIEWS = Regex("wyświetle|views|ogląda|watching|widz", RegexOption.IGNORE_CASE)
+    private val REL = Regex("""(\d+)\s*(\p{L}+)""")
+    private val REL_MARK = Regex("temu|ago", RegexOption.IGNORE_CASE)
+
+    /**
+     * Wiek filmu z tekstu YouTube („3 godziny temu”, „2 dni temu”, „Transmisja zakończona 5 godzin temu”, „2 weeks ago”) →
+     * przybliżona data publikacji ISO 8601 (teraz − wiek; tydzień = 7 dni, miesiąc = 30, rok = 365) – podpis kafelka liczy z niej
+     * godziny / dni ([pl.iptv.tv.ui.STubeScreen.ago]). Tekst bez wieku (liczba wyświetleń, zapowiedź premiery) – pusty.
+     */
+    fun relativeToIso(s: String, now: Long = System.currentTimeMillis()): String {
+        if (s.isBlank() || !REL_MARK.containsMatchIn(s)) return ""
+        for (m in REL.findAll(s)) {
+            val n = m.groupValues[1].toLongOrNull() ?: continue
+            val u = m.groupValues[2].lowercase()
+            val unitMs = when {
+                u.startsWith("sek") || u.startsWith("sec") -> 1_000L
+                u.startsWith("min") -> 60_000L
+                u.startsWith("godz") || u.startsWith("hour") || u == "hr" || u == "hrs" -> 3_600_000L
+                u.startsWith("dzie") || u.startsWith("dni") || u.startsWith("day") -> 86_400_000L
+                u.startsWith("tydz") || u.startsWith("tyg") || u.startsWith("week") -> 7 * 86_400_000L
+                u.startsWith("mies") || u.startsWith("month") -> 30 * 86_400_000L
+                u == "rok" || u.startsWith("lat") || u.startsWith("year") -> 365 * 86_400_000L
+                else -> continue
+            }
+            // zapas 1 s – zaokrąglenie w dół daje z powrotem tę samą liczbę jednostek
+            return java.time.Instant.ofEpochMilli(now - n * unitMs - 1_000L).toString()
+        }
+        return ""
+    }
+
+    /** Parametr zakładki „Wideo” kanału (najnowsze filmy). */
+    const val CHANNEL_VIDEOS = "EgZ2aWRlb3PyBgQKAjoA"
+
+    /**
+     * Najnowsze filmy kanału [channelId] (UC…) prosto ze strony kanału w języku / regionie STube – tytuły w tłumaczeniu YouTube
+     * (po polsku jak w „Dla Ciebie”), z wiekiem filmu; z połączoną sesją – jako zalogowany, bez niej – anonimowo. Błąd / pusto –
+     * pusta lista (wywołujący zostaje przy danych NewPipe); nie zmienia stanu sesji.
+     */
+    suspend fun channelVideos(channelId: String): List<YtVideo> = withContext(Dispatchers.IO) {
+        if (!channelId.startsWith("UC")) return@withContext emptyList()
+        runCatching {
+            val body = JSONObject().put("context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", CLIENT_VERSION)
+                .put("hl", StubeLocale.hl).put("gl", StubeLocale.gl))).put("browseId", channelId).put("params", CHANNEL_VIDEOS)
+            val rb = Request.Builder().url("$base/youtubei/v1/browse?prettyPrint=false")
+                .header("X-Origin", ORIGIN).header("Origin", ORIGIN).header("Referer", "$ORIGIN/")
+                .header("X-Youtube-Client-Name", "1").header("X-Youtube-Client-Version", CLIENT_VERSION)
+                .header("User-Agent", USER_AGENT).header("Accept-Language", StubeLocale.acceptLanguage)
+            if (connected && !expired) rb.header("Cookie", cookie).header("Authorization", authHeader(sapisid)).header("X-Goog-AuthUser", "0")
+            client.newCall(rb.post(body.toString().toRequestBody("application/json".toMediaType())).build()).execute().use { r ->
+                if (!r.isSuccessful) emptyList() else parse(JSONObject(r.body?.string().orEmpty())).videos
+            }
+        }.getOrDefault(emptyList())
+    }
+
     /** „1:02:03” / „12:34” → ISO 8601; inny tekst – pusty. */
     fun clockToIso(s: String): String {
         val m = CLOCK.find(s.trim()) ?: return ""
@@ -241,7 +295,7 @@ object YtSession {
         val live = r.toString().let { it.contains("BADGE_STYLE_TYPE_LIVE_NOW") || it.contains("\"style\":\"LIVE\"") }
         val dur = if (live) "P0D" else clockToIso(text(r.optJSONObject("lengthText")))
         val avatar = bestThumb(r.optJSONObject("channelThumbnailSupportedRenderers")?.optJSONObject("channelThumbnailWithLinkRenderer")?.optJSONObject("thumbnail"))
-        return YtVideo(id, title, text(owner), bestThumb(r.optJSONObject("thumbnail")).ifBlank { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }, "", dur,
+        return YtVideo(id, title, text(owner), bestThumb(r.optJSONObject("thumbnail")).ifBlank { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }, relativeToIso(text(r.optJSONObject("publishedTimeText"))), dur,
             channelThumb = avatar, channelUrl = if (chId.startsWith("UC")) YtKeyless.channelUrl(chId) else "")
     }
 
@@ -284,11 +338,16 @@ object YtSession {
         val image = findImage(r.optJSONObject("contentImage"))
         if (type.contains("VIDEO")) {
             val rows = meta?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")?.optJSONArray("metadataRows")
-            val channel = text(rows?.optJSONObject(0)?.optJSONArray("metadataParts")?.optJSONObject(0)?.optJSONObject("text"))
+            // części metadanych: kanał (pierwsza część niebędąca liczbą wyświetleń ani wiekiem – na stronie kanału brak) i wiek („3 dni temu”)
+            val parts = ArrayList<String>()
+            if (rows != null) for (i in 0 until rows.length()) rows.optJSONObject(i)?.optJSONArray("metadataParts")?.let { a ->
+                for (j in 0 until a.length()) text(a.optJSONObject(j)?.optJSONObject("text")).takeIf { it.isNotBlank() }?.let(parts::add) }
+            val published = parts.firstNotNullOfOrNull { relativeToIso(it).ifBlank { null } }.orEmpty()
+            val channel = parts.firstOrNull()?.takeIf { relativeToIso(it).isBlank() && !VIEWS.containsMatchIn(it) }.orEmpty()
             val raw = r.optJSONObject("contentImage")?.toString().orEmpty()
             val live = raw.contains("LIVE", false) && findClock(r.optJSONObject("contentImage")) == null
             val dur = if (live) "P0D" else findClock(r.optJSONObject("contentImage"))?.let(::clockToIso).orEmpty()
-            videos.putIfAbsent(id, YtVideo(id, title, channel, image.ifBlank { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }, "", dur))
+            videos.putIfAbsent(id, YtVideo(id, title, channel, image.ifBlank { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }, published, dur))
         } else if (type.contains("PLAYLIST") || type.contains("ALBUM") || type.contains("PODCAST") || id.startsWith("RD") || id.startsWith("PL")) {
             lists.putIfAbsent(id, YtPlaylist(id, title, image))
         }

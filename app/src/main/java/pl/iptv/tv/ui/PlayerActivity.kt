@@ -518,13 +518,17 @@ class PlayerActivity : BaseActivity() {
         val handOff = engines.vlcActive && !isFinishing && !isChangingConfigurations && !isCatchup && pl.iptv.tv.IptvApp.isForeground &&
             !BaseActivity.topPausesLiveTv && !CastHub.casting
         val bgChannel = list.getOrNull(pos)
-        engines.releaseAll()
-        if (handOff && bgChannel != null && !pl.iptv.tv.data.Parental.needsPin(bgChannel)) runCatching {
-            Playback.play(this, bgChannel, bgChannel.url)
-            BaseActivity.topScreen?.get()?.refreshLiveVideo()
-            vlcHandOffs++
-        }
+        // (7.40) kanał zostaje na LibVLC (sam dźwięk w tle) – bez przejścia na Media3, które było słychać jako zmianę głośności i
+        // krótką przerwę; po powrocie ten sam strumień odzyskuje obraz. Gdy się nie da – zwolnienie jak dotąd.
+        val kept = handOff && bgChannel != null && !pl.iptv.tv.data.Parental.needsPin(bgChannel) && engines.keepInBackground()
+        if (kept) vlcHandOffs++ else engines.releaseAll()
         player = null
+    }
+
+    override fun onDestroy() {
+        // ekran odtwarzacza zamykany (także pod menu): LibVLC grający w tle zwolniony razem z nim
+        engines.releaseAll()
+        super.onDestroy()
     }
 
     /** (7.39) Ile razy kanał z LibVLC przeszedł do odtwarzacza w tle przy wyjściu do menu (diagnostyka / testy). */
@@ -732,11 +736,13 @@ class PlayerActivity : BaseActivity() {
 
     private fun seekHint() {
         val t = playerView.findViewById<TextView>(R.id.ctlHint) ?: return
-        if (seekAcc == 0L) { t.text = HINT; return }
+        if (seekAcc == 0L) { t.text = HINT; PlayerChrome.badgeIcon(t, null); return }
         val sec = kotlin.math.abs(seekAcc) / 1000
         // przesunięcie i godzina, w którą trafi przewijanie (np. „⏩ +1:30 → 20:47”)
         val target = catchStart - Prefs.cuPadBefore * 60_000L + ((player?.currentPosition ?: 0L) + seekAcc).coerceAtLeast(0)
-        t.text = (if (seekAcc > 0) "⏩ +" else "⏪ −") + "%d:%02d".format(sec / 60, sec % 60) + "  →  " + Fmt.time(target)
+        // (7.40) ikona przewijania rysowana w kolorze motywu (dawniej emoji ⏩ / ⏪)
+        t.text = (if (seekAcc > 0) "+" else "−") + "%d:%02d".format(sec / 60, sec % 60) + "  →  " + Fmt.time(target)
+        PlayerChrome.badgeIcon(t, if (seekAcc > 0) PlayerIcon.FWD else PlayerIcon.REW)
     }
 
     /** Przytrzymany ◄ ►: coraz większy krok (1× → 2× → 4× → 8×) – szybkie przewijanie długiej audycji pilotem. */
@@ -1095,7 +1101,7 @@ class PlayerActivity : BaseActivity() {
     private fun describe(p: Programme): String {
         val next = panelChannel?.let { Repository.nextEpisodeIfReady(it, p) }
         return "${Fmt.time(p.start)}–${Fmt.time(p.end)}  ${p.fullTitle}" +
-            (if (next != null) "\n⏭ Następny: ${ProgrammeActions.whenText(next.channel, next.programme)}" else "") +
+            (if (next != null) "\n▸ Następny: ${ProgrammeActions.whenText(next.channel, next.programme)}" else "") +
             (if (p.desc.isNotBlank()) "\n${p.desc}" else "")
     }
 
@@ -1289,7 +1295,7 @@ class PlayerActivity : BaseActivity() {
         infoProgress.show(if (p.isNow(now)) p else null, now)
         val next = Repository.nextEpisodeIfReady(ch, p)
         infoDesc.text = p.desc.ifBlank { "Brak opisu." } +
-            (if (next != null) "\n⏭ Następny odcinek: ${ProgrammeActions.whenText(next.channel, next.programme)}" else "")
+            (if (next != null) "\n▸ Następny odcinek: ${ProgrammeActions.whenText(next.channel, next.programme)}" else "")
     }
 
     private fun onInfoProgramme(p: Programme) = programmeClicked(list[pos], p) { infoProgAdapter.notifyDataSetChanged() }

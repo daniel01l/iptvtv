@@ -387,7 +387,9 @@ class StremioTest {
         assertEquals("pol", p.externalSub!!.lang)
         assertTrue(p.addonSubs.isNotEmpty())
         p.changeDelay(StremioPlayerActivity.DELAY_STEP); p.changeDelay(StremioPlayerActivity.DELAY_STEP)
-        assertEquals(500, p.subDelayMs); assertEquals(500, Prefs.stremioSubDelay)
+        // (7.40) przesunięcie zapamiętane dla tego filmu / odcinka; wartość domyślna innych filmów bez zmian
+        assertEquals(500, p.subDelayMs); assertEquals(0, Prefs.stremioSubDelay); assertEquals(500, pl.iptv.tv.data.StremioSubDelay.load(p.videoId))
+        p.setDelay(0)
         p.setAspect(2); assertEquals(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM, p.playerView.resizeMode)
         // następny odcinek: ta sama wtyczka, ta sama grupa (1080p)
         waitFor { paths.any { it.startsWith("/m/meta/series/tt2") } }

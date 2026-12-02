@@ -159,7 +159,14 @@ class YtPlayerExtrasTest {
         collect(a.window.decorView)
         val labels = texts.map { it.text.toString() }
         // 7.0: podpisy bez emoji – ikony rysowane ([PlayerIcon])
-        assertTrue(labels.toString(), labels.contains("2.0×") && labels.contains("Film / Dialogi") && labels.contains("Rozdziały"))
+        // (7.40) prędkość, jakość, dźwięk i napisy w jednym kafelku „Opcje wideo” – wartości w wierszach okna
+        assertTrue(labels.toString(), labels.contains(YtPlayerActivity.V2_OPTIONS) && labels.contains("Rozdziały") && !labels.contains("2.0×"))
+        a.videoOptions(); assertTrue(a.videoOptionsShown)
+        val rows = mutableListOf<String>()
+        fun rowTexts(v: View) { if (v is TextView) rows += v.text.toString(); if (v is ViewGroup) (0 until v.childCount).forEach { rowTexts(v.getChildAt(it)) } }
+        a.stage.optionRows.forEach(::rowTexts)
+        assertTrue(rows.toString(), rows.containsAll(listOf("Prędkość odtwarzania", "2.0×", "Dźwięk – korektor", "Film / Dialogi")))
+        a.stage.closeOptions(); assertFalse(a.videoOptionsShown)
         assertEquals(View.VISIBLE, texts.first { it.text == "Rozdziały" }.visibility)
     }
 

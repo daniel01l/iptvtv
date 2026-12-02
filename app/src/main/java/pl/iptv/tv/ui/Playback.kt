@@ -1215,6 +1215,7 @@ object Playback {
     }
 
     fun play(c: Context, ch: Channel, streamUrl: String, force: Boolean = false, mime: String? = null): Boolean {
+        EngineController.stopBackground()      // (7.40) nigdy dwa strumienie naraz: LibVLC grający w tle pod menu ustępuje
         // inny kanał niż dobierany w tle – dobór przerwany (odtwarzacz testowy zwolniony)
         ChannelEngineOptimizer.cancelUnless(streamUrl)
         // (7.20) profil tego kanału w jednym źródle ustawień (okno silnika, Ustawienia, przebudowa w locie)
@@ -1475,6 +1476,7 @@ object Playback {
      * urządzenia), z zapamiętanym kanałem do [resumeAfterApp].
      */
     fun suspendForApp() {
+        EngineController.stopBackground()      // (7.40) kanał z LibVLC grający w tle pod menu – też wstrzymany (STube, Stremio, pulpit)
         val ch = lastChannel; val u = url
         if (player != null && ch != null && u != null) suspended = Triple(ch, u, lastMime)
         if (player != null) stop()
@@ -1498,6 +1500,7 @@ object Playback {
 
     /** Całkowite zatrzymanie: odtwarzacz, dekodery, wątki ładowania i połączenia zwolnione (zmiana silnika, wyjście). */
     fun stop() {
+        EngineController.stopBackground()      // (7.40) koniec Live TV (wyjście z aplikacji, blokada) kończy też LibVLC w tle
         ChannelEngineOptimizer.cancel()
         main.removeCallbacks(startCheck)
         closeStats(); stats = null

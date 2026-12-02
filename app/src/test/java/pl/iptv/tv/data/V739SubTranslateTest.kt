@@ -51,16 +51,24 @@ class V739SubTranslateTest {
     private fun sub(id: String, lang: String, addon: String = "OpenSubtitles") = StremioSubtitle(id, "https://subs.example/$id.srt", lang, addon)
     private fun line(i: Int, text: String) = StremioSubs.Line(i * 1000L, i * 1000L + 900, text)
 
-    @Test fun translationOfferedOnlyWithoutPolishSubtitles() {
+    /** (7.40) Propozycja tłumaczenia stoi bezpośrednio pod angielskimi napisami – także gdy są polskie; razem najwyżej 3. */
+    @Test fun translationOfferedUnderEnglishSubtitles() {
         val en = listOf(sub("e1", "eng"), sub("e2", "English"), sub("d1", "ger"))
         val ranked = StremioSubSearch.rank(en)
-        assertEquals(listOf(T.LANG, T.LANG, "eng", "English", "ger"), ranked.map { it.lang })
-        assertTrue(T.isTranslated(ranked[0])); assertEquals("https://subs.example/e1.srt", T.sourceUrl(ranked[0]))
-        assertEquals(T.LABEL, StremioSubs.langName(ranked[0].lang))
+        assertEquals(listOf("eng", T.LANG, "English", T.LANG, "ger"), ranked.map { it.lang })
+        assertTrue(T.isTranslated(ranked[1])); assertEquals("https://subs.example/e1.srt", T.sourceUrl(ranked[1]))
+        assertEquals("https://subs.example/e2.srt", T.sourceUrl(ranked[3]))
+        assertEquals(T.LABEL, StremioSubs.langName(ranked[1].lang))
         // ponowne ułożenie nie dubluje pozycji
         assertEquals(5, StremioSubSearch.rank(ranked).size)
-        // są polskie napisy – bez tłumaczenia; wyłączone w Ustawieniach – też
-        assertTrue(StremioSubSearch.rank(en + sub("p1", "pol")).none { T.isTranslated(it) })
+        // są polskie napisy – polskie pierwsze, tłumaczenie nadal pod angielskimi
+        assertEquals(listOf("pol", "eng", T.LANG, "English", T.LANG, "ger"), StremioSubSearch.rank(en + sub("p1", "pol")).map { it.lang })
+        // najwyżej 3 propozycje; napisy wbudowane w plik (reserved) mają pierwszeństwo i zmniejszają pulę
+        val many = (1..5).map { sub("m$it", "eng") }
+        assertEquals(T.MAX_OFFERS, StremioSubSearch.rank(many).count { T.isTranslated(it) })
+        assertEquals(listOf("eng", T.LANG, "eng", "eng"), StremioSubSearch.rank(many.take(3), reserved = 2).map { it.lang })
+        assertTrue(StremioSubSearch.rank(many, reserved = 3).none { T.isTranslated(it) })
+        // wyłączone w Ustawieniach – bez propozycji
         Prefs.stremioSubTranslate = false
         assertTrue(StremioSubSearch.rank(en).none { T.isTranslated(it) })
         // automat nie bierze tłumaczenia za polskie ani angielskie napisy

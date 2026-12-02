@@ -142,7 +142,7 @@ class STubeLibraryTest {
         val now = java.time.Instant.parse("2026-11-16T12:00:00Z").toEpochMilli()
         assertEquals("30 min temu", STubeScreen.ago("2026-11-16T11:30:00Z", now))
         assertEquals("3 godz. temu", STubeScreen.ago("2026-11-16T09:00:00Z", now))
-        assertEquals("wczoraj", STubeScreen.ago("2026-11-15T09:00:00Z", now))
+        assertEquals("1 dzień temu", STubeScreen.ago("2026-11-15T09:00:00Z", now))
         assertEquals("5 dni temu", STubeScreen.ago("2026-11-11T12:00:00Z", now))
         assertEquals("rok temu", STubeScreen.ago("2025-10-01T12:00:00Z", now))
         assertEquals("2 lata temu", STubeScreen.ago("2024-10-01T12:00:00Z", now))

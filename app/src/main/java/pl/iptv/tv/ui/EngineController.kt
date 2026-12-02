@@ -200,7 +200,41 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
     @Volatile private var generation = 0
     private val lock = Any()
 
+    /** (7.40) Kanał gra w tle pod menu: obraz odpięty, dźwięk idzie dalej ([toBackground] / [toForeground]). */
+    var background = false; private set
+    /** Liczba powrotów z tła bez ponownego startu strumienia (testy, diagnostyka). */
+    var resumedFromBackground = 0; private set
+
+    /**
+     * (7.40) Ekran odtwarzacza schowany pod menu (Ustawienia, Program TV, menu ikon): ten sam odtwarzacz LibVLC gra dalej – widok
+     * obrazu odpięty i ścieżka obrazu wyłączona (bez dekodowania), dźwięk bez przerwy i bez zmiany silnika. Dawniej (7.39) kanał
+     * przechodził wtedy na Media3 – słychać było inną głośność i chwilę przerwy. false – nic nie gra.
+     */
+    fun toBackground(): Boolean {
+        val p = player ?: return false
+        if (background) return true
+        synchronized(lock) { runCatching { p.setVideoTrackEnabled(false) }; runCatching { p.detachViews() } }
+        background = true
+        return true
+    }
+
+    /** Powrót na ekran odtwarzacza: widok obrazu podpięty z powrotem, ścieżka obrazu włączona (dźwięk nieprzerwany). */
+    fun toForeground() {
+        if (!background) return
+        background = false
+        val p = player ?: return; val lay = layout ?: return
+        synchronized(lock) { runCatching { p.attachViews(lay, null, false, false) }; runCatching { p.setVideoTrackEnabled(true) } }
+    }
+
     override fun start(ch: Channel, url: String, cfg: EffectivePlaybackConfig) {
+        // (7.40) powrót z tła na ten sam kanał: strumień już gra – tylko obraz z powrotem, bez ponownego łączenia
+        if (background && !internalStart) {
+            toForeground()
+            if (playingUrl == url && last?.first?.key == ch.key && libHw == cfg.hwDecoder && runCatching { player?.isPlaying == true }.getOrDefault(false)) {
+                last = Triple(ch, url, cfg); resumedFromBackground++
+                return
+            }
+        }
         main.removeCallbacks(reconnect)
         if (last?.first?.key != ch.key || last?.second != url) reconnects = 0
         last = Triple(ch, url, cfg); fpsReported = false
@@ -237,6 +271,7 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
                         mp.media = m; m.release()
                         mp.setAudioDelay(cfg.audioDelayMs * 1000L)
                         mp.play()
+                        if (background) runCatching { mp.setVideoTrackEnabled(false) }      // w tle – nadal sam dźwięk
                     } catch (t: Throwable) {
                         android.util.Log.w(TAG, "LibVLC start: ${t.javaClass.simpleName}: ${t.message}")
                         main.post { if (gen == generation) { release(); onFailure?.invoke(t.message ?: t.javaClass.simpleName) } }
@@ -261,7 +296,9 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
         }
     }
 
-    private val reconnect = Runnable { last?.let { (c, u, cfg) -> if (player != null) start(c, u, cfg) } }
+    /** Ponowne połączenie po błędzie strumienia – także w tle (bez przywracania obrazu: ekran odtwarzacza jest schowany). */
+    private var internalStart = false
+    private val reconnect = Runnable { last?.let { (c, u, cfg) -> if (player != null) { internalStart = true; try { start(c, u, cfg) } finally { internalStart = false } } } }
 
     override fun audioTracks(): List<EngineTrack> {
         val p = player ?: return emptyList(); val cur = p.audioTrack
@@ -277,7 +314,7 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
 
     /** Zatrzymanie, odpięcie i zwolnienie odtwarzacza i widoku (instancja LibVLC zostaje do [releaseNative]). */
     override fun release() { synchronized(lock) {
-        generation++
+        generation++; background = false
         main.removeCallbacks(reconnect)
         player?.let { p -> runCatching { p.setEventListener(null) }; runCatching { p.stop() }; runCatching { p.detachViews() }; runCatching { p.release() } }
         player = null
@@ -366,8 +403,31 @@ class EngineController(private val a: Activity, private val videoView: () -> Vie
         current = kind
     }
 
-    fun releaseVlc() { vlc?.release(); vlc = null }
+    fun releaseVlc() { vlc?.release(); vlc = null; if (backgroundOwner?.get() === this) backgroundOwner = null }
 
     /** Wyjście z odtwarzacza / koniec: LibVLC zwolniony (Media3 – zarządza nim [Playback], jak dotąd). */
     fun releaseAll() { releaseVlc(); if (current == PlayerKind.LIBVLC) { current = PlayerKind.MEDIA3; videoView().visibility = View.VISIBLE } }
+
+    /**
+     * (7.40) Kanał z LibVLC zostaje w tle pod menu (ten sam silnik, sam dźwięk – [LibVlcEngine.toBackground]); true – gra w tle.
+     * Tło kończy [stopBackground] (start innego odtwarzania Live TV, STube / Stremio, wyjście z aplikacji) albo powrót na ekran
+     * odtwarzacza (`start` tego samego kanału przywraca obraz).
+     */
+    fun keepInBackground(): Boolean {
+        if (!vlcActive || vlc?.toBackground() != true) return false
+        backgroundOwner = java.lang.ref.WeakReference(this)
+        return true
+    }
+
+    companion object {
+        /** Kontroler, którego LibVLC gra teraz w tle (najwyżej jeden). */
+        @Volatile private var backgroundOwner: java.lang.ref.WeakReference<EngineController>? = null
+        val backgroundActive: Boolean get() = backgroundOwner?.get()?.vlc?.background == true
+
+        /** Koniec gry w tle: LibVLC zwolniony (inny dźwięk ma pierwszeństwo – nigdy dwa strumienie naraz). */
+        fun stopBackground() {
+            val c = backgroundOwner?.get(); backgroundOwner = null
+            if (c != null && c.vlc?.background == true) c.releaseAll()
+        }
+    }
 }

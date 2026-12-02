@@ -38,17 +38,14 @@ class YtPlaybackService : MediaSessionService() {
         fun videoOf(b: Bundle) = YtVideo(b.getString(ARG_ID).orEmpty(), b.getString(ARG_TITLE).orEmpty(), b.getString(ARG_CHANNEL).orEmpty(), b.getString(ARG_THUMB).orEmpty())
         private val COMMANDS = listOf(CMD_LOAD, CMD_BACKGROUND, CMD_STOP)
         private val NAV_COMMANDS = setOf(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_STOP)
-    }
 
-    private var session: MediaSession? = null
-
-    override fun onCreate() {
-        super.onCreate()
-        val exo = YtEngine.ensurePlayer(this)
-        // tytuł, kanał i miniatura w powiadomieniu / kontrolerach (źródło strumienia nie niesie metadanych)
-        val forwarding = object : ForwardingPlayer(exo) {
+        /**
+         * Odtwarzacz dla sesji multimediów (powiadomienie, ekran blokady, (7.40) Android Auto – [DiPtvAutoMediaService]) na silniku
+         * [exo]: tytuł, kanał i miniatura z [YtEngine.metadata] (źródło strumienia nie niesie metadanych), ⏭ – następny materiał
+         * (kolejka / propozycje), ⏮ – od początku, stop – koniec odtwarzania.
+         */
+        fun sessionPlayer(exo: androidx.media3.exoplayer.ExoPlayer): Player = object : ForwardingPlayer(exo) {
             override fun getMediaMetadata() = YtEngine.metadata()
-            // (7.5) powiadomienie / ekran blokady: ⏭ – następny materiał (kolejka / propozycje), ⏮ – od początku
             override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
                 .addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_STOP).build()
             override fun isCommandAvailable(command: Int) = command in NAV_COMMANDS || super.isCommandAvailable(command)
@@ -58,6 +55,13 @@ class YtPlaybackService : MediaSessionService() {
             override fun seekToPreviousMediaItem() = exo.seekTo(0)
             override fun stop() = YtEngine.stop()
         }
+    }
+
+    private var session: MediaSession? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val forwarding = sessionPlayer(YtEngine.ensurePlayer(this))
         val open = PendingIntent.getActivity(this, 0,
             Intent(this, YtPlayerActivity::class.java).putExtra(YtPlayerActivity.EXTRA_RESUME_CURRENT, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
