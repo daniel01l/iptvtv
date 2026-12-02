@@ -75,6 +75,8 @@ class YtPlayerActivity : AppCompatActivity() {
         const val DOUBLE_TAP_SIDE = 0.4f
         const val SAVE_EVERY_MS = YtEngine.SAVE_EVERY_MS
         const val START_TIMEOUT_MS = YtEngine.START_TIMEOUT_MS
+        /** (7.39) Przycisk i zakładka panelu: filmy kanału bieżącego filmu od najnowszych, z oznaczeniem obejrzanych. */
+        const val MORE_FROM_CHANNEL = "Więcej z kanału"
         const val TAB_RELATED = 0; const val TAB_QUEUE = 1; const val TAB_CHANNEL = 2; const val TAB_SIMILAR = 3
         /** Najwięcej kafelków na półce muzycznej; odliczanie autoodtwarzania po końcu filmu. */
         const val SHELF_MAX = 12; const val AUTOPLAY_MS = 8_000L
@@ -121,6 +123,8 @@ class YtPlayerActivity : AppCompatActivity() {
     private lateinit var eqBtn: TextView
     private lateinit var chaptersBtn: TextView
     private lateinit var queueBtn: TextView
+    /** (7.39) „Więcej z kanału” – filmy twórcy od najnowszych (nie przy piosenkach). */
+    private lateinit var channelBtn: TextView
     private lateinit var pipBtn: TextView
     private lateinit var audioOnlyBtn: TextView
     private lateinit var musicBtn: TextView
@@ -141,7 +145,13 @@ class YtPlayerActivity : AppCompatActivity() {
     val chapters: List<YtChapter> get() = current?.chapters.orEmpty()
     val related: List<YtVideo> get() = current?.related.orEmpty()
     /** Propozycje po utworze: bez składanek i wideo z kilkunastoma piosenkami, bez ostatnio słuchanych, wielu wykonawców ([pl.iptv.tv.data.StubeMixes.suggest]). */
-    val suggestions: List<YtVideo> get() = pl.iptv.tv.data.StubeMixes.suggest(related, videoId, titleView.text.toString(), current?.channel?.ifBlank { null } ?: video.channel, YtEngine.recentIds, pl.iptv.tv.data.StubeTaste.current())
+    val suggestions: List<YtVideo> get() {
+        // (7.39) zwykły film twórcy: pierwsza propozycja = kolejny nowszy film tego kanału, dalej filmy (nie piosenki); piosenka – piosenki
+        val song = current?.let { YtEngine.isSong(video, it) }
+        val base = pl.iptv.tv.data.StubeMixes.suggest(related, videoId, titleView.text.toString(), current?.channel?.ifBlank { null } ?: video.channel, YtEngine.recentIds, pl.iptv.tv.data.StubeTaste.current(), song)
+        val next = if (song == false && YtEngine.video?.id == videoId) YtEngine.channelNext?.takeIf { it.id != videoId } else null
+        return if (next == null) base else listOf(next) + base.filter { it.id != next.id }
+    }
     /** Dane bieżącego filmu (gdy silnik gra film tego ekranu). */
     private val current: YtPlayable? get() = YtEngine.playable?.takeIf { YtEngine.video?.id == videoId }
     private val live get() = current is YtPlayable.Live
@@ -273,6 +283,7 @@ class YtPlayerActivity : AppCompatActivity() {
         eqBtn = barButton(PlayerIcon.EQ, "Dźwięk") { eqPanel() }
         chaptersBtn = barButton(PlayerIcon.CHAPTERS, "Rozdziały") { chaptersMenu() }.apply { visibility = View.GONE }
         queueBtn = barButton(PlayerIcon.QUEUE, "Następne") { openPanel(TAB_RELATED) }
+        channelBtn = barButton(PlayerIcon.TVSET, MORE_FROM_CHANNEL) { openPanel(TAB_CHANNEL) }.apply { visibility = View.GONE }
         autoplayBtn = barButton(PlayerIcon.AUTOPLAY, "") { toggleAutoplay() }
         pipBtn = barButton(PlayerIcon.PIP, "Okno") { enterPip() }
         CastHub.bind(barButton(PlayerIcon.CAST, "Przesyłaj") { castClick() })      // (7.25) tylko przy urządzeniach w pobliżu
@@ -339,6 +350,7 @@ class YtPlayerActivity : AppCompatActivity() {
         super.onStart()
         active = java.lang.ref.WeakReference(this)
         uiStarted = true
+        YtEngine.onChannelNext = { if (!isFinishing && uiStarted) { updateButtons(); panel?.takeIf { it.isOpen && it.tab == TAB_RELATED && it.entries.isEmpty() }?.reload() } }
         YtEngine.listeners += engineListener
         followEngine()      // (7.23) kolejka mogła przejść dalej w tle (zablokowany telefon) – ekran na faktycznie grany utwór
         CastHub.attach(this, CastHub.Kind.STUBE, castLocal)       // (7.25) urządzenia w pobliżu
@@ -381,6 +393,7 @@ class YtPlayerActivity : AppCompatActivity() {
         uiStarted = false
         handler.removeCallbacks(upNextTick); upNextLabel.hide()
         hiddenWhilePlaying = YtEngine.video != null
+        YtEngine.onChannelNext = null
         CastHub.detach(this)
         YtEngine.listeners -= engineListener
         disconnect()
@@ -637,6 +650,7 @@ class YtPlayerActivity : AppCompatActivity() {
         queueBtn.text = "Następne" + StubeQueue.cached.size.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
         autoplayBtn.text = autoplayLabel()
         pipBtn.visibility = if (pipSupported && !YtEngine.audioOnly) View.VISIBLE else View.GONE
+        channelBtn.visibility = if (channelAvailable) View.VISIBLE else View.GONE
         audioOnlyBtn.text = if (YtEngine.audioOnly) "Obraz" else "Tylko dźwięk"
         if (v2c != null) { v2Buttons(); refreshPortraitActions() }
         updateUpNext()
@@ -1342,6 +1356,7 @@ class YtPlayerActivity : AppCompatActivity() {
             if (!Tutorial.isTv(this@YtPlayerActivity)) add(YtMusicStage.Opt(PlayerIcon.AUDIO_ONLY, "Tylko dźwięk", if (YtEngine.audioOnly) "wł." else "wył.") { toggleAudioOnly() })
             if (pipSupported && !YtEngine.audioOnly) add(YtMusicStage.Opt(PlayerIcon.PIP, "Obraz w obrazie") { enterPip() })
             add(YtMusicStage.Opt(PlayerIcon.QUEUE, "Propozycje i kolejka") { openPanel(TAB_RELATED) })
+            if (channelAvailable) add(YtMusicStage.Opt(PlayerIcon.TVSET, MORE_FROM_CHANNEL) { openPanel(TAB_CHANNEL) })
             add(YtMusicStage.Opt(PlayerIcon.INFO, "SponsorBlock", if (Prefs.sbEnabled) "wł." else "wył.") {
                 Prefs.sbEnabled = !Prefs.sbEnabled
                 toast("SponsorBlock " + if (Prefs.sbEnabled) "włączony (od następnego filmu)" else "wyłączony (od następnego filmu)")
@@ -1366,6 +1381,7 @@ class YtPlayerActivity : AppCompatActivity() {
             if (chapters.isNotEmpty()) add("☰ Rozdziały (${chapters.size})" to { chaptersMenu() })
             if (!live) add(if (stageShown) "🎬 Teledysk (wideo)" to { setMusicView(false) } else "🎵 Widok muzyczny" to { setMusicView(true) })
             add("📋 Propozycje i kolejka" to { openPanel(TAB_RELATED) })
+            if (channelAvailable) add("📺 " + MORE_FROM_CHANNEL to { openPanel(TAB_CHANNEL) })
             add("🔁 " + autoplayLabel() to { toggleAutoplay() })
             if (pipSupported) add("⧉ Obraz w obrazie (PiP)" to { enterPip(); Unit })
             add("📺 Wygaszacz teraz" to { showAmbient() })
@@ -1399,11 +1415,33 @@ class YtPlayerActivity : AppCompatActivity() {
                 }
             },
             // bogatsze propozycje: więcej od tego twórcy i z powiązanej kategorii (gatunek muzyczny / słowa tytułu)
-            SidePanel.Tab("▶ Z tego kanału", "Brak innych filmów tego kanału") { moreLike(channelQuery()) },
+            SidePanel.Tab("▶ " + MORE_FROM_CHANNEL, "Brak innych filmów tego kanału") { channelEntries() },
             SidePanel.Tab("▶ Podobne", "Brak podobnych filmów") { moreLike(categoryQuery()) },
         )) { cancelAutoplay(); if (endedPanel) { endedPanel = false; YtEngine.stop(); finish() } }.also { panel = it }
         playerView.hideController()
         p.open(tab)
+    }
+
+    /** (7.39) Przycisk „Więcej z kanału”: zwykły film (nie piosenka, nie widok muzyczny) ze znanym kanałem. */
+    val channelAvailable: Boolean get() = !isMusic && !stageShown && (YtEngine.channelUrl(video).isNotBlank() || channelQuery().isNotBlank())
+
+    /**
+     * (7.39) Filmy kanału bieżącego filmu od najnowszych (NewPipe – zakładka „Wideo” kanału; bez adresu kanału – wyszukiwanie po
+     * nazwie jak dotąd): bieżący oznaczony „teraz”, obejrzane – ✓ „Obejrzano”, rozpoczęte – pasek i „Obejrzano N %”, pod tytułem
+     * wiek filmu.
+     */
+    suspend fun channelEntries(): List<SidePanel.Entry> {
+        val url = YtEngine.channelUrl(video)
+        val list = (if (url.isNotBlank()) YtEngine.channelVideos.takeIf { it.isNotEmpty() && YtEngine.video?.id == videoId }
+            ?: runCatching { YtKeyless.channel(url).videos }.getOrDefault(emptyList()) else emptyList()).ifEmpty { return moreLike(channelQuery()) }
+        return list.filter { it.duration != "P0D" }.take(40).map { v ->
+            val e = QueueUi.videoEntry(this, v, { panel?.reload(); updateButtons() }) { playNow(it) }
+            val f = pl.iptv.tv.data.StubeHistory.fractionOf(v.id) ?: 0f
+            val done = f >= pl.iptv.tv.data.StubeMixes.CHANNEL_WATCHED || pl.iptv.tv.data.StubeHistory.cached(v.id)?.finished == true
+            val age = STubeScreen.ago(v.publishedAt)
+            e.copy(watched = done, progress = if (done || f <= 0f) null else f,
+                sub = listOfNotNull(if (v.id == videoId) "▶ teraz" else null, if (!done && f > 0.02f) "Obejrzano ${(f * 100).toInt()} %" else null, age).joinToString(" • ").ifBlank { v.channel })
+        }
     }
 
     private fun channelQuery() = (current?.channel?.ifBlank { null } ?: video.channel).removeSuffix(" - Topic").trim()
@@ -1671,6 +1709,7 @@ class YtPlayerActivity : AppCompatActivity() {
         }
         add("queue", PlayerIcon.QUEUE, V2_QUEUE) { portraitPanel?.selectTab(YtPortraitPanel.TAB_NEXT) }
         add("lyrics", PlayerIcon.LYRICS, "Tekst") { portraitPanel?.toggleLyrics() }
+        add("channel", PlayerIcon.TVSET, MORE_FROM_CHANNEL) { openPanel(TAB_CHANNEL) }
         add("music", PlayerIcon.MUSIC, V2_MUSIC) { Prefs.ytStagePoster = true; setMusicView(true) }
         if (!Tutorial.isTv(this)) add("audio", PlayerIcon.AUDIO_ONLY, "Tylko dźwięk") { toggleAudioOnly() }
         add("autoplay", PlayerIcon.AUTOPLAY, "Autoodtwarzanie") { toggleAutoplay() }
@@ -1683,6 +1722,7 @@ class YtPlayerActivity : AppCompatActivity() {
         portraitActions["queue"]?.isSelected = portraitPanel?.tab == YtPortraitPanel.TAB_NEXT
         portraitActions["lyrics"]?.isSelected = portraitPanel?.tab == YtPortraitPanel.TAB_LYRICS
         portraitActions["audio"]?.isSelected = YtEngine.audioOnly
+        portraitActions["channel"]?.visibility = if (channelAvailable) View.VISIBLE else View.GONE
         portraitActions["autoplay"]?.let { it.isSelected = Prefs.ytAutoplay; it.contentDescription = autoplayLabel() }
     }
 

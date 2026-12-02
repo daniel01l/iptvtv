@@ -240,7 +240,9 @@ object Repository {
         Playlists.applyToPrefs(p); Prefs.playlistEpgUrl = ""
         // lista bez własnego EPG zachowuje dotychczasowy adres (nie trzeba go wpisywać ponownie)
         if (Prefs.epgUrl.isBlank() && keepEpg.isNotBlank()) { Prefs.epgUrl = keepEpg; Playlists.update(p.copy(epg = keepEpg)) }
-        raw = emptyList(); epg = EpgData.EMPTY; rebuild()
+        // (7.39) poza głównym wątkiem: przebudowa czeka na blokadę trwającej przebudowy poprzedniej (ogromnej) listy –
+        // na głównym wątku zawieszało to aplikację przy zmianie aktywnej listy
+        withContext(Dispatchers.Default) { raw = emptyList(); epg = EpgData.EMPTY; rebuild() }
         if (!loadPlaylistFromCache()) loadPlaylist(p.source, progress, choose)
         // (7.32) kreator: program TV pobiera się w tle – lista gotowa od razu, kolejne kroki nie czekają na EPG
         if (epgInBackground) { if (!loadEpgFromCache() && Prefs.effectiveEpgUrl.isNotBlank()) loadEpgInBackground(); return allChannels.size }

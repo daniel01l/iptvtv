@@ -106,6 +106,7 @@
         <!-- Stremio: tablica i wyszukiwarka, szczegóły ze źródłami, wtyczki, odtwarzacz -->
         <activity android:name=".ui.StremioActivity" android:screenOrientation="behind" android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity android:name=".ui.VodSearchActivity" android:screenOrientation="behind" android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity android:name=".ui.StremioSearchActivity" android:screenOrientation="behind" android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity android:name=".ui.StremioDetailActivity" android:screenOrientation="behind" />
         <activity android:name=".ui.StremioAddonsActivity" android:screenOrientation="behind" />
         <!-- (7.34) konfigurator rekomendacji „Dopasowane dla Ciebie” -->

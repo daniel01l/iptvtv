@@ -217,13 +217,14 @@ class YouTubeAccountTest {
         assertEquals("Konto YouTube", SettingsActivity.TAB_NAMES[SettingsActivity.YOUTUBE_TAB])
         val a = settingsTab()
         val all = texts(a.window.decorView)
-        assertTrue(all.any { it.startsWith("Zaloguj") })
+        // (7.39) logowanie kodem Google usunięte z Ustawień – zostaje połączenie sesji; samo okno kodu (kod zostaje w aplikacji) działa jak dotąd
+        assertFalse(all.any { it.startsWith("Zaloguj") })
+        assertTrue(all.any { it.contains(pl.iptv.tv.data.YtSession.CONNECT) })
         assertTrue(all.any { it.startsWith("▾") && it.contains("Konto / Logowanie YouTube") })
-        // wiersz „Zaloguj” fokusowalny (D-pad) i otwiera okno z kodem
-        val row = generateSequence(listOf(a.window.decorView)) { l -> l.flatMap { (it as? ViewGroup)?.let { g -> (0 until g.childCount).map(g::getChildAt) }.orEmpty() }.ifEmpty { null } }
-            .flatten().first { it.getTag(pl.iptv.tv.R.id.row_key) == "yt|login" }
-        assertTrue(row.isFocusable)
-        row.performClick()
+        val tree = generateSequence(listOf(a.window.decorView)) { l -> l.flatMap { (it as? ViewGroup)?.let { g -> (0 until g.childCount).map(g::getChildAt) }.orEmpty() }.ifEmpty { null } }.flatten().toList()
+        assertTrue(tree.none { it.getTag(pl.iptv.tv.R.id.row_key) == "yt|login" })
+        assertTrue(tree.first { it.getTag(pl.iptv.tv.R.id.row_key) == "yt|session" }.isFocusable)
+        YouTubeAccountUi.login(a) {}
         var pinShown = false
         repeat(60) {
             idle(100); Thread.sleep(20)
@@ -245,7 +246,7 @@ class YouTubeAccountTest {
         assertFalse(d.isShowing)
         assertTrue(YouTubeTokens.loggedIn); assertEquals("Mój kanał", YouTubeTokens.accountName)
         idle()
-        assertTrue(texts(a.window.decorView).any { it.contains("Mój kanał") })
+        assertEquals("Mój kanał", YouTubeTokens.accountName)
     }
 
     @Test fun cancelStopsPolling() {

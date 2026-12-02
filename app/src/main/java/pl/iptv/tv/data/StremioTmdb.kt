@@ -240,6 +240,33 @@ object StremioTmdb {
         return (list(now) + list(disc)).mapNotNull { preview(it, "movie", "movie") }.distinctBy { it.id }.take(limit)
     }
 
+    /**
+     * (7.39) Wyszukiwanie tytułów (`/search/multi`, opisy `pl-PL`): TMDB dopasowuje frazę do tytułów we wszystkich językach,
+     * więc polska fraza znajduje film z angielskim tytułem i odwrotnie. Wynik: polski tytuł ↔ oryginalny (tłumaczenie frazy
+     * w wyszukiwarce Stremio). Brak klucza / sieci – pusta lista.
+     */
+    suspend fun searchTitles(q: String, limit: Int = 6): List<StremioSearch.Translation> {
+        if (!available || q.isBlank()) return emptyList()
+        val o = get("/search/multi", "query=" + java.net.URLEncoder.encode(q.trim(), "UTF-8") + "&language=pl-PL&include_adult=false&page=1") ?: return emptyList()
+        val r = o.optJSONArray("results") ?: return emptyList()
+        return (0 until r.length()).mapNotNull { r.optJSONObject(it) }.mapNotNull { j ->
+            val tv = when (j.optString("media_type")) { "tv" -> true; "movie" -> false; else -> return@mapNotNull null }
+            val local = j.optString(if (tv) "name" else "title").takeIf { it != "null" }.orEmpty()
+            val orig = j.optString(if (tv) "original_name" else "original_title").takeIf { it != "null" }.orEmpty().ifBlank { local }
+            if (orig.isBlank()) null else StremioSearch.Translation(local.ifBlank { orig }, orig, if (tv) "series" else "movie",
+                j.optString(if (tv) "first_air_date" else "release_date").take(4))
+        }.take(limit)
+    }
+
+    /** (7.39) Liczba sezonów serialu TMDB [tvId] (`number_of_seasons`, pamięć podręczna); null – brak klucza / sieci. */
+    suspend fun seasonCount(tvId: Long): Int? {
+        val k = "seasons/$tvId"
+        synchronized(cache) { cache[k] }?.let { return if (it === NONE) null else it as Int }
+        val n = get("/tv/$tvId")?.optInt("number_of_seasons", 0)?.takeIf { it > 0 } ?: return null
+        synchronized(cache) { cache[k] = n }
+        return n
+    }
+
     /** (7.21) Sprawdzenie klucza jednym zapytaniem: true – działa, false – odrzucony (401), null – brak sieci. */
     suspend fun validate(key: String): Boolean? = withContext(Dispatchers.IO) {
         withTimeoutOrNull(TIMEOUT_MS) {

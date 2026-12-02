@@ -136,12 +136,24 @@ class SearchActivity : BaseActivity() {
         r = local; send(r)
         // (7.33) VOD z list M3U – ze wszystkich dodanych list, bez sieci
         if (f == F_ALL || f == F_STREMIO || f == F_VOD) { r = r.copy(vod = vodSearch(q)); send(r) }
-        val stube = if ((f == F_ALL || f == F_STUBE) && pl.iptv.tv.BuildConfig.FULL_EDITION)
-            async { runCatching { withTimeoutOrNull(NET_TIMEOUT_MS) { stube(q) } }.getOrNull().orEmpty().take(30) } else null
-        val stremio = if (f == F_ALL || f == F_STREMIO) async { stremioSearch(q) } else null
-        stube?.let { val v = it.await(); r = r.copy(stube = v); send(r) }
-        stremio?.let { val v = it.await(); r = r.copy(stremio = v); send(r) }
-        send(r.copy(loading = false))
+        // (7.39) sieć: STube i Stremio niezależnie – każde źródło pokazuje się, gdy tylko przyjdzie (dawniej Stremio czekało na
+        // STube, a wszystkie wtyczki na najwolniejszą); Stremio przez [pl.iptv.tv.data.StremioSearch]: pamięć fraz, tłumaczenie
+        // PL ↔ EN w locie, części serii obok siebie
+        var pending = 0
+        fun done() { if (--pending == 0) trySend(r.copy(loading = false).also { r = it }) }
+        if ((f == F_ALL || f == F_STUBE) && pl.iptv.tv.BuildConfig.FULL_EDITION) { pending++
+            launch { val v = runCatching { withTimeoutOrNull(NET_TIMEOUT_MS) { stube(q) } }.getOrNull().orEmpty().take(30); r = r.copy(stube = v); send(r); done() } }
+        if (f == F_ALL || f == F_STREMIO) { pending++
+            launch {
+                runCatching { withTimeoutOrNull(NET_TIMEOUT_MS + 2_000) { stremioFlow(q).collect { list -> if (list != r.stremio) { r = r.copy(stremio = list); send(r) } } } }
+                done()
+            } }
+        if (pending == 0) send(r.copy(loading = false))
+    }
+
+    /** (7.39) Wyniki Stremio przyrostowo: rodzaj trafniejszy dla frazy pierwszy (filmy / seriale), w nim układ [pl.iptv.tv.data.StremioSearch.arrange]. */
+    private fun stremioFlow(q: String): Flow<List<StremioMetaPreview>> = pl.iptv.tv.data.StremioSearch.search(q).map { res ->
+        (if (res.firstType() == "series") res.series + res.movies else res.movies + res.series).take(40)
     }
 
     /** Stremio: katalogi wyszukiwania włączonych wtyczek (filmy przed serialami), bez powtórzeń; wtyczki z błędem pomijane. */
@@ -167,7 +179,9 @@ class SearchActivity : BaseActivity() {
     // ---------------- widok ----------------
 
     private fun build(): View {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(48), Ui.dp(24), Ui.dp(40), Ui.dp(8)) }
+        // (7.39) wąski ekran (telefon pionowo): małe marginesy, krótsza podpowiedź pola, pigułki filtrów w przewijanym rzędzie
+        val narrow = resources.configuration.screenWidthDp < 600
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; if (narrow) setPadding(Ui.dp(12), Ui.dp(10), Ui.dp(12), Ui.dp(4)) else setPadding(Ui.dp(48), Ui.dp(24), Ui.dp(40), Ui.dp(8)) }
         // szeroka szklana kapsuła z ikoną lupy i mikrofonem
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; setPadding(Ui.dp(18), 0, Ui.dp(8), 0)
@@ -177,10 +191,11 @@ class SearchActivity : BaseActivity() {
         bar.addView(ImageView(this).apply { setImageDrawable(PlayerIcon(PlayerIcon.SEARCH, android.content.res.ColorStateList.valueOf(O.TEXT2))) },
             LinearLayout.LayoutParams(Ui.dp(22), Ui.dp(22)))
         field = EditText(this).apply {
-            hint = "Szukaj kanałów, programów, filmów STube i Stremio…"; tag = "keepcolor"; setSingleLine(); textSize = 18f
+            hint = if (narrow) "Szukaj…" else "Szukaj kanałów, programów, filmów STube i Stremio…"; tag = "keepcolor"; setSingleLine(); textSize = if (narrow) 16f else 18f
             setTextColor(O.TEXT); setHintTextColor(O.TEXT2); background = null
             inputType = InputType.TYPE_CLASS_TEXT; imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setPadding(Ui.dp(14), Ui.dp(14), Ui.dp(14), Ui.dp(14))
+            if (narrow) setPadding(Ui.dp(10), Ui.dp(11), Ui.dp(8), Ui.dp(11)) else setPadding(Ui.dp(14), Ui.dp(14), Ui.dp(14), Ui.dp(14))
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -205,19 +220,21 @@ class SearchActivity : BaseActivity() {
         bar.addView(mic, LinearLayout.LayoutParams(-2, -2))
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
         // pigułki filtrów
-        val fbar = LinearLayout(this).apply { setPadding(0, Ui.dp(14), 0, Ui.dp(6)) }
+        val fbar = LinearLayout(this).apply { setPadding(0, Ui.dp(if (narrow) 10 else 14), Ui.dp(16), Ui.dp(6)); clipChildren = false; clipToPadding = false }
         FILTERS.forEachIndexed { i, name ->
             if (i == F_STUBE && !pl.iptv.tv.BuildConfig.FULL_EDITION) return@forEachIndexed
             val p = TextView(this).apply {
                 text = name; textSize = 15f; tag = "keepcolor nozoom"; isFocusable = true; isClickable = true; gravity = Gravity.CENTER
-                setTypeface(typeface, android.graphics.Typeface.BOLD); setPadding(Ui.dp(20), Ui.dp(9), Ui.dp(20), Ui.dp(9))
+                setTypeface(typeface, android.graphics.Typeface.BOLD); if (narrow) { textSize = 14f; setPadding(Ui.dp(14), Ui.dp(8), Ui.dp(14), Ui.dp(8)) } else setPadding(Ui.dp(20), Ui.dp(9), Ui.dp(20), Ui.dp(9))
+                maxLines = 1
                 background = O.pill(rest = 0x1FFFFFFF); setTextColor(O.pillText()); isSelected = i == F_ALL
                 setOnClickListener { setFilter(i) }; setTag(pl.iptv.tv.R.id.row_key, i)
             }
             pills += p
-            fbar.addView(p, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(10) })
+            fbar.addView(p, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(if (narrow) 8 else 10) })
         }
-        root.addView(fbar)
+        // rząd filtrów przewijany poziomo – na wąskim ekranie 6 pigułek nie mieści się w szerokości (dawniej ściśnięte / ucięte)
+        root.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFocusable = false; clipChildren = false; clipToPadding = false; addView(fbar) }, LinearLayout.LayoutParams(-1, -2))
         status = TextView(this).apply { textSize = 15f; tag = "keepcolor"; setTextColor(O.TEXT2); setPadding(Ui.dp(4), Ui.dp(10), 0, Ui.dp(4)); text = "Wpisz co najmniej 2 znaki." }
         root.addView(status)
         rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, Ui.dp(80)) }
@@ -279,7 +296,7 @@ class SearchActivity : BaseActivity() {
         addView(TextView(context).apply { text = title; textSize = 18f; setTypeface(typeface, android.graphics.Typeface.BOLD); tag = "keepcolor"; setTextColor(O.TEXT); setPadding(Ui.dp(4), 0, 0, Ui.dp(4)) })
         val rv = HRowRecycler(context).apply {
             layoutManager = LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false); itemAnimator = null
-            setPadding(Ui.dp(6), Ui.dp(8), Ui.dp(40), Ui.dp(10)); clipToPadding = false
+            setPadding(Ui.dp(6), Ui.dp(8), Ui.dp(if (resources.configuration.screenWidthDp < 600) 16 else 40), Ui.dp(10)); clipToPadding = false
             adapter = when (id) {
                 "channels" -> ChannelCards { ch -> X25Actions.playChannel(this@SearchActivity, ch) }
                 "epg" -> EpgCards { h -> ProgrammeActions.menu(this@SearchActivity, h.channel, h.programme, { c, _ -> X25Actions.playChannel(this@SearchActivity, c) }) }
@@ -310,7 +327,9 @@ class SearchActivity : BaseActivity() {
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val c = parent.context; val O = ObsidianViews
-            val w = Ui.dp(widthDp)
+            // (7.39) wąski ekran: karta najwyżej 62 % szerokości (następna karta widoczna – wiadomo, że rząd się przewija)
+            val w = minOf(Ui.dp(widthDp), (c.resources.displayMetrics.widthPixels * 0.62f).toInt())
+            val imgH = Ui.dp(imageHeightDp) * w / Ui.dp(widthDp)
             val root = LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL; tag = "keepcolor nozoom"; isFocusable = true; isClickable = true
                 setPadding(Ui.dp(4), Ui.dp(4), Ui.dp(4), Ui.dp(6))
@@ -324,13 +343,13 @@ class SearchActivity : BaseActivity() {
             }
             Ui.roundClip(frame, Ui.dp(16).toFloat())
             val image = ImageView(c).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-            frame.addView(image, FrameLayout.LayoutParams(w, Ui.dp(imageHeightDp)))
+            frame.addView(image, FrameLayout.LayoutParams(w, imgH))
             val badge = TextView(c).apply {
                 tag = "keepcolor"; textSize = 12f; setTypeface(typeface, android.graphics.Typeface.BOLD); setTextColor(O.TEXT); visibility = View.GONE
                 setPadding(Ui.dp(7), Ui.dp(2), Ui.dp(7), Ui.dp(2)); background = O.durationBadge()
             }
             frame.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.BOTTOM).apply { setMargins(0, 0, Ui.dp(8), Ui.dp(8)) })
-            root.addView(frame, LinearLayout.LayoutParams(w, Ui.dp(imageHeightDp)))
+            root.addView(frame, LinearLayout.LayoutParams(w, imgH))
             val title = TextView(c).apply { tag = "keepcolor"; textSize = 14f; setTextColor(O.TEXT); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(Ui.dp(2), Ui.dp(6), Ui.dp(2), 0) }
             val sub = TextView(c).apply { tag = "keepcolor"; textSize = 12f; setTextColor(O.TEXT2); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(Ui.dp(2), Ui.dp(2), Ui.dp(2), 0) }
             root.addView(title, LinearLayout.LayoutParams(-1, -2)); root.addView(sub, LinearLayout.LayoutParams(-1, -2))

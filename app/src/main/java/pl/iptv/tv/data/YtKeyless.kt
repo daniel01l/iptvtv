@@ -26,6 +26,8 @@ object YtKeyless {
         fun related(id: String): List<YtVideo> = emptyList()
         /** (7.14) Playlista YouTube: nazwa i utwory (do [MAX] pozycji) – przesyłanie linków do STube. */
         fun playlist(id: String): Pair<String, List<YtVideo>> = "" to emptyList()
+        /** (7.39) Kanał z adresu (@handle, /channel/UC…, /c/…): nazwa, awatar, id i najnowsze filmy (od najnowszego). */
+        fun channel(url: String): ChannelData = ChannelData()
         /**
          * (7.17) Wyszukiwanie z rodzajem wyników ([StubeSearch.Filter]): filmy, kanały, playlisty, muzyka, na żywo.
          * Domyślnie (źródła testowe) – same filmy z [search]; „Na żywo” – filmy o czasie „P0D”.
@@ -40,7 +42,19 @@ object YtKeyless {
         }
     }
 
+    /** (7.39) Dane kanału: [videos] od najnowszego (pierwsza strona zakładki „Wideo”). */
+    data class ChannelData(val id: String = "", val name: String = "", val avatar: String = "", val url: String = "", val videos: List<YtVideo> = emptyList())
+
     object NewPipeSource : Source {
+        override fun channel(url: String): ChannelData {
+            YtStreams.ensureInit()
+            val yt = ServiceList.YouTube
+            val info = org.schabi.newpipe.extractor.channel.ChannelInfo.getInfo(yt, url)
+            val tab = info.tabs.firstOrNull { it.contentFilters.contains(org.schabi.newpipe.extractor.channel.tabs.ChannelTabs.VIDEOS) }
+            val vids = if (tab == null) emptyList() else org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo.getInfo(yt, tab).relatedItems
+                .filterIsInstance<StreamInfoItem>().mapNotNull(::video).map { v -> if (v.channel.isBlank()) v.copy(channel = info.name.orEmpty()) else v }
+            return ChannelData(info.id.orEmpty(), info.name.orEmpty(), info.avatars.maxByOrNull { it.height }?.url.orEmpty(), info.url.orEmpty().ifBlank { url }, vids)
+        }
         override fun kiosk(id: String): List<YtVideo> {
             YtStreams.ensureInit()
             val e = ServiceList.YouTube.kioskList.getExtractorById(id, null)
@@ -100,7 +114,7 @@ object YtKeyless {
 
     private const val TTL = 10 * 60_000L
     private val cache = HashMap<String, Pair<Long, List<YtVideo>>>()
-    fun clearCache() = synchronized(cache) { cache.clear() }
+    fun clearCache() { synchronized(cache) { cache.clear() }; synchronized(channelCache) { channelCache.clear() } }
 
     suspend fun kiosk(id: String, force: Boolean = false): List<YtVideo> = withContext(Dispatchers.IO) {
         if (!force) synchronized(cache) { cache[id]?.takeIf { System.currentTimeMillis() - it.first < TTL }?.let { return@withContext it.second } }
@@ -127,10 +141,34 @@ object YtKeyless {
         try { source.playlist(id) } catch (e: Exception) { throw YtException(YtStreams.message(e)) }
     }
 
+    private val playlistCache = HashMap<String, Pair<Long, Pair<String, List<YtVideo>>>>()
+
+    /** (7.39) Playlista / składanka [id] z pamięcią [TTL] („Moje linki”, składanki konta) – powrót do źródła bez ponownego pobierania. */
+    suspend fun playlistCached(id: String, force: Boolean = false): Pair<String, List<YtVideo>> {
+        if (!force) synchronized(playlistCache) { playlistCache[id]?.takeIf { System.currentTimeMillis() - it.first < TTL }?.let { return it.second } }
+        val r = playlist(id)
+        if (r.second.isNotEmpty()) synchronized(playlistCache) { if (playlistCache.size > 30) playlistCache.clear(); playlistCache[id] = System.currentTimeMillis() to r }
+        return r
+    }
+
     /** (7.17) Wyszukiwanie z rodzajem wyników (panel wyszukiwania STube); błąd → [YtException]. */
     suspend fun searchItems(q: String, filter: StubeSearch.Filter): List<StubeSearch.Item> = withContext(Dispatchers.IO) {
         try { source.searchItems(q, filter) } catch (e: Exception) { throw YtException(YtStreams.message(e)) }
     }
+
+    private val channelCache = HashMap<String, Pair<Long, ChannelData>>()
+
+    /** (7.39) Kanał [url] z najnowszymi filmami (pamięć [TTL] – panel „Więcej z kanału” i propozycja następnego filmu nie pytają dwa razy). */
+    suspend fun channel(url: String, force: Boolean = false): ChannelData = withContext(Dispatchers.IO) {
+        val k = url.trim().removeSuffix("/")
+        if (!force) synchronized(channelCache) { channelCache[k]?.takeIf { System.currentTimeMillis() - it.first < TTL }?.let { return@withContext it.second } }
+        val d = try { source.channel(k) } catch (e: Exception) { throw YtException(YtStreams.message(e)) }
+        synchronized(channelCache) { if (channelCache.size > 40) channelCache.clear(); channelCache[k] = System.currentTimeMillis() to d }
+        d
+    }
+
+    /** Adres kanału z identyfikatora (UC…). */
+    fun channelUrl(id: String) = "https://www.youtube.com/channel/$id"
 
     /** Kanał z adresu (/channel/UC…). */
     fun channelId(url: String): String? = Regex("/channel/([A-Za-z0-9_-]+)").find(url)?.groupValues?.get(1)
@@ -157,6 +195,9 @@ object YtKeyless {
         // (7.22) wyświetlenia i awatar kanału (pionowy feed na telefonie); brak w wyniku – 0 / pusty
         val views = runCatching { i.viewCount }.getOrDefault(-1L).coerceAtLeast(0L)
         val avatar = runCatching { i.uploaderAvatars.maxByOrNull { it.height }?.url }.getOrNull().orEmpty()
-        return YtVideo(id, i.name, i.uploaderName.orEmpty(), thumb, "", isoDuration(i.duration, live), views = views, channelThumb = avatar)
+        // (7.39) data publikacji (podpis „3 dni temu”) i adres kanału („Więcej z kanału”, następny film twórcy)
+        val published = runCatching { i.uploadDate?.offsetDateTime()?.toInstant()?.toString() }.getOrNull().orEmpty()
+        val chUrl = runCatching { i.uploaderUrl }.getOrNull().orEmpty()
+        return YtVideo(id, i.name, i.uploaderName.orEmpty(), thumb, published, isoDuration(i.duration, live), views = views, channelThumb = avatar, channelUrl = chUrl)
     }
 }

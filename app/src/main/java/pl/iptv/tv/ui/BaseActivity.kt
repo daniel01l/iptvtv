@@ -131,6 +131,7 @@ open class BaseActivity : AppCompatActivity() {
         applyOrientation()
         // powrót do aplikacji z okienkiem PiP: okienko się zamyka, obraz przechodzi na ten ekran
         if (this !is PlayerActivity) PlayerActivity.closePip()
+        topScreen = java.lang.ref.WeakReference(this); topPausesLiveTv = pausesLiveTv
         gateActivation()
         if (!isPlayerScreen && themeChangedSinceCreate()) { onThemeEpochChanged(); return }
         // STube / Stremio: telewizja wstrzymana; pozostałe ekrany menu: wstrzymany kanał gra dalej (odtwarzacz TV uruchamia własny)
@@ -144,6 +145,15 @@ open class BaseActivity : AppCompatActivity() {
         val self = java.lang.ref.WeakReference(this)
         Playback.onEngineApplied = { text -> self.get()?.takeIf { !it.isFinishing && !it.isDestroyed }?.let { EngineStatusPill.show(it, text) } }
         updateVideo()
+    }
+
+    /** (7.39) Kanał zaczął grać w tle już po pokazaniu tego ekranu (przekazanie z LibVLC) – obraz kanału jako tło menu. */
+    fun refreshLiveVideo() { if (!isFinishing && !isDestroyed && !isPlayerScreen && !pausesLiveTv) updateVideo() }
+
+    companion object {
+        /** (7.39) Ekran na wierzchu i to, czy wstrzymuje telewizję (STube, Stremio, pulpit) – odtwarzacz Live TV decyduje o grze w tle. */
+        @Volatile var topScreen: java.lang.ref.WeakReference<BaseActivity>? = null
+        @Volatile var topPausesLiveTv = false
     }
 
     /** Ekran aplikacji, przy którym telewizja na żywo nie gra (STube, Stremio) – nie obciąża słabszych urządzeń. */

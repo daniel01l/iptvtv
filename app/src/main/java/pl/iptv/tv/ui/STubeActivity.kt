@@ -49,7 +49,7 @@ class STubeActivity : BaseActivity() {
     override val navRepeatMs get() = if (ModernV2.active) NAV_REPEAT_MS else 0L    /** Wygląd, z którym zbudowano ekran (zmiana motywu STube w Ustawieniach → przebudowa). */
     private var builtLook = ""
 
-    override fun onPause() { super.onPause(); StubeTheme.exit(); if (StubeImportUi.current == null) StubeImport.onPending = null }
+    override fun onPause() { super.onPause(); StubeTheme.exit(); if (StubeImportUi.current == null) StubeImport.onPending = null; pl.iptv.tv.data.StubeLinks.onPending = null }
 
     companion object {
         /** Fraza do wyszukania od razu (polecenie z telefonu). */
@@ -228,10 +228,22 @@ class STubeActivity : BaseActivity() {
         // (7.14) link do playlisty odebrany z telefonu (kanał listy M3U): okno „＋” od razu z podglądem
         StubeImport.onPending = { if (StubeImportUi.current == null) StubeImportUi.show(this) }
         if (StubeImport.pending != null && StubeImportUi.current == null) StubeImportUi.show(this)
+        // (7.39) kanał / playlista / składanka przesłane z telefonu – propozycja zapisu w „Dla Ciebie” → „Moje linki”
+        pl.iptv.tv.data.StubeLinks.onPending = { runOnUiThread { offerPendingLink() } }
+        offerPendingLink()
+        if (sessionSeen != pl.iptv.tv.data.YtSession.version) { sessionSeen = pl.iptv.tv.data.YtSession.version; if (category?.id == STubeScreen.CAT_FOR_YOU) reloadForYou() }
         if (builtFor == null) return   // pierwsze rzędy po wczytaniu postępu (onCreate)
         // powrót z Ustawień / odtwarzacza: nowe rzędy (konto, źródło, historia) – z zachowaniem rzędu i kafelka, na którym był fokus
         if (builtFor != stateKey()) buildKeepingPosition()
         else refreshProgress()
+    }
+
+    private var sessionSeen = pl.iptv.tv.data.YtSession.version
+
+    private fun offerPendingLink() {
+        if (isFinishing || StubeLinksUi.shown) return
+        val p = pl.iptv.tv.data.StubeLinks.takePending() ?: return
+        StubeLinksUi.offer(this, p) { reloadForYou() }
     }
 
     /** Biblioteka po zapisaniu / usunięciu przesłanej playlisty (kafelki i „Twoje miksy”). */
@@ -247,7 +259,7 @@ class STubeActivity : BaseActivity() {
         if (ni >= 0) { rows[ni].lastFocus = keepTile; focusRow(ni, fallback = query) }
     }
 
-    private fun stateKey() = "${YouTubeTokens.loggedIn}|${YouTubeRepository.source}|${pl.iptv.tv.data.Prefs.ytRegion}|${searchQuery.orEmpty()}|" +
+    private fun stateKey() = "${YouTubeTokens.loggedIn}|${pl.iptv.tv.data.YtSession.connected}|${YouTubeRepository.apiKeySet}|${pl.iptv.tv.data.YtSession.version}|${YouTubeRepository.source}|${pl.iptv.tv.data.Prefs.ytRegion}|${searchQuery.orEmpty()}|" +
         "${StubeHistory.hasUnfinished}|${STubeScreen.hasMixHistory()}|${pl.iptv.tv.data.StubeImport.version}"
 
     /**
@@ -367,7 +379,11 @@ class STubeActivity : BaseActivity() {
     /** Podpowiedzi widoczne (testy). */
     val suggestions: List<String> get() = suggest.items
 
-    private fun openAccount() = startActivity(Intent(this, SettingsActivity::class.java).putExtra("tab", SettingsActivity.YOUTUBE_TAB))
+    /** (7.39) Ikona konta: okno „Ustawienia STube” nad ekranem (jak w Stremio) – konto, sesja, odtwarzacz, wygląd; bez przechodzenia do Ustawień. */
+    private fun openAccount() {
+        val before = stateKey()
+        StubeSettingsUi.show(this) { if (!isFinishing) { if (builtLook != StubeTheme.key) recreate() else if (before != stateKey()) buildKeepingPosition() } }
+    }
 
     private fun search(q: String) {
         val t = q.trim()
@@ -398,6 +414,7 @@ class STubeActivity : BaseActivity() {
         navRail?.let { it.styleItems(); it.refreshLabels() }
         info.visibility = View.GONE
         rows = STubeScreen.rows(searchQuery)
+        if (portraitPhone) rows.firstOrNull { it.id == STubeScreen.ROW_CONTINUE }?.compact = true
         rowViews.clear(); rowsBox.removeAllViews(); playlistParent = null
         rows.forEachIndexed { i, r -> rowsBox.addView(rowView(r, i)) }
         Ui.style(rowsBox)
@@ -411,7 +428,7 @@ class STubeActivity : BaseActivity() {
     private lateinit var grid: RecyclerView
     private lateinit var gridBox: View
     private lateinit var gridStatus: TextView
-    private val categoryIds = intArrayOf(R.id.stCat0, R.id.stCat1, R.id.stCat2, R.id.stCat3, R.id.stCat4, R.id.stCat5, R.id.stCat6)
+    private val categoryIds = intArrayOf(R.id.stCat0, R.id.stCat1, R.id.stCat2, R.id.stCat3, R.id.stCat4, R.id.stCat5, R.id.stCat6, R.id.stCat7)
     private var categoryJob: Job? = null
     /** Otwarta kategoria (null – zwykły ekran rzędów); testy. */
     var categoryRow: STubeRow? = null; private set
@@ -493,7 +510,7 @@ class STubeActivity : BaseActivity() {
     /** Wejście w kategorię: poprzednie ładowanie anulowane, ekran rzędów zastąpiony siatką, fokus na pierwszym filmie po wczytaniu. */
     fun openCategory(c: STubeScreen.Category, focusGrid: Boolean = true, subcategory: STubeScreen.Sub? = null, rebuildChips: Boolean = true) {
         categoryJob?.cancel(); closePlaylist(refocus = false)
-        category = c
+        category = c; gridList = null
         sub = subcategory ?: c.subs.firstOrNull()
         wantGridFocus = focusGrid
         val row = STubeScreen.categoryRow(c, sub)
@@ -514,6 +531,71 @@ class STubeActivity : BaseActivity() {
         categoryIds.forEachIndexed { i, id -> findViewById<View>(id).isSelected = STubeScreen.CATEGORIES[i].id == c.id }
         gridStatus.text = "Wczytywanie…"; gridStatus.translationY = 0f; gridStatus.visibility = View.VISIBLE
         loadCategory(row)
+    }
+
+    // ---------------- (7.39) „Dla Ciebie”: lista źródła w siatce, Moje linki, sesja ----------------
+
+    /** Playlista / składanka / źródło z „Moje linki” otwarte w siatce kategorii (WSTECZ wraca do podzakładki); null – zwykła podzakładka. */
+    var gridList: pl.iptv.tv.data.YtPlaylist? = null; private set
+
+    /** Filmy [p] w siatce bieżącej kategorii (ten sam układ kafelków, fokus na pierwszym filmie po wczytaniu). */
+    fun openGridList(p: pl.iptv.tv.data.YtPlaylist, force: Boolean = false) {
+        val c = category ?: return
+        categoryJob?.cancel()
+        val src = STubeScreen.playlistRow(p)
+        val row = STubeRow(c.id, p.title) { page -> src.load(if (force && page == null) STubeScreen.FORCE else page) }
+        row.source = p; gridList = p; categoryRow = row; wantGridFocus = true
+        if (portraitPhone) row.adapter.feed = true
+        updateSpan()
+        row.adapter.onClick = { t -> onTile(row, t) }
+        row.adapter.onLongClick = { t -> tileMenu(row, t) }
+        row.adapter.onFocus = { pos -> row.lastFocus = pos; if (pos >= row.tiles.size - 6 && row.next != null && !row.loading) loadCategoryPage(row) }
+        grid.animate().cancel(); grid.alpha = 0f; grid.adapter = row.adapter
+        findViewById<TextView>(R.id.stTitle).apply { text = p.title; if (narrowHeader && !ModernV2.active) visibility = View.VISIBLE }
+        gridStatus.text = "Wczytywanie: ${p.title}…"; gridStatus.translationY = 0f; gridStatus.visibility = View.VISIBLE
+        loadCategory(row)
+    }
+
+    /** WSTECZ z listy otwartej w siatce – powrót do podzakładki (kursor na pierwszym kafelku); false – nic nie było otwarte. */
+    private fun closeGridList(): Boolean {
+        if (gridList == null) return false
+        val c = category ?: return false
+        gridList = null
+        showSub(c, sub ?: c.subs.first(), focusGrid = true)
+        return true
+    }
+
+    /** Ponowne wczytanie bieżącej podzakładki „Dla Ciebie” (po połączeniu sesji, dodaniu / usunięciu linku). */
+    fun reloadForYou() {
+        val c = category?.takeIf { it.id == STubeScreen.CAT_FOR_YOU } ?: return
+        gridList = null
+        showSub(c, sub ?: c.subs.first(), focusGrid = true)
+    }
+
+    /** Menu (długie OK) kafelka listy w siatce: odtworzenie jako kolejka, a dla źródeł z „Moje linki” – odświeżenie i usunięcie. */
+    private fun gridListMenu(p: pl.iptv.tv.data.YtPlaylist) {
+        val link = if (p.id.startsWith(STubeScreen.PL_LINK)) pl.iptv.tv.data.StubeLinks.byId(p.id.removePrefix(STubeScreen.PL_LINK)) else null
+        Dialogs.menu(this, p.title, buildList {
+            add("☰ Pokaż filmy" to { openGridList(p) })
+            add("▶ Odtwórz jako kolejkę" to {
+                toast("Wczytywanie…")
+                lifecycleScope.launch {
+                    val vids = runCatching { STubeScreen.playlistRow(p).load(null).tiles.mapNotNull { (it as? STubeTile.Video)?.v } }.getOrDefault(emptyList())
+                    if (vids.isEmpty()) toast("Brak filmów") else StubeImportUi.start(this@STubeActivity, vids)
+                }; Unit
+            })
+            if (link != null) {
+                add("⟳ Odśwież" to {
+                    lifecycleScope.launch {
+                        runCatching { pl.iptv.tv.data.StubeLinks.refresh(link.id) }.onFailure { toast("Błąd: ${it.message}") }.onSuccess { toast("Odświeżono: ${link.title}"); reloadForYou() }
+                    }; Unit
+                })
+                add("✖ Usuń z „Moje linki”" to {
+                    Dialogs.confirm(this@STubeActivity, "Usunąć link?", "„${link.title}” zniknie z sekcji „Moje linki”.") { pl.iptv.tv.data.StubeLinks.remove(link.id); reloadForYou() }
+                })
+                add("▶ Otwórz w YouTube" to { SmartTubeIntegrationHelper.playInYouTube(this@STubeActivity, link.url); Unit })
+            }
+        })
     }
 
     /** (7.16) Siatka wchodzi łagodnie (przezroczystość + lekkie uniesienie, jedna warstwa) zamiast pojawiać się naraz. */
@@ -576,6 +658,7 @@ class STubeActivity : BaseActivity() {
     /** Ikony, które można przestawiać i ukrywać (klucz → id widoku, nazwa); Szukaj / konto u góry oraz Edytuj / Odśwież / Zamknij na dole są stałe. */
     private val railItems = linkedMapOf(
         "home" to (R.id.stHome to "Start"), "lib" to (R.id.stLib to "Biblioteka"), "add" to (R.id.stAdd to "Dodaj playlistę"),
+        "cat7" to (R.id.stCat7 to "Kategoria: Dla Ciebie"),
         "cat0" to (R.id.stCat0 to "Kategoria: Wiadomości"), "cat1" to (R.id.stCat1 to "Kategoria: Na czasie"), "cat2" to (R.id.stCat2 to "Kategoria: Muzyka"),
         "cat3" to (R.id.stCat3 to "Kategoria: Sport"), "cat4" to (R.id.stCat4 to "Kategoria: Dzieci"), "cat5" to (R.id.stCat5 to "Kategoria: Nagłówki"),
         "cat6" to (R.id.stCat6 to "Kategoria: Gry"), "phone" to (R.id.stPhone to "Sterowanie z telefonu"), "now" to (R.id.stNow to "Teraz odtwarzane (gdy gra)"),
@@ -605,6 +688,9 @@ class STubeActivity : BaseActivity() {
         categoryIds.forEachIndexed { i, id -> findViewById<View>(id).isSelected = cur != null && STubeScreen.CATEGORIES[i].id == cur.id }
     }
 
+    /** (7.39) Edycja paska z okna „Ustawienia STube”. */
+    fun editRailFromSettings() = editRail()
+
     private fun editRail() {
         val names = railItems.mapValues { it.value.second }
         Dialogs.orderEditor(this, "Pasek boczny – widoczność i kolejność",
@@ -630,7 +716,7 @@ class STubeActivity : BaseActivity() {
     /** Powrót z kategorii do zwykłego ekranu rzędów (Start, wyszukiwanie, biblioteka). */
     private fun closeCategory(): Boolean {
         if (categoryRow == null) return false
-        categoryJob?.cancel(); cancelLive(); categoryRow = null; category = null; sub = null; wantGridFocus = false
+        categoryJob?.cancel(); cancelLive(); categoryRow = null; category = null; sub = null; wantGridFocus = false; gridList = null
         gridBox.visibility = View.GONE; gridStatus.visibility = View.GONE; gridStatus.translationY = 0f
         grid.adapter = null
         scroll.visibility = View.VISIBLE
@@ -660,7 +746,7 @@ class STubeActivity : BaseActivity() {
     // ---------------- pigułki biblioteki (Ostatnie / Playlisty / Miksy / Polubione / Subskrypcje) ----------------
 
     private val RAIL_ICONS = mapOf(R.id.stAccount to PlayerIcon.USER, R.id.stSearch to PlayerIcon.SEARCH, R.id.stHome to PlayerIcon.HOME, R.id.stLib to PlayerIcon.QUEUE, R.id.stAdd to PlayerIcon.PLUS,
-        R.id.stCat0 to PlayerIcon.NEWS, R.id.stCat1 to PlayerIcon.TRENDING, R.id.stCat2 to PlayerIcon.MUSIC, R.id.stCat3 to PlayerIcon.SPORT, R.id.stCat4 to PlayerIcon.KIDS, R.id.stCat5 to PlayerIcon.HEADLINES, R.id.stCat6 to PlayerIcon.GAMES,
+        R.id.stCat0 to PlayerIcon.NEWS, R.id.stCat1 to PlayerIcon.TRENDING, R.id.stCat2 to PlayerIcon.MUSIC, R.id.stCat3 to PlayerIcon.SPORT, R.id.stCat4 to PlayerIcon.KIDS, R.id.stCat5 to PlayerIcon.HEADLINES, R.id.stCat6 to PlayerIcon.GAMES, R.id.stCat7 to PlayerIcon.STAR,
         R.id.stPhone to PlayerIcon.PHONE, R.id.stNow to PlayerIcon.AUDIO_ONLY, R.id.stSmartTube to PlayerIcon.PLAY, R.id.stRefresh to PlayerIcon.REFRESH, R.id.stClose to PlayerIcon.CLOSE, R.id.stEdit to PlayerIcon.EDIT)
 
     /** Ikony paska: okrągłe, bez ramek; zaznaczona – wypełnienie koloru zaznaczenia motywu (jak aktywna ikona w aplikacjach muzycznych na TV). */
@@ -799,7 +885,8 @@ class STubeActivity : BaseActivity() {
     }
 
     /** (7.22) Rząd jako pionowy feed kart 16:9 (telefon pionowo; nie rzędy kwadratowe ani kanałów). */
-    private fun portraitFeed(r: STubeRow) = portraitPhone && !r.square && r.id != STubeScreen.ROW_CHANNELS
+    // (7.39) „Kontynuuj oglądanie” w pionie – rząd przewijany poziomo (kafelki 16:9 szerokości okładki miksu), nie okno z uciętym plakatem
+    private fun portraitFeed(r: STubeRow) = portraitPhone && !r.square && !r.compact && r.id != STubeScreen.ROW_CHANNELS
 
     private fun rowView(r: STubeRow, index: Int, at: Int = -1): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, Ui.dp(if (index == 0) 2 else 8), 0, 0) }
@@ -877,6 +964,8 @@ class STubeActivity : BaseActivity() {
     }
 
     private fun onTile(r: STubeRow, t: STubeTile) {
+        // (7.39) siatka kategorii („Dla Ciebie”): playlista / składanka / źródło z „Moje linki” otwiera swoje filmy w tej samej siatce
+        if (r === categoryRow && t is STubeTile.Playlist) { openGridList(t.p); return }
         when (t) {
             // wbudowany odtwarzacz (bez reklam, SponsorBlock); wyłączony w Ustawieniach – od razu SmartTube
             is STubeTile.Video -> if (pl.iptv.tv.data.Prefs.stubeInternal) playInApp(t.v) else SmartTubeIntegrationHelper.play(this, t.v.url)
@@ -885,10 +974,12 @@ class STubeActivity : BaseActivity() {
             // gotowy miks (100+ utworów): od razu w odtwarzaczu, bez ekranu pośredniego
             is STubeTile.Playlist -> if (t.p.id.startsWith(STubeScreen.PL_MIX)) playMix(t.p, playNow = true) else openPlaylist(r, t.p)
             is STubeTile.Action -> when (t.id) {
-                STubeScreen.ACT_LOGIN -> openAccount()
+                STubeScreen.ACT_LOGIN -> YtSessionUi.connect(this) { ok -> if (ok && !isFinishing) buildKeepingPosition() }
                 STubeScreen.ACT_SMARTTUBE_SEARCH -> searchQuery?.let { SmartTubeIntegrationHelper.search(this, it) }
                 STubeScreen.ACT_CREATOR -> openCreator()
-                else -> if (r === categoryRow) category?.let { openCategory(it) } else { r.tiles.clear(); r.adapter.notifyDataSetChanged(); statusOf(r)?.text = "Wczytywanie…"; load(r, null, true) }
+                STubeScreen.ACT_SESSION -> YtSessionUi.connect(this) { ok -> if (ok) reloadForYou() }
+                STubeScreen.ACT_ADD_LINK -> StubeLinksUi.add(this) { reloadForYou() }
+                else -> if (r === categoryRow) category?.let { c -> gridList?.let { openGridList(it, force = true) } ?: openCategory(c, subcategory = sub, rebuildChips = false) } else { r.tiles.clear(); r.adapter.notifyDataSetChanged(); statusOf(r)?.text = "Wczytywanie…"; load(r, null, true) }
             }
         }
     }
@@ -977,7 +1068,7 @@ class STubeActivity : BaseActivity() {
                     "▶ Otwórz w YouTube" to { SmartTubeIntegrationHelper.playInYouTube(this, url); Unit },
                 ))
             }
-            is STubeTile.Playlist -> playlistMenu(r, t.p)
+            is STubeTile.Playlist -> if (r === categoryRow) gridListMenu(t.p) else playlistMenu(r, t.p)
             is STubeTile.Action -> Unit
         }
     }
@@ -1139,7 +1230,7 @@ class STubeActivity : BaseActivity() {
         // kategoria otwarta: WSTECZ wraca do zwykłego ekranu (potem kolejne WSTECZ zamyka STube); siatka – własna obsługa krawędzi
         if (categoryRow != null) {
             if (event.keyCode == KeyEvent.KEYCODE_BACK && !query.isPopupShowing) {
-                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) { closeCategory(); goStart() }
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) { if (!closeGridList()) { closeCategory(); goStart() } }
                 return true
             }
             if (gridKey(event)) return true

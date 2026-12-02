@@ -62,7 +62,19 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         const val FULL_BAR_MS = 5_000L
         const val TICK_MS = 100L
         const val SAVE_EVERY_TICKS = 100         // co 10 s
-        const val CACHING_MS = 1500
+        /** Bufor sieci LibVLC: 1 s (7.36: 1,5 s) – odtwarzanie rusza po zebraniu tego zapasu. */
+        const val CACHING_MS = 1000
+
+        /**
+         * (7.38) Biblioteki natywne LibVLC wczytane wcześniej, w tle (ekran szczegółów tytułu przy silniku LibVLC) – pierwsze
+         * uruchomienie odtwarzacza nie czeka na ich ładowanie (na słabszych boxach nawet ponad sekundę).
+         */
+        fun warmUp() {
+            if (warmed) return
+            warmed = true
+            Thread({ runCatching { org.videolan.libvlc.LibVLC.loadLibraries() } }, "VlcWarmUp").apply { priority = Thread.MIN_PRIORITY }.start()
+        }
+        @Volatile private var warmed = false
         const val DELAY_STEP = 250
         const val DOUBLE_TAP_SIDE = 0.4f
         const val CONTROLS_TAG = "vlc_controls"
@@ -132,6 +144,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     private var seekAccum = 0L
     private var seekStamp = 0L
     private var pausedByUser = false
+    private var startedAt = 0L
     private var playIcon = ""
     private var dialog: android.app.Dialog? = null
     private var nextVideo: pl.iptv.tv.data.StremioVideo? = null
@@ -487,6 +500,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
 
     private fun startPlayer(atMs: Long) {
         try {
+            startedAt = android.os.SystemClock.uptimeMillis()
             val options = arrayListOf("--network-caching=$CACHING_MS", "--file-caching=$CACHING_MS", "--http-reconnect", "--no-stats",
                 "--no-video-title-show", "--avcodec-hw=any", "--subsdec-encoding=Windows-1250", "--no-sub-autodetect-file")
             val l = org.videolan.libvlc.LibVLC(applicationContext, options).also { lib = it }
@@ -518,6 +532,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         if (mp !== p || isFinishing) return
         when (e.type) {
             org.videolan.libvlc.MediaPlayer.Event.Playing -> {
+                if (startedAt > 0) { android.util.Log.i(TAG, "start odtwarzania po ${android.os.SystemClock.uptimeMillis() - startedAt} ms"); startedAt = 0 }
                 loading.visibility = View.GONE; pausedByUser = false; updateControls()
                 handler.removeCallbacks(langRun); handler.postDelayed(langRun, 1200); scheduleHide(); updateQuality()
             }
@@ -706,6 +721,8 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
 
     /** Napisy z wtyczki: wczytane i rysowane tutaj (jak w Media3); nieudane – następne tego samego języka. */
     fun selectExternal(s: StremioSubtitle, quiet: Boolean = false) {
+        // (7.39) tłumaczenie AI trwa kilka sekund – informacja od razu (film gra dalej)
+        if (pl.iptv.tv.data.SubTranslate.isTranslated(s)) I18n.makeToast(this, pl.iptv.tv.data.SubTranslate.WORKING, Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             val fps = runCatching { mp?.currentVideoTrack?.let { t -> if (t.frameRateDen > 0) t.frameRateNum.toFloat() / t.frameRateDen else 0f } }.getOrNull() ?: 0f
             val got = runCatching { StremioSubSearch.loadFirstWorking(StremioSubSearch.sameLanguage(addonSubs, s), fps) }.getOrNull()

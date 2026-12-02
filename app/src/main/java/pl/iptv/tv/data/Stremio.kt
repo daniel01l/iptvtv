@@ -360,7 +360,9 @@ object StremioStreams {
         val byQ = l.groupBy { it.quality }
         // (7.34) najpierw gotowe w chmurze debrid, potem polska wersja – limit obcina już posortowaną listę (zostają gotowe);
         // sortowanie stabilne: dalej kolejność wtyczki (jakość / rozmiar / seedy)
-        val cmp = compareBy<StremioStream>({ !it.isDebridCached() }, { polishRank(it) })
+        // (7.38) w obrębie wtyczki: polskie audio (lektor / dubbing), potem polskie napisy, potem reszta; przy tej samej wersji
+        // językowej – najpierw gotowe w chmurze. Limit obcina tak ułożoną listę, więc polskie wersje nie wypadają.
+        val cmp = compareBy<StremioStream>({ polishRank(it) }, { !it.isDebridCached() })
         return QUALITY_ORDER.flatMap { q -> byQ[q].orEmpty().sortedWith(cmp).take(n) } +
             byQ.filterKeys { it !in QUALITY_ORDER }.values.flatMap { g -> g.sortedWith(cmp).take(n) }
     }

@@ -154,6 +154,17 @@ class StremioPlayerActivity : AppCompatActivity() {
         Playback.suspendForApp(); runCatching { YtEngine.stop() }
         val json = intent.getStringExtra(EXTRA_STREAM)
         videoId = intent.getStringExtra(EXTRA_VIDEO).orEmpty(); label = intent.getStringExtra(EXTRA_LABEL).orEmpty()
+        // (7.38) silnik LibVLC i źródło gotowe do odtworzenia (zwykły adres albo plik już w chmurze debrid): od razu odtwarzacz LibVLC –
+        // bez budowania tego ekranu, sprawdzania adresu debrid i startu Media3 po drodze (dawniej każde źródło przechodziło całą
+        // tę ścieżkę, zanim LibVLC w ogóle zaczął się łączyć). Źródła „do pobrania” w debrid – jak dotąd, przez okno oczekiwania.
+        if (!json.isNullOrBlank() && Prefs.stremioPlayerKind == StremioSettingsUi.ENGINE_VLC && !intent.getBooleanExtra(EXTRA_FORCE_MEDIA3, false) &&
+            !CastHub.isCasting(CastHub.Kind.STREMIO) && PlaybackEngines.libVlc.available) {
+            val s = runCatching { StremioStream.fromJson(JSONObject(json)) }.getOrNull()
+            if (s != null && s.kind == StremioStream.Kind.HTTP && (s.isDebridCached() || !pl.iptv.tv.data.DebridResolve.needsCheck(s.url))) {
+                startActivity(StremioVlcPlayerActivity.intent(this, intent, s, videoId, label, -1))
+                finish(); return
+            }
+        }
         setContentView(build())
         setupPortrait()
         loadRelated()
@@ -890,9 +901,9 @@ class StremioPlayerActivity : AppCompatActivity() {
         return CastHub.Media(stream.url, name.ifBlank { stream.title }, label, live = false, image = intent.getStringExtra(EXTRA_POSTER).orEmpty(),
             positionMs = player?.currentPosition ?: 0, headers = stream.headers,
             // (7.32) napisy z wtyczek (polskie pierwsze) i język wybranej ścieżki audio – odbiornik dostaje to samo, co grało lokalnie
-            subs = addonSubs.sortedWith(compareBy({ !StremioDecoders.isPolishSubtitle(it.lang) }, { it.lang })).take(12)
+            subs = addonSubs.filterNot { pl.iptv.tv.data.SubTranslate.isTranslated(it) }.sortedWith(compareBy({ !StremioDecoders.isPolishSubtitle(it.lang) }, { it.lang })).take(12)
                 .map { CastHub.Sub(it.url, it.lang, StremioSubs.langName(it.lang) + (if (it.addon.isNotBlank()) "  ·  ${it.addon}" else "")) },
-            activeSub = externalSub?.url?.takeIf { !subsOff },
+            activeSub = externalSub?.takeIf { !pl.iptv.tv.data.SubTranslate.isTranslated(it) }?.url?.takeIf { !subsOff },
             audioLang = selectedAudioLanguage())
     }
 
@@ -1010,6 +1021,8 @@ class StremioPlayerActivity : AppCompatActivity() {
     private fun videoFps(): Float = player?.videoFormat?.frameRate?.takeIf { it > 1f } ?: 0f
 
     fun selectExternal(s: StremioSubtitle, quiet: Boolean = false) {
+        // (7.39) tłumaczenie AI trwa kilka sekund – informacja od razu (film gra dalej)
+        if (pl.iptv.tv.data.SubTranslate.isTranslated(s)) I18n.makeToast(this, pl.iptv.tv.data.SubTranslate.WORKING, Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             // (7.37) nieudane wczytanie (pusty / uszkodzony plik, błąd serwera) – następne napisy tego samego języka, bez komunikatu
             // błędu po pierwszej próbie (dawniej film zostawał bez napisów, choć kolejne na liście działały)

@@ -291,10 +291,12 @@ class V79Test {
         val a = Robolectric.buildActivity(STubeActivity::class.java).setup().get()
         waitFor { a.rows.isNotEmpty() && a.rows.none { it.loading } }
         // kolejność i ikony
-        assertEquals(listOf("Aktualności", "Na czasie", "Muzyka", "Sport", "Dla dzieci", "Wiadomości", "Gry"), STubeScreen.CATEGORIES.map { it.title })
-        assertEquals(7, STubeScreen.CATEGORIES.map { it.icon }.distinct().size)
+        // (7.39) ósma: „Dla Ciebie” (na końcu tablicy – klucze zapisanej kolejności paska bez zmian)
+        assertEquals(listOf("Aktualności", "Na czasie", "Muzyka", "Sport", "Dla dzieci", "Wiadomości", "Gry", "Dla Ciebie"), STubeScreen.CATEGORIES.map { it.title })
+        assertEquals(8, STubeScreen.CATEGORIES.map { it.icon }.distinct().size)
         assertNotEquals(STubeScreen.CATEGORIES[0].subs.map { it.queries }, STubeScreen.CATEGORIES[5].subs.map { it.queries })   // Aktualności ≠ Wiadomości
-        assertTrue(STubeScreen.CATEGORIES.all { it.subs.size >= 5 })                    // podkategorie w każdej kategorii
+        assertTrue(STubeScreen.CATEGORIES.filter { it.id != STubeScreen.CAT_FOR_YOU }.all { it.subs.size >= 5 })                    // podkategorie w każdej kategorii tematycznej
+        assertEquals("Dla Ciebie", a.findViewById<View>(R.id.stCat7).contentDescription)
         val ids = intArrayOf(R.id.stCat0, R.id.stCat1, R.id.stCat2, R.id.stCat3, R.id.stCat4, R.id.stCat5, R.id.stCat6)
         ids.forEachIndexed { i, id -> assertEquals(STubeScreen.CATEGORIES[i].title, a.findViewById<View>(id).contentDescription) }
         // OK na kategorii → siatka od razu, bez pigułek i rzędów, fokus na pierwszym filmie

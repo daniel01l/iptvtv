@@ -39,6 +39,30 @@ object StubeSearch {
 
     const val HISTORY_MAX = 15
 
+    private fun norm(s: String) = java.text.Normalizer.normalize(s.lowercase().replace('ł', 'l'), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").trim()
+
+    /**
+     * (7.39) Fraza do wyszukania na żywo: wpisany tekst [typed] dokończony najlepszą podpowiedzią YouTube ([suggestions] – od
+     * najtrafniejszej), gdy ostatnie słowo jest niedokończone, a podpowiedź zaczyna się od wpisanego tekstu (bez polskich znaków i
+     * wielkości liter: „ksiaz” → „książulo”). Tekst zakończony spacją, krótszy niż 2 znaki albo bez pasującej podpowiedzi – bez zmian.
+     */
+    fun bestQuery(typed: String, suggestions: List<String>): String {
+        val t = typed.trim()
+        if (t.length < 2 || typed.endsWith(" ")) return t
+        val n = norm(t)
+        return suggestions.firstOrNull { val s = norm(it); s.startsWith(n) && s.length > n.length && s.length - n.length <= 24 } ?: t
+    }
+
+    /**
+     * (7.39) Kolejność wyników na żywo: kanał, którego nazwa zaczyna się od frazy (albo jest nią) – pierwszy; dalej kolejność
+     * YouTube (trafność). Czysta funkcja – testy.
+     */
+    fun rank(items: List<Item>, query: String): List<Item> {
+        val n = norm(query); if (n.isEmpty()) return items
+        val (top, rest) = items.partition { it is Item.Channel && norm(it.name).let { c -> c == n || c.startsWith(n) || n.startsWith(c) && c.length >= 4 } }
+        return top + rest
+    }
+
     /** Liczba subskrybentów skrótem: 1,2 tys. / 3,4 mln. */
     fun subscribersText(n: Long): String = when {
         n >= 1_000_000 -> "%.1f mln".format(java.util.Locale("pl"), n / 1_000_000.0).replace(",0 ", " ")

@@ -157,6 +157,7 @@ object YtEngine {
         main.removeCallbacks(startTimeout); main.removeCallbacks(tick)
         if (video?.id != v.id) { reExtracted = false; if (!goingBack) video?.let { prev -> played.removeAll { it.id == prev.id }; played += prev; if (played.size > 50) played.removeAt(0) } }
         video = v; error = null; ended = false; segments = emptyList(); lastSkipped = null
+        channelNext = null; channelVideos = emptyList(); channelJob?.cancel()
         playable = null
         Playback.stop()   // kanał IPTV (podgląd) – dwa odtwarzacze naraz to brak dekoderów na wielu TV
         listeners.forEach { it.onLoading(v) }
@@ -183,8 +184,36 @@ object YtEngine {
             resumedFrom = at
             playable = p   // stan „wczytany” dopiero po pełnej konfiguracji odtwarzacza
             listeners.forEach { it.onLoaded(p) }
+            loadChannelNext(v, p)
             main.postDelayed(startTimeout, START_TIMEOUT_MS)
             main.post(tick)
+        }
+    }
+
+    /** (7.39) Filmy kanału bieżącego filmu (od najnowszego) i następny film tego twórcy – tylko dla zwykłych filmów (nie piosenek). */
+    @Volatile var channelVideos: List<YtVideo> = emptyList(); private set
+    @Volatile var channelNext: YtVideo? = null; private set
+    private var channelJob: Job? = null
+    /** Zmiana [channelNext] (ekran odświeża propozycje). */
+    var onChannelNext: (() -> Unit)? = null
+
+    /** Adres kanału bieżącego filmu (z ekstrakcji albo z wyniku wyszukiwania). */
+    fun channelUrl(v: YtVideo? = video): String = v?.let { YtStreams.channelUrlOf(it.id).ifBlank { it.channelUrl } }.orEmpty()
+
+    /**
+     * (7.39) Po wczytaniu zwykłego filmu (vlog, test, odcinek – nie piosenka, nie transmisja): w tle lista filmów kanału i
+     * [channelNext] = kolejny nowszy, nieobejrzany film tego twórcy ([pl.iptv.tv.data.StubeMixes.nextFromChannel]). Piosenki –
+     * propozycje muzyczne jak dotąd.
+     */
+    private fun loadChannelNext(v: YtVideo, p: YtPlayable) {
+        if (p is YtPlayable.Live || isSong(v, p)) return
+        val url = channelUrl(v).ifBlank { return }
+        channelJob = scope.launch {
+            val list = runCatching { pl.iptv.tv.data.YtKeyless.channel(url).videos }.getOrDefault(emptyList())
+            if (video?.id != v.id || list.isEmpty()) return@launch
+            channelVideos = list
+            channelNext = pl.iptv.tv.data.StubeMixes.nextFromChannel(list, v.id, { StubeHistory.fractionOf(it) }, recentIds)
+            onChannelNext?.invoke()
         }
     }
 
@@ -220,6 +249,7 @@ object YtEngine {
         main.removeCallbacks(startTimeout); main.removeCallbacks(tick)
         player?.let { it.stop(); it.clearMediaItems() }
         video = null; playable = null; segments = emptyList(); error = null; background = false; audioOnly = false
+        channelNext = null; channelVideos = emptyList(); channelJob?.cancel()
         played.clear(); repeatOne = false; shuffle = false
         listeners.forEach { it.onStopped() }
         onStopRequest?.invoke()
@@ -325,7 +355,10 @@ object YtEngine {
         val p = playable ?: return null
         val v = video
         val recent = played.mapTo(HashSet()) { it.id }
-        return pl.iptv.tv.data.StubeMixes.suggest(p.related, cur.orEmpty(), p.title.ifBlank { v?.title.orEmpty() }, p.channel.ifBlank { v?.channel.orEmpty() }, recent, StubeTaste.current()).firstOrNull()
+        // (7.39) po filmie twórcy – kolejny nowszy film tego samego kanału (nie piosenka); po piosence – piosenka
+        val song = v?.let { isSong(it, p) }
+        if (song == false) channelNext?.takeIf { it.id != cur && it.id !in recent }?.let { return it }
+        return pl.iptv.tv.data.StubeMixes.suggest(p.related, cur.orEmpty(), p.title.ifBlank { v?.title.orEmpty() }, p.channel.ifBlank { v?.channel.orEmpty() }, recent, StubeTaste.current(), song).firstOrNull()
     }
 
     private val listener = object : Player.Listener {

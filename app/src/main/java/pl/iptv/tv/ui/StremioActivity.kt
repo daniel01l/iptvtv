@@ -302,7 +302,7 @@ class StremioActivity : BaseActivity() {
         pl.iptv.tv.data.StremioRecommendationEngine.init(this)
         lifecycleScope.launch { repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             pl.iptv.tv.data.StremioTaste.state.collect { p -> if (p != tasteSeen && tasteRow != null) loadTaste() } } }
-        hookVodSearch()
+        hookVodSearch(); hookSearchScreen()
         if (obsidian && !ModernV2.active) installRail()      // (v2) ikony w górnym pasku (zamiast bocznego)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { if (searchQuery != null) { query.setText(""); search("") } else leaveScreen() }
@@ -312,7 +312,7 @@ class StremioActivity : BaseActivity() {
             showLogin()
             lifecycleScope.launch { if (!pl.iptv.tv.data.VodLibrary.current().isEmpty && loginShown && !StremioAccount.loggedIn) showBoard() }
         } else {
-            intent.getStringExtra(EXTRA_QUERY)?.trim()?.takeIf { it.isNotEmpty() }?.let { q -> searchQuery = q; query.setText(q) }
+            intent.getStringExtra(EXTRA_QUERY)?.trim()?.takeIf { it.isNotEmpty() }?.let { q -> if (searchScreen) openSearchScreen(q) else { searchQuery = q; query.setText(q) } }
             showBoard()
         }
     }
@@ -651,6 +651,7 @@ class StremioActivity : BaseActivity() {
 
     private fun showKeyboard() {
         if (vodOnly) { openVodSearch(); return }      // (7.32) moduł VOD – osobne okno wyszukiwania
+        if (searchScreen) { openSearchScreen(); return }      // (7.39) Stremio – okno wyszukiwania z wynikami na żywo
         query.requestFocus()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(query, InputMethodManager.SHOW_IMPLICIT)
     }
@@ -1191,6 +1192,27 @@ class StremioActivity : BaseActivity() {
     fun openVodSearch() = startActivity(VodSearchActivity.intent(this, query.text?.toString().orEmpty().trim(),
         when (filter) { FILTER_MOVIES -> VodSearch.TYPE_MOVIES; FILTER_SERIES -> VodSearch.TYPE_SERIES; else -> VodSearch.TYPE_ALL },
         m3uGenre.takeIf { it != pl.iptv.tv.data.M3uVod.ALL }.orEmpty()))
+
+    /** (7.39) Wyszukiwanie w osobnym oknie ([StremioSearchActivity]) – poza modułem VOD i testami starej tablicy wyników. */
+    private val searchScreen get() = !vodOnly && StremioSearchActivity.SCREEN
+
+    /** Okno wyszukiwania Stremio: [q] – fraza na start; z zakładki Filmy / Seriale – ta zakładka wyników pierwsza. */
+    fun openSearchScreen(q: String = if (::query.isInitialized) query.text?.toString().orEmpty().trim() else "") {
+        if (::query.isInitialized) (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(query.windowToken, 0)
+        startActivity(StremioSearchActivity.intent(this, q, when (filter) { FILTER_MOVIES -> "movie"; FILTER_SERIES -> "series"; else -> null }))
+    }
+
+    /** (7.39) Pole „Szukaj” tablicy otwiera okno wyszukiwania (wyniki na żywo, podpowiedzi PL / EN) – bez klawiatury na tablicy. */
+    private fun hookSearchScreen() {
+        if (!searchScreen || !::query.isInitialized) return
+        query.inputType = InputType.TYPE_NULL; query.isCursorVisible = false; query.showSoftInputOnFocus = false
+        query.isFocusableInTouchMode = false; query.isFocusable = true
+        query.setOnClickListener { openSearchScreen() }
+        query.setOnEditorActionListener { _, _, _ -> openSearchScreen(); true }
+        query.setOnKeyListener { _, code, ev ->
+            if ((code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) && ev.action == KeyEvent.ACTION_UP) { openSearchScreen(); true } else false
+        }
+    }
 
     /** (7.32) Moduł VOD: pole „Szukaj” otwiera osobne okno wyszukiwania (jak w STube) – bez klawiatury na tablicy. */
     private fun hookVodSearch() {

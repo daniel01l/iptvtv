@@ -46,6 +46,8 @@ class STubeRow(val id: String, val title: String, val load: suspend (page: Strin
     var lastFocus = 0
     /** Okładki kwadratowe (muzyka, miksy, biblioteka) zamiast miniatur 16:9. */
     var square = false
+    /** (7.39) Telefon pionowo: rząd przewijany poziomo z kafelkami szerokości okładki miksu, miniatura 16:9 („Kontynuuj oglądanie”). */
+    var compact = false
     /** Rząd playlisty: otwarta playlista ([STubeScreen.playlistRow]). */
     var source: YtPlaylist? = null
     val adapter = STubeTileAdapter(this)
@@ -64,10 +66,17 @@ object STubeScreen {
     fun thumbUrl(url: String, widthPx: Int): String =
         if (widthPx in 1..400 && url.contains("ytimg.com/vi")) BIG_THUMB.replace(url) { "/mqdefault${it.groupValues[2]}.${it.groupValues[3]}" } else url
 
+    /** (7.39) Kafelek rzędu „Dla Ciebie” bez konta – połączenie sesji YouTube (logowanie kodem Google usunięte). */
+    const val LOGIN_TILE = "Połącz konto YouTube (Sesja), aby zobaczyć polecane i subskrypcje"
     const val ACT_LOGIN = "login"; const val ACT_SMARTTUBE_SEARCH = "st_search"; const val ACT_RETRY = "retry"
     /** (Po 7.33) Karta „Kreator playlisty” (pierwsza w rzędach Muzyka i Biblioteka / Playlisty) → [StubePlaylistCreatorActivity]. */
     const val ACT_CREATOR = "playlist_creator"; const val CREATOR_LABEL = "Kreator playlisty"; const val CREATOR_ICON = "🎛"
     fun creatorTile(): STubeTile = STubeTile.Action(ACT_CREATOR, CREATOR_ICON, CREATOR_LABEL)
+    /** (7.39) „Dla Ciebie”: połączenie sesji konta YouTube i dodanie linku w „Moje linki”. */
+    const val ACT_SESSION = "yt_session"; const val ACT_ADD_LINK = "add_link"
+    /** (7.39) Kategoria „Dla Ciebie” i jej podzakładki; [PL_LINK] + id – zapisane źródło z „Moje linki”. */
+    const val CAT_FOR_YOU = "cat_foryou"; const val SUB_HOME = "fy_home"; const val SUB_SUBS = "fy_subs"; const val SUB_LINKS = "fy_links"
+    const val PL_LINK = "link:"
 
     /** Wymiary kafelków (dp). */
     const val TILE_W = 236; const val THUMB_H = 126; const val CHANNEL_W = 150; const val AVATAR = 112
@@ -126,12 +135,12 @@ object STubeScreen {
 
     /** Rysowana ikona kafelka playlisty (zamiast emoji). */
     fun playlistIconKind(id: String) = when {
-        id == PL_LATER -> PlayerIcon.DELAY; id == PL_HISTORY -> PlayerIcon.QUEUE; id.startsWith(PL_MIX) || id.startsWith(PL_IMPORTED) -> PlayerIcon.MUSIC
+        id == PL_LATER -> PlayerIcon.DELAY; id == PL_HISTORY -> PlayerIcon.QUEUE; id.startsWith(PL_LINK) -> PlayerIcon.RELATED; id.startsWith(PL_MIX) || id.startsWith(PL_IMPORTED) -> PlayerIcon.MUSIC
         id == PL_LIKED -> PlayerIcon.AUTOPLAY; id.startsWith(PL_CHANNEL) -> PlayerIcon.VIDEO; else -> PlayerIcon.QUEUE
     }
 
     /** Ikona kafelka akcji wg dawnego znaku emoji. */
-    fun actionIconKind(icon: String) = when (icon) { "👤" -> PlayerIcon.USER; "⟳" -> PlayerIcon.REFRESH; "🔎" -> PlayerIcon.SEARCH; CREATOR_ICON -> PlayerIcon.SHUFFLE; else -> PlayerIcon.INFO }
+    fun actionIconKind(icon: String) = when (icon) { "＋" -> PlayerIcon.PLUS; "👤" -> PlayerIcon.USER; "⟳" -> PlayerIcon.REFRESH; "🔎" -> PlayerIcon.SEARCH; CREATOR_ICON -> PlayerIcon.SHUFFLE; else -> PlayerIcon.INFO }
 
     /** Kafelki Biblioteki: listy lokalne zawsze, z kontem – Polubione i playlisty konta (błąd API nie ukrywa list lokalnych). */
     suspend fun libraryPage(loggedIn: Boolean, page: String?): STubePage {
@@ -159,27 +168,60 @@ object STubeScreen {
             p.id == PL_LATER -> STubePage(StubeHistory.watchLater().map { STubeTile.Video(it.toVideo()) })
             p.id == PL_HISTORY -> STubePage(StubeHistory.watched().map { STubeTile.Video(it.toVideo()) })
             p.id.startsWith(PL_IMPORTED) -> STubePage(pl.iptv.tv.data.StubeImport.all().firstOrNull { it.id == p.id.removePrefix(PL_IMPORTED).toLongOrNull() }?.videos().orEmpty().map(STubeTile::Video))
+            p.id.startsWith(PL_LINK) -> STubePage(pl.iptv.tv.data.StubeLinks.byId(p.id.removePrefix(PL_LINK))?.let { pl.iptv.tv.data.StubeLinks.videos(it, page == FORCE) }.orEmpty().map(STubeTile::Video))
             p.id.startsWith(PL_MIX) -> STubePage((pl.iptv.tv.data.StubeMixes.byId(p.id.removePrefix(PL_MIX))?.let { pl.iptv.tv.data.StubeMixes.videos(it) }.orEmpty()).map(STubeTile::Video))
             p.id == PL_LIKED -> YouTubeRepository.liked(page).let { STubePage(it.videos.map(STubeTile::Video), it.nextPage) }
             // (7.17) bez klucza API (kanał / playlista z panelu wyszukiwania): kanał – filmy z wyszukiwania po nazwie, playlista – NewPipe
             p.id.startsWith(PL_CHANNEL) && !YouTubeRepository.publicAvailable -> STubePage(YtKeyless.search(p.title).map(STubeTile::Video))
             p.id.startsWith(PL_CHANNEL) -> YouTubeRepository.playlistVideos(YouTubeRepository.uploadsPlaylist(p.id.removePrefix(PL_CHANNEL)), page)
                 .let { STubePage(it.videos.map(STubeTile::Video), it.nextPage) }
-            !YouTubeRepository.publicAvailable && !YouTubeTokens.loggedIn -> STubePage(YtKeyless.playlist(p.id).second.map(STubeTile::Video))
+            // (7.39) składanki „Mix” (RD…) nie są dostępne w YouTube Data API – zawsze przez ekstraktor
+            p.id.startsWith("RD") || (!YouTubeRepository.publicAvailable && !YouTubeTokens.loggedIn) -> STubePage(YtKeyless.playlist(p.id).second.map(STubeTile::Video))
             else -> YouTubeRepository.playlistVideos(p.id, page).let { STubePage(it.videos.map(STubeTile::Video), it.nextPage) }
         }
     }.also { it.source = p; it.square = p.id.startsWith(PL_MIX) || p.id.startsWith(PL_IMPORTED) }
 
+    /** Znacznik strony: wczytanie źródła od nowa (pominięcie pamięci) – „Odśwież” w „Moje linki”. */
+    const val FORCE = "#force"
+
+    /**
+     * (7.39) Rząd podzakładki „Dla Ciebie” – wyłącznie natywne kafelki STube:
+     *  - Strona główna: polecane z konta ([pl.iptv.tv.data.YtSession.home]) – najpierw składanki „Mix”, potem filmy;
+     *  - Subskrypcje: najnowsze filmy z subskrybowanych kanałów;
+     *  - Moje linki: „+ Dodaj link YouTube” i zapisane kanały / playlisty / składanki (bez logowania).
+     * Bez sesji albo po jej wygaśnięciu – kafelek akcji „Połącz konto YouTube (Sesja)” (nigdy błąd / pusty ekran).
+     */
+    fun forYouRow(sub: Sub): STubeRow = STubeRow(CAT_FOR_YOU, "Dla Ciebie") { p ->
+        val S = pl.iptv.tv.data.YtSession
+        fun connectTile(expired: Boolean) = STubePage(listOf(STubeTile.Action(ACT_SESSION, "👤",
+            if (expired) "Sesja YouTube wygasła – połącz konto ponownie" else S.CONNECT)))
+        when (sub.id) {
+            SUB_LINKS -> STubePage(listOf<STubeTile>(STubeTile.Action(ACT_ADD_LINK, "＋", pl.iptv.tv.data.StubeLinks.ADD_LABEL)) +
+                pl.iptv.tv.data.StubeLinks.all().map { STubeTile.Playlist(YtPlaylist(PL_LINK + it.id, it.title, it.thumb)) })
+            else -> if (!S.connected) connectTile(false) else try {
+                val page = if (sub.id == SUB_SUBS) S.subscriptions(p) else S.home(p)
+                val lists = if (p == null && sub.id == SUB_HOME) page.playlists.take(12).map { STubeTile.Playlist(it) } else emptyList()
+                STubePage(lists + page.videos.map(STubeTile::Video), page.continuation)
+            } catch (e: pl.iptv.tv.data.YtSession.SessionExpired) { if (p == null) connectTile(true) else STubePage(emptyList()) }
+        }
+    }
+
+    /** Podpis kafelka źródła z „Moje linki”. */
+    fun linkLabel(id: String): String = pl.iptv.tv.data.StubeLinks.byId(id.removePrefix(PL_LINK))?.kindLabel ?: "Link"
+
     /** Dość danych na „Twoje miksy”: historia albo przesłane playlisty. */
     fun hasMixHistory() = StubeHistory.historyCount >= pl.iptv.tv.data.StubeMixes.MIN_HISTORY || pl.iptv.tv.data.StubeImport.cached.isNotEmpty()
 
-    fun rowIds(loggedIn: Boolean, personal: Boolean, query: String?, hasContinue: Boolean = false, hasMixes: Boolean = false): List<String> = buildList {
+    fun rowIds(loggedIn: Boolean, personal: Boolean, query: String?, hasContinue: Boolean = false, hasMixes: Boolean = false,
+               hasKey: Boolean = true, session: Boolean = false): List<String> = buildList {
         if (!query.isNullOrBlank()) add(ROW_SEARCH)
         if (hasContinue) add(ROW_CONTINUE)
         if (hasMixes) add(ROW_MIXES)
-        if (loggedIn && personal) add(ROW_FOR_YOU) else if (!loggedIn) add(ROW_LOGIN)
+        // (7.39) bez konta, bez sesji YouTube i bez klucza API v3 – żadnej sekcji „Dla Ciebie” ani „Subskrypcje” (dawniej karta
+        // z zachętą do logowania); sesja YouTube ([pl.iptv.tv.data.YtSession]) daje oba rzędy bez klucza i konta OAuth
+        if (session || (loggedIn && personal)) add(ROW_FOR_YOU) else if (!loggedIn && hasKey) add(ROW_LOGIN)
         // najnowsze z subskrypcji zaraz pod „Dla Ciebie” (jak karta Subskrypcje w YouTube)
-        if (loggedIn) add(ROW_SUBS)
+        if (loggedIn || session) add(ROW_SUBS)
         add(ROW_TRENDING)
         add(ROW_MUSIC)
         add(ROW_LIVE)
@@ -203,7 +245,8 @@ object STubeScreen {
     fun rows(query: String?): List<STubeRow> {
         val logged = YouTubeTokens.loggedIn
         val personal = YouTubeRepository.source == YtSource.PERSONAL
-        return rowIds(logged, personal, query, StubeHistory.hasUnfinished, hasMixHistory()).map { id ->
+        val session = pl.iptv.tv.data.YtSession.connected
+        return rowIds(logged, personal, query, StubeHistory.hasUnfinished, hasMixHistory(), YouTubeRepository.apiKeySet, session).map { id ->
             when (id) {
                 // gotowe miksy z historii oglądania (Room) – filmy z YouTube po otwarciu
                 ROW_MIXES -> STubeRow(id, "Twoje miksy") { _ ->
@@ -218,9 +261,11 @@ object STubeScreen {
                     }
                     STubePage(found.map { STubeTile.Video(it) } + STubeTile.Action(ACT_SMARTTUBE_SEARCH, "🔎", "Szukaj „${query.trim()}” w SmartTube"))
                 }
-                ROW_FOR_YOU -> STubeRow(id, "Dla Ciebie") { p -> YouTubeRepository.feed(YtSource.PERSONAL, p).let { STubePage(it.videos.map(STubeTile::Video), it.nextPage) } }
+                ROW_FOR_YOU -> STubeRow(id, "Dla Ciebie") { p ->
+                    if (session) pl.iptv.tv.data.YtSession.home(p).let { STubePage(it.videos.map(STubeTile::Video), it.continuation) }
+                    else YouTubeRepository.feed(YtSource.PERSONAL, p).let { STubePage(it.videos.map(STubeTile::Video), it.nextPage) } }
                 ROW_LOGIN -> STubeRow(id, "Dla Ciebie") { _ ->
-                    STubePage(listOf(STubeTile.Action(ACT_LOGIN, "👤", "Zaloguj się do YouTube, aby zobaczyć polecane i subskrypcje")))
+                    STubePage(listOf(STubeTile.Action(ACT_LOGIN, "👤", LOGIN_TILE)))
                 }
                 ROW_TRENDING -> STubeRow(id, "Na czasie") { p ->
                     apiOr({ YouTubeRepository.cachedTrending(null, p).let { STubePage(it.videos.map(STubeTile::Video), it.nextPage) } }) { YtKeyless.kiosk(YtKeyless.PODCASTS) }
@@ -232,7 +277,9 @@ object STubeScreen {
                 }
                 ROW_LIVE -> STubeRow(id, "Na żywo") { _ -> STubePage(YtKeyless.kiosk(YtKeyless.LIVE).map(STubeTile::Video)) }
                 // najnowsze filmy z subskrybowanych kanałów (playlisty „przesłane”, scalone po dacie)
-                ROW_SUBS -> STubeRow(id, "Subskrypcje") { _ -> STubePage(YouTubeRepository.subscriptionFeed().map(STubeTile::Video)) }
+                ROW_SUBS -> STubeRow(id, "Subskrypcje") { p ->
+                    if (session) pl.iptv.tv.data.YtSession.subscriptions(p).let { STubePage(it.videos.map(STubeTile::Video), it.continuation) }
+                    else STubePage(YouTubeRepository.subscriptionFeed().map(STubeTile::Video)) }
                 ROW_LIBRARY -> STubeRow(id, "Biblioteka / Playlisty") { p -> libraryPage(logged, p) }
                 else -> STubeRow(id, "Kanały") { _ -> STubePage(YouTubeRepository.subscriptions().map(STubeTile::Channel)) }
             }
@@ -312,6 +359,8 @@ object STubeScreen {
             Sub("review", "Recenzje i poradniki", listOf("recenzja gry", "poradnik do gry", "nowości growe")),
             Sub("esport", "E-sport", listOf("esport turniej skrót", "cs2 mecz najlepsze akcje", "lol esport")),
             Sub("retro", "Indie i retro", listOf("gry indie polecane", "retro gry", "symulator gra po polsku"))),
+        // (7.39) „Dla Ciebie” – ostatnia w tablicy (klucze zapisanej kolejności paska cat0…cat6 bez zmian), na pasku domyślnie pierwsza z kategorii
+        Category(CAT_FOR_YOU, "Dla Ciebie", PlayerIcon.STAR, subs = listOf(Sub(SUB_HOME, "Strona główna"), Sub(SUB_SUBS, "Subskrypcje"), Sub(SUB_LINKS, "Moje linki"))),
     )
 
     private val categoryCache = HashMap<String, Pair<Long, List<YtVideo>>>()
@@ -319,7 +368,7 @@ object STubeScreen {
     const val CATEGORY_MIN = 40
 
     /** Rząd (jedna strona) siatki kategorii [c] i podkategorii [sub] (domyślnie „Wszystko”); pusta lista = brak materiałów (stan pusty w ekranie). */
-    fun categoryRow(c: Category, sub: Sub? = c.subs.firstOrNull()): STubeRow = STubeRow(c.id, c.title) { p ->
+    fun categoryRow(c: Category, sub: Sub? = c.subs.firstOrNull()): STubeRow = if (c.id == CAT_FOR_YOU) forYouRow(sub ?: c.subs.first()) else STubeRow(c.id, c.title) { p ->
         if (sub != null) return@STubeRow STubePage(subVideos(c, sub, p == null).map(STubeTile::Video))
         suspend fun searched(q: String) = STubePage(
             (try { YtKeyless.search(q) } catch (e: YtException) { if (YouTubeRepository.publicAvailable) YouTubeRepository.search(q) else throw e })
@@ -402,10 +451,12 @@ class STubeTileAdapter(private val row: STubeRow) : RecyclerView.Adapter<STubeTi
 
     override fun getItemCount() = row.tiles.size
     override fun getItemViewType(position: Int) = if (feed && row.tiles[position] is STubeTile.Video) VIEW_FEED
-        else if (row.tiles[position] is STubeTile.Channel) 1 else if (row.square) 2 else 0
+        else if (row.tiles[position] is STubeTile.Channel) 1 else if (row.square) 2 else if (row.compact) VIEW_COMPACT else 0
 
     companion object {
         const val VIEW_FEED = 3
+        /** (7.39) Kafelek 16:9 o szerokości okładki kwadratowej (rząd [STubeRow.compact]). */
+        const val VIEW_COMPACT = 4
         /** Tag karty feedu (testy). */
         const val FEED_TAG = "stube_feed"
     }
@@ -462,11 +513,11 @@ class STubeTileAdapter(private val row: STubeRow) : RecyclerView.Adapter<STubeTi
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         if (viewType == VIEW_FEED) return feedHolder(parent)
         val c = parent.context
-        val channel = viewType == 1; val sq = viewType == 2
+        val channel = viewType == 1; val sq = viewType == 2; val compact = viewType == VIEW_COMPACT
         val lay = StubeTheme.layout
         val side = STubeScreen.squareSide(lay)
-        val w = Ui.dp(if (channel) STubeScreen.CHANNEL_W else if (sq) side + 12 else lay.tileW)
-        val imgW = w - Ui.dp(12); val imgH = if (channel) Ui.dp(STubeScreen.AVATAR) else if (sq) Ui.dp(side) else STubeScreen.thumbHeightPx(lay)
+        val w = Ui.dp(if (channel) STubeScreen.CHANNEL_W else if (sq || compact) side + 12 else lay.tileW)
+        val imgW = w - Ui.dp(12); val imgH = if (channel) Ui.dp(STubeScreen.AVATAR) else if (sq) Ui.dp(side) else if (compact) imgW * 9 / 16 else STubeScreen.thumbHeightPx(lay)
         val root = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL; tag = "item"; isFocusable = true; isClickable = true
             setPadding(Ui.dp(6), Ui.dp(6), Ui.dp(6), Ui.dp(8))
@@ -600,6 +651,8 @@ class STubeTileAdapter(private val row: STubeRow) : RecyclerView.Adapter<STubeTi
                 h.badge.visibility = if (h.badge.text.isEmpty()) View.GONE else View.VISIBLE
                 h.title.text = t.p.title
                 h.sub.text = when {
+                    t.p.id.startsWith(STubeScreen.PL_LINK) -> STubeScreen.linkLabel(t.p.id)
+                    t.p.id.startsWith("RD") -> "Składanka Mix"
                     t.p.id.startsWith("local:") -> "Na tym urządzeniu"
                     count >= 0 && !t.p.id.startsWith(STubeScreen.PL_MIX) -> "Playlista • $count"
                     t.p.id.startsWith(STubeScreen.PL_MIX) -> pl.iptv.tv.data.StubeMixes.byId(t.p.id.removePrefix(STubeScreen.PL_MIX))?.subtitle ?: "Gotowy miks"

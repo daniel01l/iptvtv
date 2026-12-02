@@ -46,12 +46,39 @@ object StremioAddonScores {
      * Źródła jednej rozdzielczości: najpierw polska wersja (dubbing / lektor, potem napisy – [StremioStreams.polishRank]),
      * w jej obrębie wtyczki, z których naprawdę oglądasz (więcej punktów wyżej), dalej domyślna kolejność wtyczek ([DEFAULT_ORDER]).
      */
+    /** Przedrostek klucza grupy wtyczki na liście źródeł (odróżnia od grup rozdzielczości). */
+    const val ADDON_GROUP = "@"
+
+    /**
+     * (7.38) Lista źródeł „według wtyczek”: grupy = wtyczki w kolejności z Menedżera Wtyczek (bez ręcznej kolejności – kolejność
+     * odpowiedzi / konta), klucz grupy [ADDON_GROUP] + nazwa wtyczki; w grupie od najwyższej rozdzielczości, w rozdzielczości
+     * polskie audio → polskie napisy → reszta, przy tej samej wersji najpierw gotowe w chmurze. Czysta funkcja – testy.
+     */
+    fun byAddon(l: List<StremioStream>): List<Pair<String, List<StremioStream>>> {
+        val q = StremioStreams.QUALITY_ORDER
+        fun qi(s: StremioStream) = q.indexOf(s.quality).let { if (it < 0) q.size else it }
+        val used = HashSet<String>()
+        return AddonSearchRules.sorted(l.groupBy { key(it.addonUrl) }.values.toList()) { it.first().addonUrl }.map { g ->
+            var name = g.first().addonName.ifBlank { "Wtyczka" }
+            if (!used.add(name)) { var i = 2; while (!used.add("$name ($i)")) i++; name = "$name ($i)" }
+            (ADDON_GROUP + name) to g.sortedWith(compareBy<StremioStream>({ qi(it) }, { StremioStreams.polishRank(it) }, { !it.isDebridCached() }))
+        }
+    }
+
     fun order(l: List<StremioStream>): List<StremioStream> {
         val m = load()
         // (7.34) ręczna kolejność wtyczek (Menedżer Wtyczek) przed punktami; bez niej – jak dotąd
         // (7.34) w każdej rozdzielczości najpierw źródła gotowe w chmurze debrid – także z dalszej wtyczki nad niepobranym z pierwszej
-        return l.sortedWith(compareBy<StremioStream> { !it.isDebridCached() }
+        // (7.38) kolejność ustawiona ręcznie w Menedżerze Wtyczek jest NADRZĘDNA: w każdej rozdzielczości najpierw wszystkie źródła
+        // pierwszej wtyczki z listy, potem drugiej… (w obrębie wtyczki: gotowe w chmurze, polska wersja). Dawniej ręczna kolejność
+        // była dopiero trzecim kryterium (po „chmurze” i polskiej wersji), więc lista wyglądała jak ułożona wg konta Stremio.
+        // Bez ręcznej kolejności („Kolejność automatyczna”) – jak dotąd: chmura, polska wersja, najczęściej oglądane wtyczki.
+        val manual = AddonSearchRules.customOrder
+        return l.sortedWith(compareBy<StremioStream> { if (manual) AddonSearchRules.ruleFor(it.addonUrl).priorityIndex else 0 }
+            // w obrębie wtyczki (albo całej rozdzielczości przy kolejności automatycznej): polskie audio → polskie napisy → reszta,
+            // a przy tej samej wersji językowej najpierw gotowe w chmurze
             .thenBy { StremioStreams.polishRank(it) }
+            .thenBy { !it.isDebridCached() }
             .thenBy { AddonSearchRules.ruleFor(it.addonUrl).priorityIndex }
             .thenByDescending { m[key(it.addonUrl)] ?: 0 }
             .thenBy { defaultRank(it.addonName) })
@@ -128,14 +155,20 @@ object AddonSearchRules {
     // (7.35) dodatkowe filtry źródeł wtyczki – każde źródło trafia do dokładnie jednej grupy rodzaju i kodeka; dźwięk – do każdej
     // rozpoznanej (źródło zostaje, gdy choć jeden jego rodzaj dźwięku jest dozwolony)
     const val KIND_CACHED = "cached"; const val KIND_DOWNLOAD = "download"; const val KIND_DIRECT = "direct"
-    val KINDS = listOf(KIND_CACHED, KIND_DOWNLOAD, KIND_DIRECT)
+    /** (7.38) Źródła P2P (torrent bez adresu – sam infoHash): odtwarzane przez serwer TorrServer / serwer Stremio. */
+    const val KIND_P2P = "p2p"
+    val KINDS = listOf(KIND_CACHED, KIND_DOWNLOAD, KIND_DIRECT, KIND_P2P)
     const val OTHER = "other"
     val CODECS = listOf("hevc", "h264", "av1", OTHER)
     val AUDIO = listOf("atmos", "truehd", "dts", "dolby", "aac", OTHER)
-    fun kindLabel(k: String) = when (k) { KIND_CACHED -> "Debrid – gotowe w chmurze (start od razu)"; KIND_DOWNLOAD -> "Debrid – do pobrania"; else -> "Bezpośrednie / pozostałe" }
+    fun kindLabel(k: String) = when (k) { KIND_CACHED -> "Debrid – gotowe w chmurze (start od razu)"; KIND_DOWNLOAD -> "Debrid – do pobrania"
+        KIND_P2P -> "P2P / torrent (wymaga serwera TorrServer lub serwera Stremio)"; else -> "Bezpośrednie / pozostałe" }
     fun codecLabel(k: String) = when (k) { "hevc" -> "HEVC (H.265)"; "h264" -> "H.264 (AVC)"; "av1" -> "AV1"; else -> "Inne / nieokreślony" }
     fun audioLabel(k: String) = when (k) { "atmos" -> "Dolby Atmos"; "truehd" -> "Dolby TrueHD"; "dts" -> "DTS / DTS-HD"; "dolby" -> "Dolby Digital (AC3 / E-AC3)"; "aac" -> "AAC"; else -> "Inne / nieokreślony" }
-    fun kindOf(s: StremioStream) = when { s.isDebridCached() -> KIND_CACHED; DebridResolve.needsCheck(s.url) -> KIND_DOWNLOAD; else -> KIND_DIRECT }
+    fun kindOf(s: StremioStream) = when {
+        s.kind == StremioStream.Kind.TORRENT -> KIND_P2P
+        s.isDebridCached() -> KIND_CACHED; DebridResolve.needsCheck(s.url) -> KIND_DOWNLOAD; else -> KIND_DIRECT
+    }
     /** Podsumowanie wyboru na pigułce / w wierszu: „wszystkie”, „brak” albo lista krótkich etykiet. */
     fun summary(all: List<String>, on: Set<String>, label: (String) -> String) = when {
         on.containsAll(all) -> "wszystkie"; on.isEmpty() -> "brak"; on == setOf(KIND_CACHED) -> "tylko chmura"

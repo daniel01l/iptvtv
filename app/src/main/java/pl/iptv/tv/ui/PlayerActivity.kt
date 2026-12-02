@@ -494,6 +494,7 @@ class PlayerActivity : BaseActivity() {
         playerView.post { if (player != null) { ensureSurfaceType(); Playback.reattach(playerView); if (isCatchup) playerView.showController() } }
         handler.removeCallbacks(scoresTick); handler.postDelayed(scoresTick, 2000)
         showGoals(pl.iptv.tv.data.Scores.takeGoals())          // gole wykryte, gdy odtwarzacz był w tle (menu, przewodnik)
+        updateAutoPip()
     }
 
     override fun onStop() {
@@ -510,9 +511,24 @@ class PlayerActivity : BaseActivity() {
         Playback.onSurfaceTypeChanged = null; Playback.onFrameDropFallback = null
         Playback.detach(playerView)
         // (7.29+) LibVLC nie gra w tle (dekoder i połączenie zwolnione); onStart → playCurrent uruchamia go ponownie
+        // (7.39) …ale telewizja ma grać dalej pod ekranami otwartymi z odtwarzacza (menu ikon po przytrzymaniu OK, Ustawienia,
+        // Program TV, lista kanałów z podglądem): kanał z LibVLC przekazywany wspólnemu odtwarzaczowi Media3 ([Playback]) – tak jak
+        // kanały Media3 grają w tle od zawsze. Nie przy wyjściu z aplikacji / zamknięciu odtwarzacza, nie pod STube / Stremio /
+        // pulpitem (te ekrany wstrzymują telewizję), nie w archiwum i nie podczas przesyłania.
+        val handOff = engines.vlcActive && !isFinishing && !isChangingConfigurations && !isCatchup && pl.iptv.tv.IptvApp.isForeground &&
+            !BaseActivity.topPausesLiveTv && !CastHub.casting
+        val bgChannel = list.getOrNull(pos)
         engines.releaseAll()
+        if (handOff && bgChannel != null && !pl.iptv.tv.data.Parental.needsPin(bgChannel)) runCatching {
+            Playback.play(this, bgChannel, bgChannel.url)
+            BaseActivity.topScreen?.get()?.refreshLiveVideo()
+            vlcHandOffs++
+        }
         player = null
     }
+
+    /** (7.39) Ile razy kanał z LibVLC przeszedł do odtwarzacza w tle przy wyjściu do menu (diagnostyka / testy). */
+    var vlcHandOffs = 0; private set
 
     /** Na telefonach panele zajmują część ekranu zamiast stałej szerokości z TV. */
     private fun fitPanelsToScreen() {
@@ -1458,10 +1474,22 @@ class PlayerActivity : BaseActivity() {
         return if (text && items.size == 1) emptyList() else items
     }
 
+    /**
+     * (7.39) Telefon / tablet, Android 12+: okienko obrazu w obrazie otwiera się samo przy wyjściu gestem / HOME („Automatycznie
+     * przy wyjściu z odtwarzacza” w Ustawieniach) – płynnie, także dla LibVLC; starsze systemy – [onUserLeaveHint].
+     */
+    private fun updateAutoPip() {
+        if (android.os.Build.VERSION.SDK_INT < 31 || !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        runCatching {
+            setPictureInPictureParams(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9))
+                .setAutoEnterEnabled(Prefs.pipAuto && !CastHub.casting).build())
+        }
+    }
+
     // ----- obraz w obrazie -----
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Prefs.pipAuto && android.os.Build.VERSION.SDK_INT >= 26 && player?.isPlaying == true &&
+        if (Prefs.pipAuto && android.os.Build.VERSION.SDK_INT >= 26 && (player?.isPlaying == true || engines.vlcActive) &&
             packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             runCatching { enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build()) }
         }

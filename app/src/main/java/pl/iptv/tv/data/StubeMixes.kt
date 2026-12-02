@@ -172,8 +172,19 @@ object StubeMixes {
     private val NON_MUSIC = Regex("""(?i)\bvlog|\bvlogi|#\d+|\bodc(inek)?\b|\bepisode|\bep\.? ?\d+|trailer|zwiastun|\breview|recenzj|reaction|reakcj|gameplay|let'?s play|unboxing|tutorial|poradnik|\bchallenge|wyzwanie|podcast|wywiad|interview|\bnews\b|wiadomo[sś]ci|q ?& ?a\b|full movie|cały film|\bstream\b|asmr|storytime|\bprank|\bshorts?\b|\bfail|\bfilm\b|\bserial|\bkurs\b|lekcj|\bunboxing|\bgra\b""")
     private val ARTIST_TITLE = Regex("""^.{2,45}\s[-–—]\s.{2,}""")
 
+    /**
+     * (7.38) Piosenka stworzona przez AI (Suno, Udio, „AI cover”, „AI generated”, „wygenerowane przez AI”, kanały „… AI Music”) –
+     * nie trafia do propozycji / kolejki automatycznej, miksów ani Kreatora playlisty. Samo „Ai” w tytule (np. „Ai Se Eu Te Pego”)
+     * nie wystarcza – potrzebne słowo towarzyszące albo znacznik.
+     */
+    private val AI_WORDS = """cover|covers|generated|song|songs|music|version|remix|made|voice|vocals?|singing|sings|parody|piosenk\w*|muzyk\w*|wersj\w*|utw[oó]r\w*"""
+    private val AI_TITLE = Regex("""(?i)\ba\.?i\.?[ -](""" + AI_WORDS + """)\b|\b(cover|song|music|generated|made|created|written|sung|stworzon\w*|wygenerowan\w*|napisan\w*|za[sś]piewan\w*|piosenk\w*|muzyk\w*)( (by|with|using|przez|z|od))? a\.?i\b""" +
+        """|\bsuno\b|\budio\b|sztuczn\w+ inteligencj\w*|artificial intelligence|[\[(]\s*ai\s*[\])]|#ai(music|cover|song|generated)?\b|#suno\w*""")
+    private val AI_CHANNEL = Regex("""(?i)\ba\.?i\.?[ -]?(music|songs?|covers?|hits?|beats|studio|records|radio|muzyka|piosenki)\b|\b(music|songs?|covers?|hits?|beats|muzyka|piosenki)[ -](by |with )?a\.?i\b|\bsuno\b|\budio\b""")
+    fun isAiSong(title: String, channel: String = ""): Boolean = AI_TITLE.containsMatchIn(title) || AI_CHANNEL.containsMatchIn(channel)
+
     /** Nie nadaje się na utwór w playliście: składanka, vlog / film / odcinek albo za długie (> [MAX_TRACK_SEC] / 9 min). */
-    fun isNonTrack(v: YtVideo): Boolean = isCompilation(v) || NON_MUSIC.containsMatchIn(v.title) || durationSec(v.duration) > 9 * 60
+    fun isNonTrack(v: YtVideo): Boolean = isCompilation(v) || NON_MUSIC.containsMatchIn(v.title) || durationSec(v.duration) > 9 * 60 || isAiSong(v.title, v.channel)
 
     /**
      * Pewny utwór (propozycje po piosence): nie [isNonTrack] i wyraźny znak muzyki – oznaczenia w tytule, kanał „- Topic” / VEVO,
@@ -186,7 +197,15 @@ object StubeMixes {
      * (nie więcej niż [MAX_PER_ARTIST] z jednego, o ile jest z czego wybierać). Nie-muzyka – lista bez zmian. Czysta funkcja – testy.
      */
     fun suggest(related: List<YtVideo>, currentId: String, currentTitle: String, currentChannel: String, recent: Set<String> = emptySet(),
-                taste: StubeTaste.Profile = StubeTaste.EMPTY): List<YtVideo> {
+                taste: StubeTaste.Profile = StubeTaste.EMPTY, currentIsSong: Boolean? = null): List<YtVideo> {
+        // (7.39) po zwykłym filmie (vlog, test, odcinek twórcy – [currentIsSong] false) nie proponujemy piosenek: najpierw filmy
+        // tego samego kanału, potem pozostałe nie-utwory; utwory tylko na końcu (gdy YouTube nie podał nic innego)
+        if (currentIsSong == false) {
+            val base = related.filter { it.id != currentId && it.id !in recent }
+            val same = artistKey(currentChannel)
+            val (videos, tracks) = base.partition { !isTrack(it) && !isMusicVideo(it.title, it.channel) }
+            return videos.sortedByDescending { if (same.isNotEmpty() && artistKey(it.channel) == same) 1 else 0 } + tracks
+        }
         if (!isMusicVideo(currentTitle, currentChannel) && related.none { isMusicVideo(it.title, it.channel) }) return related.filter { it.id != currentId }
         val g = GENRES.firstOrNull { it.pattern.containsMatchIn(currentTitle + " " + currentChannel) }
         val base = related.filter { it.id != currentId && it.id !in recent && it.duration != "P0D" && isTrack(it) }
@@ -195,6 +214,29 @@ object StubeMixes {
         return diversify(StubeTaste.rank(ranked, taste, currentTitle, currentChannel), MAX_PER_ARTIST, SUGGEST_MIN)
     }
     const val SUGGEST_MIN = 12
+
+    /** (7.39) Film kanału uznany za obejrzany (nie jest proponowany jako następny). */
+    const val CHANNEL_WATCHED = 0.9f
+    /** Krótsze filmy kanału (Shorts) nie są propozycją następnego filmu. */
+    const val CHANNEL_MIN_SEC = 61
+
+    /**
+     * (7.39) Następny film twórcy po obejrzeniu [currentId]: [channelVideos] – filmy kanału od najnowszego. Kolejny NOWSZY od
+     * bieżącego (najbliższy w czasie), z pominięciem obejrzanych ([watched] – część obejrzana 0..1), transmisji, Shorts i ostatnio
+     * odtwarzanych ([recent]); gdy nowszego nie ma (oglądany jest najnowszy albo film spoza pierwszej strony kanału) – najnowszy
+     * nieobejrzany film kanału. Null – nic do zaproponowania. Czysta funkcja – testy.
+     */
+    fun nextFromChannel(channelVideos: List<YtVideo>, currentId: String, watched: (String) -> Float?, recent: Set<String> = emptySet()): YtVideo? {
+        fun ok(v: YtVideo): Boolean {
+            if (v.id == currentId || v.id in recent || v.duration == "P0D") return false
+            val sec = durationSec(v.duration)
+            if (sec in 1 until CHANNEL_MIN_SEC) return false
+            return (watched(v.id) ?: 0f) < CHANNEL_WATCHED
+        }
+        val i = channelVideos.indexOfFirst { it.id == currentId }
+        if (i > 0) (i - 1 downTo 0).map { channelVideos[it] }.firstOrNull(::ok)?.let { return it }
+        return channelVideos.firstOrNull(::ok)
+    }
 
     /** Klucz wykonawcy filmu (kanał bez „- Topic” / VEVO). */
     fun artistKey(channel: String): String = channel.trim().removeSuffix("- Topic").removeSuffix("VEVO").trim().lowercase()

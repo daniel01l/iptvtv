@@ -159,6 +159,8 @@ object CastHub {
     private fun ensureBackend(c: Context): Backend? {
         if (!initDone) {
             initDone = true
+            // (7.39) Android TV / Google TV: bez ikony i wyszukiwania Cast (telewizor jest odbiornikiem, nie nadajnikiem)
+            if (runCatching { TvResolution.isTv(c) }.getOrDefault(false)) { backend = null; ready = false; return null }
             backend = runCatching { backendFactory() }.getOrNull()
             ready = backend?.let { b -> runCatching { b.init(c.applicationContext) }.getOrDefault(false) } == true
             if (!ready) backend = null

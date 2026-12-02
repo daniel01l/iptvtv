@@ -138,6 +138,6 @@ class V717StubeSearchTest {
         // usunięcie z historii (przytrzymanie OK na pigułce)
         a.vm.forget("stare hasło"); idle(300)
         assertEquals(listOf("qw"), a.vm.history.value)
-        assertTrue(StubeSearch.HISTORY_MAX == 15 && STubeSearchViewModel.DEBOUNCE_MS == 250L)
+        assertTrue(StubeSearch.HISTORY_MAX == 15 && STubeSearchViewModel.DEBOUNCE_MS == 220L)
     }
 }

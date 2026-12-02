@@ -464,7 +464,7 @@ object StremioSubs {
     }
 
     /** Nazwa języka z kodu ISO 639-2 (OpenSubtitles: „pol”, „eng”). */
-    fun langName(code: String): String = when (code.trim().lowercase().let { if (it == "polish" || it == "polski") "pol" else if (it == "english") "eng" else it }.take(3)) {
+    fun langName(code: String): String = if (code == SubTranslate.LANG) SubTranslate.LABEL else when (code.trim().lowercase().let { if (it == "polish" || it == "polski") "pol" else if (it == "english") "eng" else it }.take(3)) {
         "pol", "pl" -> "Polski"; "eng", "en" -> "Angielski"; "ger", "deu", "de" -> "Niemiecki"; "fre", "fra", "fr" -> "Francuski"
         "spa", "es" -> "Hiszpański"; "ita", "it" -> "Włoski"; "rus", "ru" -> "Rosyjski"; "ukr", "uk" -> "Ukraiński"; "cze", "ces", "cs" -> "Czeski"
         "por", "pt" -> "Portugalski"; "dut", "nld", "nl" -> "Niderlandzki"; "swe", "sv" -> "Szwedzki"; "tur", "tr" -> "Turecki"

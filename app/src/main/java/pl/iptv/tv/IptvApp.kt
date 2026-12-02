@@ -127,6 +127,8 @@ class IptvApp : Application(), coil.ImageLoaderFactory {
         if (android.os.Build.FINGERPRINT != "robolectric") S.safe("imageCache") { dropOldImageCache() }
         S.safe("repository") { Repository.init(this) }
         S.safe("youtubeTokens") { pl.iptv.tv.data.YouTubeTokens.init(this) }
+        S.safe("youtubeSession") { pl.iptv.tv.data.YtSession.init(this) }
+        S.safe("subTranslate") { pl.iptv.tv.data.SubTranslate.init(this) }
         S.safe("stubeHistory") { pl.iptv.tv.data.StubeHistory.init(this) }
         // dobrane silniki kanałów – do pamięci w tle (w testach Robolectric nie: wyścig z zamykaniem bazy testu – zakleszczenie Room)
         if (android.os.Build.FINGERPRINT != "robolectric") S.safe("channelEngines") { pl.iptv.tv.data.ChannelEngines.loadAsync() }

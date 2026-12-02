@@ -183,6 +183,8 @@ object Prefs {
     /** (7.14) Odrzucone utwory STube (wykonawcy, gatunki, id) – patrz [StubeTaste]. */
     var ytDislikes: String get() = str("yt_dislikes"); set(v) = put("yt_dislikes", v)
     /** (7.16) Pasek boczny STube: kolejność ikon (klucze po przecinku; puste = domyślna) i ukryte ikony. */
+    /** (7.39) STube → „Dla Ciebie” → „Moje linki” (JSON – [StubeLinks]). */
+    var stubeLinks: String get() = str("stube_links"); set(v) = put("stube_links", v)
     var stubeRailOrder: String get() = str("stube_rail_order"); set(v) = put("stube_rail_order", v)
     var stubeRailHidden: String get() = str("stube_rail_hidden"); set(v) = put("stube_rail_hidden", v)
     /** (7.16) Ręczne przesunięcia synchronizacji tekstu: „idFilmu=ms” po przecinku (ostatnie 200). */
@@ -253,6 +255,8 @@ object Prefs {
     /** (7.23) Położenie napisów Stremio (indeks [pl.iptv.tv.ui.StremioPlayerActivity.SUB_POSITIONS]). */
     var stremioSubPos: Int get() = int("stremio_sub_pos", 1); set(v) = putInt("stremio_sub_pos", v)
     var stremioSubLang: String get() = str("stremio_sub_lang", "pol"); set(v) = put("stremio_sub_lang", v)
+    /** (7.39) Pozycje „Polski – tłumaczenie AI” na liście napisów Stremio, gdy brak polskich ([SubTranslate]). */
+    var stremioSubTranslate: Boolean get() = bool("stremio_sub_tr", true); set(v) = putBool("stremio_sub_tr", v)
     /** Źródła Stremio bez polskiej ścieżki mimo oznaczenia lektora (skróty kluczy, po jednym w linii). */
     var stremioNotPolish: String get() = str("stremio_not_pl"); set(v) = put("stremio_not_pl", v)
     /** (7.18) Wtyczki Stremio, z których naprawdę się ogląda (JSON adres → liczba seansów ≥ 10 %). */
@@ -261,6 +265,8 @@ object Prefs {
     var stremioAddonRules: String get() = str("stremio_addon_rules"); set(v) = put("stremio_addon_rules", v)
     /** (7.35) Silnik odtwarzacza Stremio: 0 – automatyczny (Media3), 1 – Media3 w trybie zgodności (dekodery programowe / FFmpeg), 2 – odtwarzacz zewnętrzny, 3 – wbudowany LibVLC (7.36). */
     var stremioPlayerKind: Int get() = int("stremio_player_kind", 0).coerceIn(0, 3); set(v) = putInt("stremio_player_kind", v.coerceIn(0, 3))
+    /** (7.38) Układ listy źródeł Stremio: 0 – grupy rozdzielczości, 1 – grupy wtyczek (kolejność z Menedżera Wtyczek). */
+    var stremioSourceGroups: Int get() = int("stremio_src_groups", 0).coerceIn(0, 1); set(v) = putInt("stremio_src_groups", v.coerceIn(0, 1))
     /** Serwer strumieniujący źródła P2P (TorrServer / serwer Stremio), np. „192.168.1.10:11470”; pusty – szukanie na tym urządzeniu. */
     var torrentServer: String get() = str("torrent_server"); set(v) = put("torrent_server", v)
     // ---- (7.27) dawne motywy X25 / PS5 (usunięte, kopia: docs/archiwum_motywy/) – odczyt tylko przy migracji (Ui.migrateRemovedThemes) ----

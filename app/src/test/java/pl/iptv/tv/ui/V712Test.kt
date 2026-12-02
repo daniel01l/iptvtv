@@ -56,7 +56,8 @@ class V712Test {
         val vids = runBlocking { STubeScreen.subVideos(trending, trending.subs.first()) }
         assertTrue("było ${vids.size}", vids.size >= STubeScreen.CATEGORY_MIN)
         assertEquals(vids.size, vids.map { it.id }.distinct().size)
-        STubeScreen.CATEGORIES.forEach { assertTrue(it.title, it.subs.size >= 5 && it.subs.first().title == "Wszystko") }
+        // (7.39) „Dla Ciebie” ma własne podzakładki (Strona główna / Subskrypcje / Moje linki) – nie jest kategorią tematyczną
+        STubeScreen.CATEGORIES.filter { it.id != STubeScreen.CAT_FOR_YOU }.forEach { assertTrue(it.title, it.subs.size >= 5 && it.subs.first().title == "Wszystko") }
         val music = STubeScreen.CATEGORIES.first { it.id == "cat_music" }
         assertTrue(music.subs.map { it.title }.containsAll(listOf("Na czasie", "Popularne", "Rock", "Hip-hop i rap", "Składanki")))
     }

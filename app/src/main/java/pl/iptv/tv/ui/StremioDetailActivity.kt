@@ -111,6 +111,8 @@ class StremioDetailActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setThemedContent(build())
+        // (7.38) silnik LibVLC: biblioteki natywne wczytywane w tle już tutaj (szybszy start pierwszego źródła)
+        if (pl.iptv.tv.data.Prefs.stremioPlayerKind == StremioSettingsUi.ENGINE_VLC && PlaybackEngines.libVlc.available) StremioVlcPlayerActivity.warmUp()
         updateLibraryButton()                 // (7.20) stan „Do obejrzenia” od razu (oba układy)
         title.text = intent.getStringExtra(EXTRA_NAME)
         intent.getStringExtra(EXTRA_POSTER)?.takeIf { it.isNotBlank() }?.let { poster.load(it) { crossfade(false); fitTo(poster, Ui.dp(170), Ui.dp(252)) } }
@@ -854,21 +856,24 @@ class StremioDetailActivity : BaseActivity() {
 
         /** Czysta funkcja (bez dostępu do widoków): grupy rozdzielczości z polską wersją na górze każdej grupy, komunikaty. */
         fun prepare(gs: List<StremioSourceGroup>): SourcePrepared {
-            // (7.18) bez źródeł P2P (torrent bez adresu) – na TV się nie otwierają
+            // (7.38) źródła P2P (torrent bez adresu) znowu na liście – o tym, czy wtyczka je pokazuje, decyduje „Rodzaj źródeł” w
+            // Menedżerze Wtyczek (osobny rodzaj „P2P”). Od 7.18 były tu wycinane po cichu, więc przy „Wszystkie rodzaje” i tak
+            // zostawały same źródła z chmury. Odtwarzanie: serwer TorrServer / serwer Stremio (okno z instrukcją, gdy go nie ma).
             val raw = gs.flatMap { it.streams }
-            val all = raw.filter { it.kind != StremioStream.Kind.TORRENT }
+            val all = raw
             val groups = all.groupBy { it.quality }
             val order = StremioStreams.QUALITY_ORDER + (groups.keys - StremioStreams.QUALITY_ORDER.toSet())
             // (7.18) w rozdzielczości: najpierw wtyczki, z których naprawdę oglądasz (≥ 10 % filmu), dalej polska wersja i kolejność wtyczki
             // (7.32) grupa „Lista” – ten sam tytuł w liście M3U (ostatnia, kolejność już ustalona: polska wersja pierwsza)
-            val by = order.mapNotNull { q -> groups[q]?.let { l -> q to pl.iptv.tv.data.StremioAddonScores.order(l) } } +
+            // (7.38) Ustawienia Stremio → „Układ listy źródeł”: grupy wtyczek (kolejność z Menedżera Wtyczek) zamiast rozdzielczości
+            val by = (if (pl.iptv.tv.data.Prefs.stremioSourceGroups == 1) pl.iptv.tv.data.StremioAddonScores.byAddon(all)
+                else order.mapNotNull { q -> groups[q]?.let { l -> q to pl.iptv.tv.data.StremioAddonScores.order(l) } }) +
                 (if (listStreams.isNotEmpty()) listOf(pl.iptv.tv.data.M3uVod.LIST_GROUP to listStreams) else emptyList())
             val notes = buildList<SourceItem> {
                 // (7.11) błędy i przekroczenia czasu wtyczek są pomijane po cichu (bez komunikatów w trakcie wyszukiwania)
                 // (7.7) jeden, jednolity wiersz zamiast listy wczytywanych wtyczek
                 if (gs.any { it.loading }) add(SourceItem.Loading)
-                if (all.isEmpty() && listStreams.isEmpty() && gs.none { it.loading }) add(SourceItem.Note(if (raw.isNotEmpty()) "Są tylko źródła P2P (torrent) – nie są obsługiwane. Użyj wtyczki z debrid."
-                    else "Brak źródeł dla tego tytułu we włączonych wtyczkach."))
+                if (all.isEmpty() && listStreams.isEmpty() && gs.none { it.loading }) add(SourceItem.Note("Brak źródeł dla tego tytułu we włączonych wtyczkach (sprawdź też „Rodzaj źródeł” w Menedżerze Wtyczek)."))
             }
             return SourcePrepared(by, by.flatMap { it.second }, notes)
         }
@@ -919,7 +924,7 @@ class StremioDetailActivity : BaseActivity() {
 
         fun firstSource() = items.indexOfFirst { it is SourceItem.Source }.takeIf { it >= 0 } ?: items.indexOfFirst { it is SourceItem.Quality }.takeIf { it >= 0 }
             ?: items.indexOf(SourceItem.Loading).coerceAtLeast(0)
-        fun qualityName(q: String) = when (q) { "4K" -> "4K UHD"; "" -> "Inna jakość"; "CAM" -> "CAM (nagranie z kina)"; else -> q }
+        fun qualityName(q: String) = if (q.startsWith(pl.iptv.tv.data.StremioAddonScores.ADDON_GROUP)) "🧩 " + q.drop(1) else when (q) { "4K" -> "4K UHD"; "" -> "Inna jakość"; "CAM" -> "CAM (nagranie z kina)"; else -> q }
 
         override fun getItemCount() = items.size
         override fun getItemViewType(position: Int) = when (items[position]) { is SourceItem.Quality -> 0; is SourceItem.Source -> 1; is SourceItem.Note -> 2; SourceItem.Loading -> 3 }
@@ -976,7 +981,7 @@ class StremioDetailActivity : BaseActivity() {
                 is SourceItem.Source -> (h.itemView as LinearLayout).let { box ->
                     val s = it.s
                     (box.getChildAt(0) as TextView).text = s.badges.ifBlank { s.name.replace('\n', ' ') }
-                    (box.getChildAt(1) as TextView).text = "🧩 ${s.addonName}  ·  ${s.headline}"
+                    (box.getChildAt(1) as TextView).text = if (pl.iptv.tv.data.Prefs.stremioSourceGroups == 1) s.headline else "🧩 ${s.addonName}  ·  ${s.headline}"
                     box.getChildAt(2)?.visibility = if (s.isDebridCached()) View.VISIBLE else View.GONE
                 }
             }

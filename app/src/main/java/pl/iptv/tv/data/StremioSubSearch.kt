@@ -50,7 +50,17 @@ object StremioSubSearch {
 
     /** Kolejność w menu i dla automatu: polskie, [preferred] (zapamiętany wybór), angielskie, reszta alfabetycznie; stabilnie. */
     fun rank(list: List<StremioSubtitle>, preferred: String = ""): List<StremioSubtitle> =
-        list.sortedWith(compareBy({ !isPolish(it.lang) }, { preferred.isBlank() || !it.lang.equals(preferred, true) }, { !isEnglish(it.lang) }, { it.lang.lowercase() }))
+        withTranslation(list).sortedWith(compareBy({ !isPolish(it.lang) }, { it.lang != SubTranslate.LANG }, { preferred.isBlank() || !it.lang.equals(preferred, true) }, { !isEnglish(it.lang) }, { it.lang.lowercase() }))
+
+    /**
+     * (7.39) Bez polskich napisów: do [SubTranslate.MAX_OFFERS] pozycji „Polski – tłumaczenie AI” utworzonych z angielskich
+     * napisów (zaraz za polskimi, przed angielskimi). Z polskimi napisami albo przy wyłączonym tłumaczeniu – lista bez zmian.
+     */
+    fun withTranslation(list: List<StremioSubtitle>, enabled: Boolean = runCatching { Prefs.stremioSubTranslate }.getOrDefault(true)): List<StremioSubtitle> {
+        val base = list.filterNot { SubTranslate.isTranslated(it) }
+        if (!enabled || base.any { isPolish(it.lang) }) return base
+        return base + base.filter { isEnglish(it.lang) && it.url.startsWith("http") }.take(SubTranslate.MAX_OFFERS).map(SubTranslate::offer)
+    }
 
     private suspend fun ask(a: StremioAddon, type: String, id: String, filename: String, size: Long): List<StremioSubtitle>? {
         for (attempt in 0..1) {
@@ -90,6 +100,8 @@ object StremioSubSearch {
 
     /** Wiersze napisów [s]; [fps] – klatkaż filmu dla formatów liczonych w klatkach (MicroDVD). Błąd, gdy plik nie jest napisami. */
     suspend fun load(s: StremioSubtitle, fps: Float = 0f): List<StremioSubs.Line> {
+        // (7.39) pozycja „tłumaczenie AI”: angielski plik → wiersze → polskie teksty (czasy bez zmian)
+        if (SubTranslate.isTranslated(s)) return SubTranslate.translate(load(s.copy(url = SubTranslate.sourceUrl(s), lang = "eng"), fps), SubTranslate.sourceUrl(s))
         val text = StremioApi.subtitleText(s.url)
         val lines = withContext(Dispatchers.Default) { StremioSubs.parse(text, fps) }
         if (lines.size < MIN_LINES) throw StremioException("Plik napisów jest pusty albo w nieznanym formacie")

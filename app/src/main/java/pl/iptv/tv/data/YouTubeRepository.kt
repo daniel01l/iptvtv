@@ -16,6 +16,8 @@ data class YtVideo(
     val thumb: String = "", val publishedAt: String = "", val duration: String = "",
     /** (7.22) Liczba wyświetleń (0 – nieznana) i awatar kanału (pionowy feed STube na telefonie). */
     val views: Long = 0, val channelThumb: String = "",
+    /** (7.39) Adres kanału (NewPipe `uploaderUrl`) – „Więcej z kanału” i następny film tego twórcy; pusty – nieznany. */
+    val channelUrl: String = "",
 ) {
     val url get() = "https://www.youtube.com/watch?v=$id"
 }
@@ -35,7 +37,7 @@ enum class YtSource(val label: String) {
 /** Wynik: faktyczne źródło ([fellBack] – spersonalizowane niedostępne, pokazano trendy). */
 data class YtFeed(val source: YtSource, val videos: List<YtVideo>, val nextPage: String? = null, val fellBack: Boolean = false)
 
-class YtException(message: String, val http: Int = 0) : Exception(message)
+open class YtException(message: String, val http: Int = 0) : Exception(message)
 
 /**
  * YouTube Data API v3. Zapytania z kontem – nagłówek Bearer z [YouTubeAuth.accessToken] (401 → odświeżenie i ponowienie),
@@ -48,6 +50,8 @@ object YouTubeRepository {
     private const val PAGE = 25
 
     val apiKey: String get() = Prefs.ytApiKey.trim().ifBlank { BuildConfig.YT_API_KEY }
+    /** (7.39) Jest klucz YouTube Data API v3 (wpisany albo wbudowany) – bez niego i bez konta STube nie pokazuje sekcji konta. */
+    val apiKeySet: Boolean get() = runCatching { apiKey.isNotBlank() }.getOrDefault(false)
 
     var source: YtSource get() = YtSource.of(Prefs.ytSource); set(v) { Prefs.ytSource = v.ordinal; clearCache() }
 

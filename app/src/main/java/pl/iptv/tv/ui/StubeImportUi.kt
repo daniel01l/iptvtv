@@ -32,6 +32,7 @@ object StubeImportUi {
     @Volatile var current: AlertDialog? = null; private set
 
     private enum class Step { INPUT, LOADING, PREVIEW, ERROR }
+    const val SAVE_LINK = "＋ Zapisz ten link w „Moje linki”"
 
     fun show(a: AppCompatActivity, initial: String? = null): AlertDialog {
         current?.let { runCatching { it.dismiss() } }
@@ -55,12 +56,18 @@ object StubeImportUi {
         val status = TextView(a).apply { textSize = 16f; visibility = View.GONE }
         val bar = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; visibility = View.GONE }
         val details = TextView(a).apply { tag = "text2"; textSize = 14f; visibility = View.GONE }
+        // (7.39) adres playlisty / składanki „Mix” YouTube: szybki zapis źródła w STube → „Dla Ciebie” → „Moje linki” (bez kopiowania utworów)
+        val saveLink = TextView(a).apply {
+            tag = "item"; text = SAVE_LINK; textSize = 15f; isFocusable = true; isClickable = true; visibility = View.GONE
+            setPadding(px(14), px(9), px(14), px(9))
+        }
         val box = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL; setPadding(px(24), px(8), px(24), px(4))
             listOf<View>(intro, input, phone).forEach { addView(it, LinearLayout.LayoutParams(-1, -2)) }
             // (7.21) kod QR z adresem strony – bez wpisywania IP na telefonie
             RemoteServer.localIps().firstOrNull()?.let { ip -> addView(QrCode.image(a, "http://$ip:${RemoteServer.PORT}", 120), LinearLayout.LayoutParams(px(120), px(120)).apply { topMargin = px(6) }) }
             listOf<View>(status, bar, details).forEach { addView(it, LinearLayout.LayoutParams(-1, -2)) }
+            addView(saveLink, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(8) })
         }
         val d = Ui.dialog(a).setTitle("＋ Dodaj playlistę").setView(box)
             .setPositiveButton("Sprawdź", null).setNeutralButton("Wklej", null).setNegativeButton("Anuluj", null).create()
@@ -84,7 +91,9 @@ object StubeImportUi {
             }
             btn(AlertDialog.BUTTON_POSITIVE)?.isEnabled = s != Step.LOADING
             btn(AlertDialog.BUTTON_NEUTRAL)?.visibility = View.VISIBLE
+            saveLink.visibility = if (s != Step.LOADING && pl.iptv.tv.data.StubeLinks.classify(input.text.toString()) != null) View.VISIBLE else View.GONE
         }
+        saveLink.setOnClickListener { StubeLinksUi.save(a, input.text.toString()) { (a as? STubeActivity)?.reloadForYou() } }
 
         fun showPreview(p: StubeImport.Preview) {
             preview = p

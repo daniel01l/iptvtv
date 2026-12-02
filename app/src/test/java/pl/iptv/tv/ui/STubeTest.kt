@@ -247,9 +247,9 @@ class STubeTest {
         if (YouTubeRepository.publicAvailable) return    // klucz wbudowany w BuildConfig
         val a = open().get()
         // bez klucza i konta: listy publiczne bez API (Na czasie, Muzyka, Na żywo) – bez zapytań do YouTube Data API
-        assertEquals(YtKeyless.PODCASTS + "-1", (a.rows[1].tiles[0] as STubeTile.Video).v.id)
-        assertEquals(YtKeyless.MUSIC + "-1", (a.rows[2].tiles[1] as STubeTile.Video).v.id)
-        assertEquals(YtKeyless.LIVE + "-1", (a.rows[3].tiles[0] as STubeTile.Video).v.id)
+        assertEquals(YtKeyless.PODCASTS + "-1", (a.rows[0].tiles[0] as STubeTile.Video).v.id)   // (7.39) bez konta, sesji i klucza nie ma rzędu „Dla Ciebie” (zachęty do logowania)
+        assertEquals(YtKeyless.MUSIC + "-1", (a.rows[1].tiles[1] as STubeTile.Video).v.id)
+        assertEquals(YtKeyless.LIVE + "-1", (a.rows[2].tiles[0] as STubeTile.Video).v.id)
         assertTrue(requests.none { it.path!!.startsWith("/yt/") })
         assertEquals(View.GONE, a.findViewById<View>(R.id.stInfo).visibility)
     }

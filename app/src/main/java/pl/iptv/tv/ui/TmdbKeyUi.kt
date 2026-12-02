@@ -35,7 +35,7 @@ object TmdbKeyUi {
         val has = Prefs.tmdbApiKey.isNotBlank()
         pl.iptv.tv.remote.RemoteServer.start(a)
         val ip = pl.iptv.tv.remote.RemoteServer.localIps().firstOrNull()
-        val url = ip?.let { "http://$it:${pl.iptv.tv.remote.RemoteServer.PORT}/tmdb" }
+        val url = ip?.let { "http://$it:${pl.iptv.tv.remote.RemoteServer.PORT}/#tmdb" }
         val box = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(8), Ui.dp(4), Ui.dp(8), 0) }
         fun text(s: String, size: Float = 14f, color: Int = pal.text2) = TextView(a).apply { text = s; textSize = size; setTextColor(color); tag = "keepcolor" }
         box.addView(text(if (has) "Klucz zapisany – Top 10, polskie opisy i części filmów są włączone." else "Bez klucza Stremio działa jak dotąd. Darmowy klucz API (v3) założysz na themoviedb.org → Ustawienia → API.", 15f, pal.text))

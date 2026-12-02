@@ -258,6 +258,13 @@ object RemoteServer {
      * tytułów: przekazany do STube ([StubeImport.offer]) – okno „＋” pokazuje podgląd. Null – to zwykła lista M3U (obsługa bez zmian).
      */
     private fun musicPlaylistOffer(url: String, bytes: ByteArray): Pair<Boolean, String>? {
+        // (7.39) adres kanału YouTube (nie jest playlistą muzyczną ani listą M3U) → STube proponuje zapis w „Dla Ciebie” → „Moje linki”;
+        // playlista / składanka trafia jak dotąd do okna „＋” (podgląd, kolejka), a dodatkowo można ją tam zapisać w „Moje linki”
+        if (bytes.isEmpty()) pl.iptv.tv.data.StubeLinks.classify(url)?.takeIf { it.kind == pl.iptv.tv.data.StubeLinks.KIND_CHANNEL }?.let {
+            pl.iptv.tv.data.StubeLinks.offer(url)
+            main.post { pl.iptv.tv.ui.I18n.makeToast(app, "🔗 Otrzymano link kanału YouTube – otwórz STube, aby zapisać go w „Moje linki”", Toast.LENGTH_LONG).show() }
+            return true to "Link kanału przekazany do STube na urządzeniu $deviceName"
+        }
         val text = if (bytes.isNotEmpty()) String(bytes, Charsets.UTF_8).takeIf { !it.trimStart().startsWith("#EXTM3U") && M3uParser.parse(it).channels.isEmpty() } ?: return null else url.trim()
         if (StubeImport.classify(text) == null && !(bytes.isNotEmpty() && StubeImport.looksLikeTrackList(text))) return null
         StubeImport.offer(text)
@@ -323,7 +330,12 @@ button{background:#2f80ed;border:0;font-weight:bold}.m{padding:12px;border-radiu
 <h3>⬆ Aktualizacja aplikacji</h3><form method="post" action="/upload-apk" enctype="multipart/form-data">
 <label>Kod PIN</label><input name="pin" inputmode="numeric" maxlength="4" required>
 <label>Plik IptvTv.apk</label><input type="file" name="apk" accept=".apk" required>
-<button type="submit">Zaktualizuj</button></form></body></html>"""
+<button type="submit">Zaktualizuj</button></form>
+<h3 id="tmdb">🎬 Klucz TMDB (Stremio – Top 10, polskie opisy, wyszukiwanie po polsku)</h3>
+<label>Kod PIN</label><input id="tp" inputmode="numeric" maxlength="4">
+<label>Klucz API (v3) z themoviedb.org → Ustawienia → API${if (Prefs.tmdbApiKey.isNotBlank()) " – klucz jest już zapisany (wpisanie nowego go zastąpi)" else ""}</label><input id="tk" placeholder="Klucz API (32 znaki)" autocomplete="off">
+<button type="button" onclick="fetch('/api/tmdb',{method:'POST',headers:{'x-pin':document.getElementById('tp').value},body:document.getElementById('tk').value}).then(r=>r.json()).then(j=>document.getElementById('tm').textContent=j.message).catch(()=>document.getElementById('tm').textContent='Brak połączenia')">Zapisz klucz TMDB</button>
+<p id="tm" class="m" style="background:none"></p><p><small style="color:#9aa3b2">This product uses the TMDB API but is not endorsed or certified by TMDB.</small></p></body></html>"""
 }
 
 /** (7.21) Prosta strona do wpisania klucza TMDB z telefonu (kod QR na telewizorze). */

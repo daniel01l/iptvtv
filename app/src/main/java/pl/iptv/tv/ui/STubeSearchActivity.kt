@@ -12,6 +12,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -86,6 +87,8 @@ import pl.iptv.tv.ui.theme.tvFocusScale
  */
 class STubeSearchActivity : BaseActivity() {
     override val pausesLiveTv = true
+    /** (7.39) Przytrzymana strzałka przesuwa kursor w równym tempie (bez kolejki powtórzeń – klawiatura nie „dogania” pilota). */
+    override val navRepeatMs get() = NAV_REPEAT_MS
     val vm: STubeSearchViewModel by viewModels()
 
     /** Tryb klawiatury: litery / znaki (testy). */
@@ -152,7 +155,7 @@ class STubeSearchActivity : BaseActivity() {
                 QueryField()
                 Filters()
                 Keyboard(keyboardStart)
-                History()
+                RecentSearches()
             }
             Spacer(Modifier.width(20.dp))
             Box(Modifier.weight(1f - LEFT_FRACTION).fillMaxHeight()) { Results() }
@@ -201,15 +204,16 @@ class STubeSearchActivity : BaseActivity() {
     }
 
     @Composable
-    private fun Pill(label: String, selected: Boolean, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+    private fun Pill(label: String, selected: Boolean, onLong: (() -> Unit)? = null, desc: String? = null, onClick: () -> Unit) {
         var focused by remember { mutableStateOf(false) }
         val h = 34.dp
         Box(Modifier.height(h).raiseOnFocus().tvFocusScale(focused).onFocusChanged { focused = it.isFocused }
             .x25Clickable(onClick, onLong).focusable()
             .obsidianGlassCard(focused, h / 2, accent).clip(RoundedCornerShape(h / 2))
             .background(when { focused -> Color.White; selected -> accent; else -> Color.Transparent })
+            .then(if (desc != null) Modifier.semanticsLabel(desc) else Modifier)
             .padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-            BasicText(label, maxLines = 1, softWrap = false, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            BasicText(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                 color = if (focused) ObsidianTokens.BackgroundPrimary else ObsidianTokens.TextPrimary))
         }
     }
@@ -239,27 +243,42 @@ class STubeSearchActivity : BaseActivity() {
     private fun RowScope.Key(label: String, req: FocusRequester? = null, weight: Float = 1f, small: Boolean = false, onClick: () -> Unit) {
         var focused by remember { mutableStateOf(false) }
         val shape = RoundedCornerShape(10.dp)
-        Box(Modifier.weight(weight).height(KEY_H).raiseOnFocus().tvFocusScale(focused, 1.12f)
+        // (7.39) klawisz bez animacji skali i warstwy szkła: sam kolor tła i ramka – zaznaczenie pojawia się w tej samej klatce
+        Box(Modifier.weight(weight).height(KEY_H)
             .then(if (req != null) Modifier.focusRequester(req) else Modifier)
             .onFocusChanged { focused = it.isFocused }.x25Clickable(onClick).focusable()
-            .obsidianGlassCard(focused, 10.dp, accent).clip(shape).background(if (focused) accent else Color.White.copy(alpha = 0.04f)),
+            .clip(shape).background(if (focused) accent else Color.White.copy(alpha = 0.06f))
+            .then(if (focused) Modifier.border(2.dp, Color.White, shape) else Modifier),
             contentAlignment = Alignment.Center) {
             BasicText(label, maxLines = 1, softWrap = false, style = TextStyle(fontSize = if (small) 11.sp else 16.sp, fontWeight = FontWeight.SemiBold,
-                color = ObsidianTokens.TextPrimary, textAlign = TextAlign.Center))
+                color = if (focused) Color.White else ObsidianTokens.TextPrimary, textAlign = TextAlign.Center))
         }
     }
 
-    @OptIn(ExperimentalLayoutApi::class)
+    /**
+     * (7.39) Pod klawiaturą: dwie ostatnio szukane frazy i „⋯” – okno z pozostałymi frazami (OK – wyszukanie, usuwanie pojedynczych
+     * fraz i całej historii). Wiersz ma stałą wysokość (także bez historii) – pisanie nie przesuwa klawiatury ani wyników.
+     */
     @Composable
-    private fun History() {
+    private fun RecentSearches() {
         val hist by vm.history.collectAsState()
-        if (hist.isEmpty()) return
-        BasicText("Historia wyszukiwania", Modifier.padding(top = 18.dp, bottom = 2.dp), style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold,
-            color = ObsidianTokens.TextSecondary, letterSpacing = 0.6.sp))
-        BasicText("OK – szukaj · przytrzymaj OK – usuń", Modifier.padding(bottom = 6.dp), style = TextStyle(fontSize = 11.sp, color = ObsidianTokens.TextSecondary.copy(alpha = 0.7f)))
-        FlowRow(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            hist.forEach { h -> androidx.compose.runtime.key(h) { Pill(h, selected = false, onLong = { vm.forget(h) }) { vm.setQuery(h) } } }
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp).height(42.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            hist.take(RECENT_PILLS).forEach { h -> androidx.compose.runtime.key(h) { Box(Modifier.weight(1f, fill = false)) { Pill(h, selected = false, onLong = { vm.forget(h) }) { vm.setQuery(h) } } } }
+            if (hist.size > RECENT_PILLS || hist.isNotEmpty()) Pill("⋯", selected = false, desc = HISTORY_MORE) { historyWindow() }
         }
+    }
+
+    /** (7.39) Okno „Historia wyszukiwania”: wszystkie frazy (OK – szukaj), usuwanie wybranych i całej historii. */
+    fun historyWindow() {
+        val hist = vm.history.value
+        if (hist.isEmpty()) { I18n.makeToast(this, "Historia wyszukiwania jest pusta", android.widget.Toast.LENGTH_SHORT).show(); return }
+        Dialogs.menu(this, HISTORY_TITLE, hist.map { h -> h to { vm.setQuery(h) } } + listOf(
+            HISTORY_REMOVE to {
+                Dialogs.multi(this, HISTORY_REMOVE, hist, BooleanArray(hist.size)) { res -> hist.filterIndexed { i, _ -> res[i] }.forEach { vm.forget(it) } }
+            },
+            HISTORY_CLEAR to { Dialogs.confirm(this, "Wyczyścić?", "Usunąć wszystkie zapisane frazy wyszukiwania STube?") { vm.clearHistory() } },
+        ))
     }
 
     @OptIn(ExperimentalFoundationApi::class)
@@ -274,20 +293,28 @@ class STubeSearchActivity : BaseActivity() {
         val (header, items) = when (s) {
             StubeSearchState.Idle -> (if (watched.isEmpty()) "Zacznij pisać – wyniki pojawią się od razu" else "Ostatnio oglądane w STube") to watched
             is StubeSearchState.Loading -> "Szukam: ${s.query}…" to last
-            is StubeSearchState.Results -> (if (s.items.isEmpty()) "Brak wyników: ${s.query}" else "Wyniki: ${s.query}") to s.items
+            is StubeSearchState.Results -> (if (s.items.isEmpty()) "Brak wyników: ${s.query}" else "Wyniki: ${s.shown.ifBlank { s.query }}") to s.items
             is StubeSearchState.Error -> s.message to emptyList()
         }
+        // (7.39) nowe wyniki (kolejna litera) zawsze od pierwszego wiersza: bez tego siatka trzymała się elementu o tym samym kluczu
+        // (film z poprzednich wyników na innej pozycji) i ekran „skakał” przy pisaniu
+        val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+        val sig = (s as? StubeSearchState.Results)?.let { it.query + "|" + it.filter } ?: if (s is StubeSearchState.Idle) "idle" else null
+        androidx.compose.runtime.SideEffect { if (sig != null && sig != shownSig) { shownSig = sig; grid.requestScrollToItem(0) } }
         Column(Modifier.fillMaxSize()) {
             BasicText(header, Modifier.padding(start = 20.dp, top = 4.dp, bottom = 2.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ObsidianTokens.TextPrimary))
             SmoothScrolling {
-                LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = PaddingValues(GRID_PAD),
+                LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), state = grid, contentPadding = PaddingValues(GRID_PAD),
                     horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     items(items, key = { it.key }, contentType = { it::class.simpleName }) { ResultCard(it) }
                 }
             }
         }
     }
+
+    /** Sygnatura ostatnio pokazanych wyników (zapytanie + filtr) – przewinięcie na początek tylko przy nowych wynikach. */
+    private var shownSig = ""
 
     @Composable
     private fun ResultCard(item: StubeSearch.Item) {
@@ -324,6 +351,13 @@ class STubeSearchActivity : BaseActivity() {
         val KEY_GAP: Dp = 5.dp
         val GRID_PAD: Dp = 20.dp
         const val RECENT_MAX = 20
+        /** (7.39) Tempo przytrzymanej strzałki (ms), liczba ostatnich fraz pod klawiaturą i napisy okna historii. */
+        const val NAV_REPEAT_MS = 70L
+        const val RECENT_PILLS = 2
+        const val HISTORY_MORE = "Więcej szukanych fraz"
+        const val HISTORY_TITLE = "Historia wyszukiwania"
+        const val HISTORY_REMOVE = "✖ Usuń wybrane frazy…"
+        const val HISTORY_CLEAR = "✖ Wyczyść całą historię"
         const val CURSOR_MS = 530L
         /** Miganie kursora (w testach Robolectric wyłączone – ciągłe klatki animacji blokowały kolejne testy). */
         @Volatile var BLINK = android.os.Build.FINGERPRINT != "robolectric"

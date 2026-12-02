@@ -51,6 +51,12 @@ object StremioSettingsUi {
     const val SUB_COLOR = "Kolor napisów"
     const val SUB_POS = "Położenie napisów"
     const val ORDER_RESET = "Kolejność wtyczek: automatyczna"
+    const val GROUPS_TITLE = "Układ listy źródeł"
+    val GROUPS_LABELS = listOf("Według rozdzielczości", "Według wtyczek")
+    val GROUPS_NOTES = listOf(
+        "Grupy 4K, 1080p, 720p… – w każdej źródła wszystkich wtyczek",
+        "Grupy z nazwami wtyczek w kolejności z Menedżera Wtyczek – po wejściu źródła tej wtyczki od najwyższej rozdzielczości",
+    )
     const val ITEM_TAG = "stremio_set:"
 
     sealed class Item {
@@ -76,8 +82,12 @@ object StremioSettingsUi {
         add(Item.Choice("sub_color", SUB_COLOR, P.SUB_COLORS.map { it.second }, emptyList(), { Prefs.stremioSubColor.coerceIn(P.SUB_COLORS.indices) }) { Prefs.stremioSubColor = it })
         add(Item.Choice("sub_pos", SUB_POS, P.SUB_POSITIONS.map { it.second }, emptyList(), { Prefs.stremioSubPos.coerceIn(P.SUB_POSITIONS.indices) }) { Prefs.stremioSubPos = it })
 
+        add(Item.Toggle("sub_translate", pl.iptv.tv.data.SubTranslate.TOGGLE, { Prefs.stremioSubTranslate }) { Prefs.stremioSubTranslate = it })
+        add(Item.Note("Bez polskich napisów w menu „Napisy” odtwarzacza (Media3 i LibVLC) pojawia się „Polski – tłumaczenie AI (z angielskiego)”. Do usługi tłumaczenia wysyłany jest tylko tekst napisów; wynik jest zapamiętywany na urządzeniu."))
+
         add(Item.Header("Wtyczki i źródła"))
         if (host !is StremioAddonsActivity) add(Item.Action("addons", ADDONS_TITLE) { a, _ -> a.startActivity(Intent(a, StremioAddonsActivity::class.java)) })
+        add(Item.Choice("src_groups", GROUPS_TITLE, GROUPS_LABELS, GROUPS_NOTES, { Prefs.stremioSourceGroups }) { Prefs.stremioSourceGroups = it })
         if (AddonSearchRules.customOrder) add(Item.Action("order_reset", ORDER_RESET, { "ustawiona ręcznie – OK przywraca" }) { a, refresh ->
             AddonSearchRules.resetOrder(); toast(a, "Kolejność wtyczek – automatyczna"); refresh() })
         add(Item.Action("torrent", TORRENT_TITLE, { Prefs.torrentServer.ifBlank { "na tym urządzeniu" } }) { a, refresh ->
@@ -114,12 +124,18 @@ object StremioSettingsUi {
      * Okno „Ustawienia Stremio” nad bieżącym ekranem (bez otwierania Ustawień): karty w palecie motywu, przełączniki w miejscu,
      * wybory w oknie kart ([Dialogs.choiceCards]); [onClose] – po zamknięciu (ekran pod spodem odświeża to, co zależy od ustawień).
      */
-    fun show(a: Activity, onClose: () -> Unit = {}): android.app.Dialog {
+    fun show(a: Activity, onClose: () -> Unit = {}): android.app.Dialog = sheet(a, TITLE, { items(it) }, "engine", onClose)
+
+    /**
+     * (7.39) Wspólne okno ustawień modułu (Stremio, STube): tytuł, pozycje z [itemsOf] (rysowane od nowa po każdej zmianie – wartości
+     * zawsze aktualne), kursor startowy na [firstKey].
+     */
+    fun sheet(a: Activity, title: String, itemsOf: (Activity) -> List<Item>, firstKey: String?, onClose: () -> Unit = {}): android.app.Dialog {
         val p = CardSheet.palette()
         val d = android.app.Dialog(a)
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         val root = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = CardSheet.panelBg(p); setPadding(Ui.dp(20), Ui.dp(18), Ui.dp(20), Ui.dp(16)) }
-        root.addView(TextView(a).apply { text = TITLE; textSize = 20f; setTextColor(p.text); setTypeface(typeface, android.graphics.Typeface.BOLD); setPadding(Ui.dp(4), 0, 0, Ui.dp(10)) })
+        root.addView(TextView(a).apply { text = title; textSize = 20f; setTextColor(p.text); setTypeface(typeface, android.graphics.Typeface.BOLD); setPadding(Ui.dp(4), 0, 0, Ui.dp(10)) })
         val list = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; clipToPadding = false; clipChildren = false
             setPadding(Ui.dp(CardSheet.ROOM_X_DP), Ui.dp(CardSheet.ROOM_Y_DP), Ui.dp(CardSheet.ROOM_X_DP), Ui.dp(CardSheet.ROOM_Y_DP)) }
         val scroll = ScrollView(a).apply { isVerticalScrollBarEnabled = false; clipToPadding = false; addView(list) }
@@ -127,6 +143,7 @@ object StremioSettingsUi {
         val done = CardSheet.pill(a, "Gotowe", p) { d.dismiss() }.apply { id = View.generateViewId(); CardSheet.focusScale(this) }
         root.addView(done, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.END; topMargin = Ui.dp(10) })
 
+        var firstCard = ""
         fun render(focusKey: String?) {
             val keeper = if (d.isShowing && list.findFocus() != null) Ui.parkFocus(d.window?.decorView as? ViewGroup) else null
             list.removeAllViews()
@@ -145,7 +162,7 @@ object StremioSettingsUi {
                 setOnClickListener { onClick() }
                 CardSheet.focusScale(this)
             }
-            items(a).forEach { it ->
+            itemsOf(a).forEach { it ->
                 when (it) {
                     is Item.Header -> list.addView(TextView(a).apply { text = it.title.uppercase(); textSize = 12f; setTextColor(p.text2); letterSpacing = 0.08f
                         setPadding(Ui.dp(6), Ui.dp(if (list.childCount == 0) 0 else 12), 0, Ui.dp(6)) })
@@ -158,7 +175,7 @@ object StremioSettingsUi {
                 }
                 if (it !is Item.Header && it !is Item.Note) list.addView(cards.last(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Ui.dp(8) })
             }
-            cards.firstOrNull()?.let { it.nextFocusUpId = it.id }
+            cards.firstOrNull()?.let { it.nextFocusUpId = it.id; firstCard = (it.tag as? String)?.removePrefix(ITEM_TAG).orEmpty() }
             cards.lastOrNull()?.let { last -> last.nextFocusDownId = done.id; done.nextFocusUpId = last.id; done.nextFocusDownId = done.id }
             if (d.isShowing) (cards.firstOrNull { it.tag == ITEM_TAG + focusKey } ?: if (done.isFocused) null else cards.firstOrNull())?.requestFocus()
             Ui.releaseFocus(keeper, null)
@@ -169,7 +186,7 @@ object StremioSettingsUi {
         // wysokość: najwyżej 86 % ekranu (lista przewijana w środku, „Gotowe” zawsze widoczne)
         d.window?.let { w -> val dm = a.resources.displayMetrics
             w.setLayout(minOf(Ui.dp(620), (dm.widthPixels * 0.92f).toInt()), (dm.heightPixels * 0.86f).toInt()) }
-        d.setOnShowListener { render(null); (list.findViewWithTag<View>(ITEM_TAG + "engine") ?: done).requestFocus() }
+        d.setOnShowListener { render(null); (firstKey?.let { list.findViewWithTag<View>(ITEM_TAG + it) } ?: list.findViewWithTag<View>(ITEM_TAG + firstCard) ?: done).requestFocus() }
         d.setOnDismissListener { if (shown === d) shown = null; onClose() }
         // powrót z okna podrzędnego / innego ekranu (menedżer wtyczek, klucz TMDB): wartości aktualne
         d.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener { has -> if (has && d.isShowing && list.childCount > 0) {

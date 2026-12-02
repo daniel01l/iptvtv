@@ -181,6 +181,12 @@ object YtStreams {
         fromInfo(info)
     }
 
+    private val channelUrls = HashMap<String, String>()
+    /** (7.39) Adres kanału filmu [videoId] poznany przy ekstrakcji (pusty – film jeszcze nie był wczytany). */
+    fun channelUrlOf(videoId: String): String = synchronized(channelUrls) { channelUrls[videoId].orEmpty() }
+    /** Testy / źródła zastępcze: adres kanału filmu. */
+    fun rememberChannel(videoId: String, url: String) { synchronized(channelUrls) { channelUrls[videoId] = url } }
+
     private fun fromInfo(info: StreamInfo): YtPlayable {
         val live = info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM
         if (live) {
@@ -195,6 +201,8 @@ object YtStreams {
         val audio = pickAudio(audios)
         val subs = runCatching { subtitlesOf(info) }.getOrDefault(emptyList())
         val channel = info.uploaderName.orEmpty()
+        // (7.39) adres kanału bieżącego filmu („Więcej z kanału”, następny film twórcy) – osobna, mała pamięć (bez zmiany YtPlayable)
+        runCatching { info.uploaderUrl }.getOrNull()?.takeIf { it.isNotBlank() }?.let { u -> synchronized(channelUrls) { if (channelUrls.size > 200) channelUrls.clear(); channelUrls[info.id.orEmpty()] = u } }
         val chapters = chaptersOf(info)
         val related = runCatching { info.relatedItems.filterIsInstance<org.schabi.newpipe.extractor.stream.StreamInfoItem>().mapNotNull(YtKeyless::video).take(30) }.getOrDefault(emptyList())
         if (video != null && audio != null) return YtPlayable.Split(info.name, info.duration, video, audio, chapters, related,

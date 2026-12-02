@@ -1454,16 +1454,14 @@ class SettingsActivity : BaseActivity() {
         val A = pl.iptv.tv.data.YouTubeAuth
         val R = pl.iptv.tv.data.YouTubeRepository
         header("Konto / Logowanie YouTube")
-        if (T.loggedIn) {
-            row("Konto", "✔ " + T.accountName.ifBlank { "zalogowano" }, key = "yt|account") { toast("Zalogowano" + T.accountName.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()) }
-            row("Wyloguj", key = "yt|logout") { YouTubeAccountUi.logout(this) { build(key = "yt|login") } }
-        } else {
-            row("Zaloguj (kod na telefonie lub komputerze)", if (A.configured) "✖ Niezalogowano" else "⚠ Brak klienta OAuth", key = "yt|login") {
-                YouTubeAccountUi.login(this) { ok -> if (ok) build(key = "yt|account") }
-            }
-        }
-        note("Logowanie bez klawiatury: na ekranie pojawi się kod do wpisania na google.com/device. " +
-            "Aplikacja ma dostęp tylko do odczytu (polubione, subskrypcje).")
+        // (7.39) logowanie kodem Google (OAuth) usunięte – konto wyłącznie przez sesję poniżej; starsze, wciąż zapisane
+        // logowanie kodem można tylko wylogować
+        if (T.loggedIn) row("Wyloguj starsze logowanie kodem Google", "✔ " + T.accountName.ifBlank { "zalogowano" }, key = "yt|logout") { YouTubeAccountUi.logout(this) { build(key = "yt|session") } }
+        // (7.39) sesja konta (ciasteczka zalogowanej przeglądarki) – STube → „Dla Ciebie”: strona główna, składanki „Mix”, subskrypcje
+        val S = pl.iptv.tv.data.YtSession
+        row(if (S.connected && !S.expired) StubeSettingsUi.SESSION else S.CONNECT, YtSessionUi.state(), key = "yt|session") { YtSessionUi.connect(this) { build(key = "yt|session") } }
+        if (S.connected) row(S.DISCONNECT, key = "yt|session_out") { YtSessionUi.disconnect(this) { build(key = "yt|session") } }
+        note(StubeSettingsUi.SESSION_NOTE)
         if (!T.persistent) note("⚠ Brak bezpiecznego magazynu kluczy – logowanie obowiązuje do zamknięcia aplikacji.")
 
         header("Treści YouTube")
@@ -1560,19 +1558,12 @@ class SettingsActivity : BaseActivity() {
         }
         note("SmartTube – zapasowy odtwarzacz (okno awaryjne, długie OK na kafelku w STube).")
 
-        header("Zaawansowane (własny klient Google)")
+        header("Zaawansowane")
         fun mask(s: String) = if (s.isBlank()) "wbudowany / brak" else s.take(6) + "…" + s.takeLast(4)
-        row("Identyfikator klienta OAuth", mask(Prefs.ytClientId), key = "yt|cid") {
-            Dialogs.input(this, "Identyfikator klienta OAuth", Prefs.ytClientId, "….apps.googleusercontent.com") { Prefs.ytClientId = it; build(keepFocus = true) }
-        }
-        row("Klucz klienta (client secret)", mask(Prefs.ytClientSecret), key = "yt|secret") {
-            Dialogs.input(this, "Klucz klienta (client secret)", Prefs.ytClientSecret, "GOCSPX-…") { Prefs.ytClientSecret = it; build(keepFocus = true) }
-        }
         row("Klucz API (trendy bez logowania)", mask(Prefs.ytApiKey), key = "yt|key") {
             Dialogs.input(this, "Klucz API YouTube Data v3", Prefs.ytApiKey, "AIza…") { Prefs.ytApiKey = it; R.clearCache(); build(keepFocus = true) }
         }
-        note("Google Cloud Console → włącz YouTube Data API v3 → Dane logowania → Identyfikator klienta OAuth typu " +
-            "„Telewizory i urządzenia z ograniczonym wejściem”. Puste pola = wartości wbudowane w aplikację.")
+        note("Opcjonalny klucz YouTube Data API v3 (Google Cloud Console) – trendy regionu z API; bez klucza STube korzysta z list bez klucza.")
     }
 
     // ================= Wyniki =================
