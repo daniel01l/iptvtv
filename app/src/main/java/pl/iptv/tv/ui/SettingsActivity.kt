@@ -1362,6 +1362,7 @@ class SettingsActivity : BaseActivity() {
         }
         // (Po 7.41) Google TV bez wyboru ekranu głównego / system wyłączający usługę: konfiguracja przez debugowanie tego urządzenia
         run {
+            row("🧰 " + pl.iptv.tv.data.DeviceTools.TITLE, "aplikacje, ustawienia systemu, DNS, kopie APK, konsola", key = "device_tools") { DeviceToolsUi.open(this) }
             row("🛠 " + LauncherSetup.TITLE, LauncherSetup.summary(this), key = "launcher_setup") { LauncherSetup.show(this) { build(keepFocus = true) } }
             note(LauncherSetup.ROW_NOTE)
             if (LauncherSetup.stockOff().isNotEmpty())
@@ -1562,6 +1563,7 @@ class SettingsActivity : BaseActivity() {
         note("Kolejka „Następne” jest wspólna dla filmów STube i kanałów TV (panel w odtwarzaczu: „📋 Następne”, w TV – menu ►).")
 
         header("Połącz z telefonem")
+        if (pl.iptv.tv.BuildConfig.FULL_EDITION) row("📱 " + pl.iptv.tv.data.YtLounge.TITLE, YtLoungeUi.state(), key = "yt|ytcode") { YtLoungeUi.show(this) { build(keepFocus = true) } }
         row("📱 Sterowanie z telefonu", StubeRemoteUi.state(), key = "yt|phone") { StubeRemoteUi.show(this) { build(keepFocus = true) } }
         note("Kod parowania i adres strony pilota (ta sama sieć Wi-Fi). Z telefonu: odtwarzanie, pauza, przewijanie, kolejka, wyszukiwanie, linki YouTube.")
 

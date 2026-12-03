@@ -177,7 +177,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
     }
 
     /** Powrót na pulpit: lista aplikacji (zainstalowane / usunięte), stan urządzenia, treść sekcji. */
-    fun onResume() { reloadApps() }
+    fun onResume() { reloadApps(); content.reloadTypes(StartLayout.SEARCH_TYPES) }      // (Po 7.42) ostatnio szukane po powrocie z wyników
 
     /** Zmiana danych aplikacji (lista kanałów, EPG, historia) albo klucza / konta – sekcje treści od nowa. */
     fun reload() { dataTick++ }
@@ -1079,6 +1079,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
     }
 
     /** Sekcje kart informacyjnych (treść wewnątrz karty, bez podpisów pod spodem). */
+    private val SEARCH_H = 46.dp
     private fun infoSection(type: String) = type == StartLayout.NOW || type == StartLayout.GUIDE || type in StartLayout.SPORT_TYPES ||
         type == StartLayout.SC_RESULTS || type == StartLayout.SC_ROUND || type == StartLayout.SC_TEAM || type == StartLayout.CALENDAR
 
@@ -1091,6 +1092,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         val (iw, ih) = infoSize(s.type, lk)
         // wysokość kafelka rzędu – do zapasu na powiększenie fokusu
         val tileH = when {
+            s.type in StartLayout.SEARCH_TYPES -> SEARCH_H
             infoSection(s.type) -> ih
             posterSection(s.type) -> poster?.let { it.w / it.ratio } ?: d.posterH
             else -> wide?.let { it.w / it.ratio } ?: d.wideH
@@ -1111,10 +1113,46 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                             is StartContent.SportItem -> SportCard(s, x, first = i == 0, lk = lk, m = Modifier.size(iw, ih))
                             is StartContent.MatchItem -> MatchCard(s, x, first = i == 0, lk = lk, m = Modifier.size(iw, ih))
                             is StartContent.EventItem -> EventCard(s, x, first = i == 0, lk = lk, m = Modifier.size(iw, ih))
+                            is StartContent.SearchItem -> SearchPill(s, x, first = i == 0)
                             else -> {}
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * (Po 7.42) Pole wyszukiwania STube / Stremio na pulpicie (albo pigułka ostatnio szukanej frazy): OK / dotknięcie pola
+     * otwiera edycję przypiętą do góry ekranu ([StartSearchUi.show]) – klawiatura niczego nie zasłania; pigułka od razu szuka.
+     */
+    @Composable
+    private fun SearchPill(s: Section, x: StartContent.SearchItem, first: Boolean) {
+        val c = LocalModern.current
+        val focused = remember { mutableStateOf(false) }
+        val field = x.query.isEmpty()
+        val h = SEARCH_H
+        val w = if (field) minOf(d.availW * 0.56f, 460.dp).coerceAtLeast(200.dp) else Dp.Unspecified
+        Box(with(a) {
+            (if (field) Modifier.size(w, h) else Modifier.height(h)).zIndex(if (focused.value) 1f else 0f)
+                .item("r:${s.id}|${x.key}", h / 2, 1.02f, focused, frame = false, toRail = first, onLong = { menu(s) },
+                    onClick = { if (field) StartSearchUi.show(a, x.kind) else StartSearchUi.open(a, x.kind, x.query) })
+        }
+            .then(if (isV2) Modifier.v2PillTab(focused.value, false, h / 2, c.lowPerf)
+                else Modifier.clip(RoundedCornerShape(h / 2)).background(if (focused.value) c.accent else Color.White.copy(alpha = if (field) 0.12f else 0.07f)))
+            .padding(horizontal = 18.dp), contentAlignment = if (field) Alignment.CenterStart else Alignment.Center) {
+            val tint = if (focused.value) Color.White else c.text.copy(alpha = if (field) 0.7f else 0.85f)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (field) {
+                    androidx.compose.foundation.Canvas(Modifier.size(18.dp)) {
+                        val r = size.minDimension * 0.34f; val st = androidx.compose.ui.graphics.drawscope.Stroke(size.minDimension * 0.11f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                        drawCircle(tint, r, androidx.compose.ui.geometry.Offset(size.width * 0.42f, size.height * 0.42f), style = st)
+                        drawLine(tint, androidx.compose.ui.geometry.Offset(size.width * 0.66f, size.height * 0.66f), androidx.compose.ui.geometry.Offset(size.width * 0.92f, size.height * 0.92f), st.width, androidx.compose.ui.graphics.StrokeCap.Round)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                }
+                BasicText(if (field) StartSearchUi.hint(x.kind) else x.query, style = ModernType.button.copy(fontSize = if (field) 15.sp else 13.sp, letterSpacing = 0.sp, color = tint),
+                    maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
         }
     }

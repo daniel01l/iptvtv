@@ -1456,6 +1456,24 @@ object Playback {
         main.removeCallbacks(coldWatch); main.postDelayed(coldWatch, ColdStartGate.WATCH_TICK_MS)
     }
 
+    /** Restarty po zamrożonym obrazie na ekranie ([ColdStartGate.PictureJudge]). */
+    @Volatile var pictureRestarts = 0; private set
+
+    /**
+     * (Po 7.42) Obraz na ekranie stoi, choć odtwarzanie trwa (porównanie próbek ekranu): `stop()` zwalnia dekodery, powierzchnia
+     * podpinana od nowa, to samo źródło startuje z nowym dekoderem – to, co dotąd dawała dopiero ręczna zmiana kanału.
+     */
+    fun pictureRestart(): Boolean {
+        val p = player ?: return false
+        if (url == null) return false
+        pictureRestarts++
+        android.util.Log.w(TAG, "obraz na ekranie stoi przy trwającym odtwarzaniu – restart z nowym dekoderem • ${diagnostics()}")
+        main.removeCallbacks(coldWatch); coldUrl = null
+        coldSoftRestart(p, freshSurface = true)
+        main.removeCallbacks(coldWatch)
+        return true
+    }
+
     /** Pierwsze klatki kanału na żywo powinny pojawić się w tym czasie; potem – dobór silnika ([ChannelEngineOptimizer]). */
     const val START_CHECK_MS = 5_000L
     /**

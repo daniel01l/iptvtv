@@ -486,7 +486,11 @@ class PlayerActivity : BaseActivity() {
         // (Po 7.40) kanał z akcji startowej: najpierw bramka gotowości (sieć potwierdzona, powierzchnia obrazu w oknie), potem start
         // ze strażnikiem pierwszej klatki – raz na intencję (powrót z menu startuje już zwyczajnie)
         if (intent.getBooleanExtra(EXTRA_AUTO_START, false) && !isCatchup) { intent.removeExtra(EXTRA_AUTO_START); coldStart() }
-        else playCurrent()
+        else {
+            playCurrent()
+            // (Po 7.42) ekran schowany i pokazany w czasie rozruchu (powtórzone HOME systemu) – strażnik obrazu działa dalej
+            if (android.os.SystemClock.uptimeMillis() < ColdStartGate.pictureUntil) { pictureJudge.reset(); handler.postDelayed(pictureWatch, ColdStartGate.PICTURE_TICK_MS) }
+        }
         applyInfoBarPosition()
         CastHub.attach(this, CastHub.Kind.LIVE, castLocal)       // (7.25) wyszukiwanie urządzeń w pobliżu
         // pierwszy kanał na żywo: instrukcja obsługi (raz)
@@ -942,8 +946,49 @@ class PlayerActivity : BaseActivity() {
         val vlc = list.getOrNull(pos)?.let { playbackConfig(it).kind == PlayerKind.LIBVLC } == true
         var fired = false
         val w = ColdStartGate.await(this, surface = { vlc || ColdStartGate.surfaceReady(playerView.videoSurfaceView) },
-            alive = { !isFinishing && !isDestroyed }) { fired = true; coldGate = null; coldPending = true; playCurrent() }
+            alive = { !isFinishing && !isDestroyed }) {
+            fired = true; coldGate = null; coldPending = true; playCurrent()
+            ColdStartGate.armPicture(); pictureJudge.reset(); handler.postDelayed(pictureWatch, ColdStartGate.PICTURE_TICK_MS)
+        }
         if (!fired) coldGate = w
+    }
+
+    private val pictureJudge = ColdStartGate.PictureJudge()
+    /** Restarty po zamrożonym obrazie na ekranie (testy, diagnostyka). */
+    var pictureRestarts = 0; private set
+
+    /**
+     * (Po 7.42) Strażnik obrazu na ekranie po starcie z akcji startowej (oba silniki): co [ColdStartGate.PICTURE_TICK_MS] próbka
+     * widoku obrazu; identyczne próbki przy trwającym odtwarzaniu → restart z nowym dekoderem (drugi raz – nowy odtwarzacz).
+     */
+    private val pictureWatch = object : Runnable {
+        override fun run() {
+            handler.removeCallbacks(this)
+            if (isFinishing || isDestroyed || isCatchup || android.os.SystemClock.uptimeMillis() > ColdStartGate.pictureUntil || ColdStartGate.pictureKicksLeft <= 0) return
+            val vlc = engines.vlcActive
+            val m3 = Playback.player
+            val playing = if (vlc) engines.vlc?.playingNow == true
+                else engines.current == PlayerKind.MEDIA3 && m3 != null && m3.isPlaying && m3.videoFormat != null
+            val v = if (playing && !isInPictureInPictureMode) ColdStartGate.videoView(if (vlc) engines.vlc?.videoRoot else playerView.videoSurfaceView) else null
+            if (v == null) { pictureJudge.reset(); handler.postDelayed(this, ColdStartGate.PICTURE_TICK_MS); return }
+            val self = this
+            ColdStartGate.sample(v, handler) { sig ->
+                if (isFinishing || isDestroyed) return@sample
+                if (pictureJudge.feed(sig)) {
+                    pictureJudge.reset()
+                    if (ColdStartGate.takePictureKick()) {
+                        pictureRestarts++
+                        val ok = when {
+                            engines.vlcActive -> engines.vlc?.pictureRestart() == true
+                            ColdStartGate.pictureKicksLeft > 0 -> Playback.pictureRestart()
+                            else -> { android.util.Log.w("ColdStart", "obraz nadal stoi – nowy odtwarzacz"); Playback.rebuild(this@PlayerActivity); true }
+                        }
+                        android.util.Log.w("ColdStart", "zamrożony obraz po starcie – restart ${ColdStartGate.pictureKicks} z ${ColdStartGate.PICTURE_KICKS} (wykonany: $ok)")
+                    }
+                }
+                handler.removeCallbacks(self); handler.postDelayed(self, ColdStartGate.PICTURE_TICK_MS)
+            }
+        }
     }
 
     /** Pozycja ostatnio odtworzonego kanału – do cofnięcia, gdy PIN nie zostanie podany. */

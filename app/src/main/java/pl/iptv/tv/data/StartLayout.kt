@@ -56,6 +56,9 @@ object StartLayout {
      * [MIX_APP] + identyfikator aplikacji, [MIX_CH] + klucz kanału, [MIX_SYS] + klucz skrótu ([sysItems]), [MIX_YT] – playlista / kanał STube ([ytItem]).
      */
     const val MIX = "mix"
+    /** (Po 7.42) Pole wyszukiwania STube / Stremio na pulpicie (po jednej sekcji każdego rodzaju). */
+    const val SEARCH_STUBE = "search_stube"; const val SEARCH_STREMIO = "search_stremio"
+    val SEARCH_TYPES = setOf(SEARCH_STUBE, SEARCH_STREMIO)
     const val MIX_APP = "a:"; const val MIX_CH = "c:"; const val MIX_SYS = "s:"; const val MIX_YT = "y:"
     const val MIX_TITLE = "Moje kafelki"; const val MIX_MAX = 60
 
@@ -214,6 +217,8 @@ object StartLayout {
         Kind(SHORTCUTS, "Pamięć wewnętrzna i USB", "Zajętość pamięci urządzenia i podłączonych nośników", CAT_SYSTEM, "shortcuts:disk", listOf(SYS_DISK, SYS_USB), "Pamięć i nośniki"),
         Kind(SHORTCUTS, "Widżet zegara", "Godzina i data na pulpicie", CAT_SYSTEM, "shortcuts:clock", listOf(SYS_CLOCK), "Zegar"),
         Kind(MIX, "Sekcja mieszana (własne kafelki)", "Kafelki z różnych kategorii układane ręcznie: aplikacje, kanały TV, skróty systemu i ustawień, playlisty i kanały STube"),
+        Kind(SEARCH_STUBE, "Wyszukiwarka STube", "Pole wyszukiwania z podpowiedziami na żywo i ostatnio szukanymi frazami"),
+        Kind(SEARCH_STREMIO, "Wyszukiwarka Stremio", "Pole wyszukiwania filmów i seriali z podpowiedziami na żywo"),
         Kind(CHANNELS, "Kanały TV", "Ulubione, ostatnio oglądane albo wybrana grupa"),
         Kind(NOW, "Co teraz leci w TV", "Bieżące audycje z postępem i następną pozycją"),
         Kind(GUIDE, "Program TV", "Nadchodzące audycje wybranych kanałów"),

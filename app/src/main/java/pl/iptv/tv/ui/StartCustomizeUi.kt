@@ -96,6 +96,7 @@ object StartCustomizeUi {
         StartLayout.TOP10 -> PlayerIcon.TRENDING; StartLayout.STUBE -> PlayerIcon.VIDEO; StartLayout.ST_CONTINUE -> PlayerIcon.PLAY
         StartLayout.ST_LIBRARY -> PlayerIcon.BOOKMARK_ADDED; StartLayout.CINEMA -> PlayerIcon.CINEMA; StartLayout.MACROS -> PlayerIcon.AUTOPLAY
         StartLayout.MIX -> PlayerIcon.TUNE
+        StartLayout.SEARCH_STUBE, StartLayout.SEARCH_STREMIO -> PlayerIcon.SEARCH
         else -> PlayerIcon.PLUS
     }
 

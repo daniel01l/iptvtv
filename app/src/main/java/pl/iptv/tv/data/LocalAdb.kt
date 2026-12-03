@@ -96,7 +96,7 @@ object LocalAdb {
      * na ekranie pojawia się systemowe okno zgody (pierwsze połączenie). Blokujące – wywoływać poza głównym wątkiem.
      * Debugowanie wyłączone → [Kind.OFF]; brak zgody w czasie [AUTH_WAIT_MS] → [Kind.DENIED].
      */
-    fun shell(c: Context, commands: List<String>, onAuthPrompt: () -> Unit = {}): List<String> {
+    fun shell(c: Context, commands: List<String>, readMs: Int = READ_MS, onAuthPrompt: () -> Unit = {}): List<String> {
         val k = key(c)
         val s = Socket()
         try {
@@ -125,7 +125,7 @@ object LocalAdb {
                     }
                 }
             }
-            s.soTimeout = READ_MS
+            s.soTimeout = readMs            // długie polecenia (instalacja, nagrywanie ekranu) – bez wyjścia dłużej niż [READ_MS]
             var local = 0
             return commands.map { cmd -> run(out, inp, ++local, cmd) }
         } catch (e: AdbException) { throw e }

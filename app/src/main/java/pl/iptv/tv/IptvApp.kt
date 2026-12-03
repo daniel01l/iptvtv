@@ -133,6 +133,7 @@ class IptvApp : Application(), coil.ImageLoaderFactory {
         S.safe("repository") { Repository.init(this) }
         S.safe("youtubeTokens") { pl.iptv.tv.data.YouTubeTokens.init(this) }
         S.safe("youtubeSession") { pl.iptv.tv.data.YtSession.init(this) }
+        S.safe("youtubeLounge") { pl.iptv.tv.ui.YtLoungeHost.init(this) }
         S.safe("spotifyAccount") { pl.iptv.tv.data.SpotifyAccount.init(this) }
         S.safe("subTranslate") { pl.iptv.tv.data.SubTranslate.init(this) }
         S.safe("stubeHistory") { pl.iptv.tv.data.StubeHistory.init(this) }

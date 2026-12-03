@@ -64,6 +64,8 @@ internal class StartContent(private val a: ModernHomeActivity) {
     @Immutable class CalItem(override val key: String, val view: String, val events: List<StartCalendar.Event>) : Item()
 
     /** [sig] – skrót treści: rząd o tej samej treści nie jest podmieniany (bez przerysowania i ponownego wczytywania obrazów). */
+    /** (Po 7.42) Pole wyszukiwania ([query] puste) albo pigułka ostatnio szukanej frazy. */
+    @Immutable class SearchItem(override val key: String, val kind: String, val query: String) : Item()
     @Immutable class Row(val items: List<Item>, val sig: String = "")
 
     private fun sigOf(items: List<Item>) = items.joinToString("\u0001") { x ->
@@ -75,7 +77,8 @@ internal class StartContent(private val a: ModernHomeActivity) {
             is MatchItem -> "${x.key}\u0002${x.match.shownScore}\u0002${x.label}\u0002${x.match.state}"
             is TableItem -> x.key + "\u0002" + x.rows.joinToString("\u0002") { "${it.teamId}:${it.rank}:${it.points}:${it.played}" } + x.followed.joinToString(",")
             is EventItem -> "${x.key}\u0002${x.event.title}\u0002${x.whenLabel}"
-            is CalItem -> x.view + "\u0002" + x.events.joinToString("\u0002") { it.id + it.start + it.title } + "\u0002" + StartCalendar.dayKey(StartCalendar.dateOf(System.currentTimeMillis()))
+is SearchItem -> x.key + "\u0002" + x.query
+                        is CalItem -> x.view + "\u0002" + x.events.joinToString("\u0002") { it.id + it.start + it.title } + "\u0002" + StartCalendar.dayKey(StartCalendar.dateOf(System.currentTimeMillis()))
         }
     }
 
@@ -155,6 +158,8 @@ internal class StartContent(private val a: ModernHomeActivity) {
             .ifEmpty { hint(s, X25Action.STREMIO, "Brak repertuaru", "Dodaj klucz TMDB albo włącz wtyczkę z katalogiem filmów.", open(X25Action.STREMIO)) }
         StartLayout.MACROS -> macros(s)
         StartLayout.MIX -> mix(s)
+        StartLayout.SEARCH_STUBE -> listOf<Item>(SearchItem("q", StartSearchUi.STUBE, "")) + runCatching { pl.iptv.tv.data.StubeHistory.suggestions("", 8) }.getOrDefault(emptyList()).mapIndexed { i, q -> SearchItem("h$i", StartSearchUi.STUBE, q) }
+        StartLayout.SEARCH_STREMIO -> listOf(SearchItem("q", StartSearchUi.STREMIO, ""))
         else -> emptyList()
     }
 
@@ -495,6 +500,8 @@ internal class StartContent(private val a: ModernHomeActivity) {
                 StartLayout.CINEMA -> "Obecnie w kinach"
                 StartLayout.MACROS -> "Szybkie akcje"
                 StartLayout.MIX -> StartLayout.MIX_TITLE
+                StartLayout.SEARCH_STUBE -> "Szukaj w STube"
+                StartLayout.SEARCH_STREMIO -> "Szukaj w Stremio"
                 else -> s.type
             }
         }

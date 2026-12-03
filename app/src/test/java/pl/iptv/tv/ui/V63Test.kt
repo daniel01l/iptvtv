@@ -152,7 +152,9 @@ class V63Test {
 
     @Test fun pairingDialogShowsBigCode() {
         val a = Robolectric.buildActivity(STubeActivity::class.java).setup().get(); idle()
-        a.findViewById<View>(pl.iptv.tv.R.id.stPhone).performClick(); idle()
+        // (Po 7.42) ikona telefonu pokazuje wybór: aplikacja YouTube (kod z telewizora) albo strona pilota – tu strona pilota
+        assertTrue(a.findViewById<View>(pl.iptv.tv.R.id.stPhone).hasOnClickListeners())
+        StubeRemoteUi.show(a); idle()
         val d = StubeRemoteUi.current!!
         assertTrue(d.isShowing); assertTrue(Prefs.stubeRemote)
         assertTrue(d.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).isFocused)

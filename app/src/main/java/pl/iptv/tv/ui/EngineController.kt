@@ -408,6 +408,20 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
     private var statsWork = false
     private var seenTime = 0
 
+    /** (Po 7.42) Widok obrazu i stan odtwarzania – strażnik obrazu na ekranie ([ColdStartGate.PictureJudge]). */
+    val videoRoot: View? get() = layout
+    val playingNow: Boolean get() = !background && runCatching { player?.isPlaying == true }.getOrDefault(false)
+    @Volatile var pictureRestarts = 0; private set
+    /** Obraz na ekranie stoi przy trwającym odtwarzaniu: `stop()` → widoki podpięte od nowa → `play()`. */
+    fun pictureRestart(): Boolean {
+        val mp = player ?: return false
+        pictureRestarts++
+        android.util.Log.w(TAG, "obraz na ekranie stoi przy trwającym odtwarzaniu – restart z widokiem podpiętym od nowa")
+        main.removeCallbacks(coldWatch)
+        softRestart(generation, mp, reattach = true)
+        return true
+    }
+
     /** Najbliższy [start] (kanał z akcji startowej) dostaje strażnika pierwszej klatki. */
     fun armColdStart() { coldArmed = true }
 

@@ -73,6 +73,7 @@ object StubeSettingsUi {
 
         add(StremioSettingsUi.Item.Header("Historia i telefon"))
         add(StremioSettingsUi.Item.Toggle("history", "Zapisuj historię wyszukiwania i oglądania", { Prefs.stubeHistory }) { Prefs.stubeHistory = it })
+        if (pl.iptv.tv.BuildConfig.FULL_EDITION) add(StremioSettingsUi.Item.Action("ytcode", pl.iptv.tv.data.YtLounge.TITLE, { YtLoungeUi.state() }) { a, refresh -> (a as? AppCompatActivity)?.let { YtLoungeUi.show(it) { refresh() } } })
         add(StremioSettingsUi.Item.Action("phone", "Sterowanie z telefonu", { StubeRemoteUi.state() }) { a, refresh -> (a as? AppCompatActivity)?.let { StubeRemoteUi.show(it) { refresh() } } })
         add(StremioSettingsUi.Item.Action("all", ALL) { a, _ -> a.startActivity(Intent(a, SettingsActivity::class.java).putExtra("tab", SettingsActivity.YOUTUBE_TAB)) })
     }

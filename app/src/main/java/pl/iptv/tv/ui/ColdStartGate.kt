@@ -66,7 +66,7 @@ object ColdStartGate {
     @Synchronized fun takeKick(): Boolean { if (kicks >= MAX_KICKS) return false; kicks++; return true }
     val kicksLeft: Int get() = (MAX_KICKS - kicks).coerceAtLeast(0)
 
-    fun resetForTest() { kicks = 0; passes = 0; lastWaitMs = 0; lastNetOk = false; lastSurfaceOk = false; enabledForTest = null; validatedForTest = null; uptimeForTest = null }
+    fun resetForTest() { kicks = 0; pictureKicks = 0; pictureUntil = 0; passes = 0; lastWaitMs = 0; lastNetOk = false; lastSurfaceOk = false; enabledForTest = null; validatedForTest = null; uptimeForTest = null }
 
     private fun caps(c: Context): NetworkCapabilities? = runCatching {
         val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -94,6 +94,78 @@ object ColdStartGate {
 
     /** Czy licznik klatek stoi wystarczająco długo (czysta reguła – testy). */
     fun stalled(nowMs: Long, lastProgressMs: Long): Boolean = lastProgressMs > 0 && nowMs - lastProgressMs >= FIRST_FRAME_STALL_MS
+
+    // ---------------- (Po 7.42) strażnik obrazu na ekranie ----------------
+
+    /**
+     * Licznik klatek dekodera potrafi rosnąć przy stojącym obrazie (powierzchnia wymieniona w czasie rozruchu / negocjacji HDMI –
+     * dekoder dalej „wyświetla” w starą). Dlatego po starcie kanału z akcji startowej przez [PICTURE_WINDOW_MS] porównywany jest
+     * faktyczny obraz na ekranie (mała próbka co [PICTURE_TICK_MS]); [PICTURE_SAME] identycznych próbek z rzędu przy trwającym
+     * odtwarzaniu = zamrożenie → restart strumienia z nowym dekoderem (najwyżej [PICTURE_KICKS] na uruchomienie aplikacji).
+     */
+    const val PICTURE_WINDOW_MS = 30_000L
+    const val PICTURE_TICK_MS = 1_000L
+    const val PICTURE_SAME = 3
+    const val PICTURE_KICKS = 2
+    const val SAMPLE_W = 32
+    const val SAMPLE_H = 18
+    /** Obserwacja obrazu trwa do tej chwili (uptimeMillis); 0 – wyłączona. */
+    @Volatile var pictureUntil = 0L
+    @Volatile var pictureKicks = 0; private set
+    val pictureKicksLeft: Int get() = (PICTURE_KICKS - pictureKicks).coerceAtLeast(0)
+    @Synchronized fun takePictureKick(): Boolean { if (pictureKicks >= PICTURE_KICKS) return false; pictureKicks++; return true }
+    fun armPicture() { pictureUntil = SystemClock.uptimeMillis() + PICTURE_WINDOW_MS }
+
+    /** Widoczny widok obrazu (SurfaceView / TextureView) w [root] – także wewnątrz kontenera LibVLC. */
+    fun videoView(root: View?): View? {
+        if (root == null || root.visibility != View.VISIBLE) return null
+        if (root is SurfaceView || root is TextureView) return if (surfaceReady(root)) root else null
+        if (root is android.view.ViewGroup) for (i in 0 until root.childCount) videoView(root.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    /**
+     * Skrót próbki obrazu; null – obraz jednolity (czarny ekran, plansza jednego koloru: nie da się ocenić ruchu).
+     * Najmłodsze bity kolorów pominięte (szum kompresji próbki nie ma znaczenia – zamrożona klatka jest identyczna).
+     */
+    fun signature(px: IntArray): Long? {
+        var lo = 255; var hi = 0; var h = 1125899906842597L
+        for (p in px) {
+            val l = (((p shr 16) and 0xff) * 3 + ((p shr 8) and 0xff) * 6 + (p and 0xff)) / 10
+            if (l < lo) lo = l; if (l > hi) hi = l
+            h = 31 * h + (p and 0xF8F8F8)
+        }
+        return if (px.isEmpty() || hi - lo < 16) null else h
+    }
+
+    /** Próbka obrazu z [v] ([SAMPLE_W] × [SAMPLE_H]); [cb] na wątku [h] – null, gdy nie da się odczytać / ocenić. */
+    fun sample(v: View, h: Handler, cb: (Long?) -> Unit) {
+        runCatching {
+            val bmp = android.graphics.Bitmap.createBitmap(SAMPLE_W, SAMPLE_H, android.graphics.Bitmap.Config.ARGB_8888)
+            fun done(ok: Boolean) {
+                val sig = if (ok) runCatching { val px = IntArray(SAMPLE_W * SAMPLE_H); bmp.getPixels(px, 0, SAMPLE_W, 0, 0, SAMPLE_W, SAMPLE_H); signature(px) }.getOrNull() else null
+                runCatching { bmp.recycle() }
+                cb(sig)
+            }
+            when (v) {
+                is SurfaceView -> android.view.PixelCopy.request(v, bmp, { r -> done(r == android.view.PixelCopy.SUCCESS) }, h)
+                is TextureView -> { val ok = v.getBitmap(bmp) != null; h.post { done(ok) } }
+                else -> h.post { cb(null) }
+            }
+        }.onFailure { h.post { cb(null) } }
+    }
+
+    /** Czysta reguła zamrożenia: kolejne próbki przy trwającym odtwarzaniu; true – obraz stoi. */
+    class PictureJudge {
+        private var last: Long? = null
+        var same = 0; private set
+        fun reset() { last = null; same = 0 }
+        fun feed(sig: Long?): Boolean {
+            if (sig == null) { reset(); return false }
+            if (sig == last) same++ else { last = sig; same = 1 }
+            return same >= PICTURE_SAME
+        }
+    }
 
     /** Trwające czekanie ([cancel] – użytkownik przełączył kanał / ekran schowany). */
     class Wait internal constructor(private val h: Handler) {

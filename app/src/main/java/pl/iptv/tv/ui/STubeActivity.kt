@@ -186,7 +186,7 @@ class STubeActivity : BaseActivity() {
         }
         searchQuery = (savedInstanceState?.getString("q") ?: intent.getStringExtra(EXTRA_QUERY)?.trim())?.ifBlank { null }
         searchQuery?.let { query.setText(it) }
-        findViewById<View>(R.id.stPhone).setOnClickListener { StubeRemoteUi.show(this) }
+        findViewById<View>(R.id.stPhone).setOnClickListener { YtLoungeUi.choose(this) }
         setupSuggestions()
         setupCategories()
         // pierwszy fokus: pierwszy kafelek (wyszukiwarka jest o jedno ▲ wyżej, klawiatura nie wyskakuje od razu)
