@@ -1082,7 +1082,7 @@ class ModernHomeActivity : BaseActivity() {
         val tick = if (section == 0 || section == 1) epgEpoch else 0
         val list = remember(section, recent, favs, all, videos, titles, tick, stMovies, stSeries, vodCat) { shelves() }
         // (7.14) stan listy per sekcja: nowa sekcja od razu od góry (bez klatki ze starym przewinięciem i skoku)
-        val state = remember(section) { androidx.compose.foundation.lazy.LazyListState() }
+        val state = remember(section) { dashColumnState() }
         // nowa sekcja albo doładowane rzędy (np. „Kontynuuj” nad „Na skróty”), gdy fokus nie jest w rzędach – od pierwszego rzędu
         // (lista trzyma pozycję wg klucza: rząd dodany wyżej zostałby poza ekranem)
         val ids = list.map { it.id }
@@ -1106,7 +1106,7 @@ class ModernHomeActivity : BaseActivity() {
                 BasicText(s.title.uppercase(), Modifier.padding(start = 8.dp), style = ModernType.row.copy(fontSize = if (dims.compact) 12.sp else 14.sp))
             }
             SmoothScrolling {
-                LazyRow(Modifier.fillMaxWidth().rowEntry("r:${s.id}|").focusGroup(),
+                LazyRow(Modifier.fillMaxWidth().rowEntry("r:${s.id}|").focusGroup(), state = rememberDashRowState(),
                     contentPadding = PaddingValues(start = 20.dp, end = 48.dp, top = 14.dp, bottom = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(dims.gap)) {
                     itemsIndexed(s.tiles, key = { _, t -> t.key }, contentType = { _, t -> if (t.kind == Kind.POSTER) "poster" else t.kind.name }) { i, t -> Card(s.id, t, first = i == 0) }
@@ -1726,7 +1726,7 @@ class ModernHomeActivity : BaseActivity() {
                 else -> shelves(sec)
             }.filter { it.tiles.isNotEmpty() }
         }
-        val state = remember(sec) { androidx.compose.foundation.lazy.LazyListState() }
+        val state = remember(sec) { dashColumnState() }
         v2List = state
         v2FirstRow = posterRows.firstOrNull()?.first ?: shelves.firstOrNull()?.id
         // WSTECZ z treści – lista na górę (hero widoczne pod paskiem)
@@ -1867,7 +1867,7 @@ class ModernHomeActivity : BaseActivity() {
                 BasicText(title, Modifier.padding(start = 8.dp), style = ModernType.row.copy(fontSize = if (dims.compact) 14.sp else 17.sp, letterSpacing = 0.2.sp), maxLines = 1)
             }
             SmoothScrolling {
-                LazyRow(Modifier.fillMaxWidth().rowEntry("r:$id|").focusGroup(),
+                LazyRow(Modifier.fillMaxWidth().rowEntry("r:$id|").focusGroup(), state = rememberDashRowState(),
                     contentPadding = PaddingValues(start = side, end = 48.dp, top = 12.dp, bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (ranked) 6.dp else dims.gap)) {
                     items(posters, key = { it.key }, contentType = { if (ranked) "rank" else "poster" }) { p -> V2PosterCard(id, p, ranked) }

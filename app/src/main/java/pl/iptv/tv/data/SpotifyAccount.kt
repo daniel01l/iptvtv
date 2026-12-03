@@ -23,7 +23,7 @@ object SpotifyAccount {
 
     /** Adres przekierowania do wpisania w panelu Spotify (przechwytywany w oknie logowania – nic pod nim nie nasłuchuje). */
     const val REDIRECT = "http://127.0.0.1:8765/spotify-callback"
-    const val SCOPES = "playlist-read-private playlist-read-collaborative"
+    const val SCOPES = "playlist-read-private playlist-read-collaborative user-read-recently-played user-library-read"
     const val DASHBOARD = "https://developer.spotify.com/dashboard"
     const val CONNECT = "Połącz konto Spotify"
     const val DISCONNECT = "Odłącz konto Spotify"
@@ -176,6 +176,11 @@ object SpotifyAccount {
         val kind = ref.substringBefore('/'); val id = ref.substringAfter('/')
         val out = ArrayList<StubeImport.Track>()
         when (kind) {
+            "liked" -> {
+                var page: JSONObject? = get("$apiBase/me/tracks?limit=50")
+                while (page != null && out.size < max) { val (list, next) = parseItems(page); out.addAll(list); page = next?.let { get(it) } }
+                "" to out.take(max)
+            }
             "album" -> {
                 val head = get("$apiBase/albums/$id") ?: throw YtException(NO_ACCESS, 404)
                 val albumArtist = head.optJSONArray("artists")?.optJSONObject(0)?.optString("name").orEmpty()
@@ -200,5 +205,79 @@ object SpotifyAccount {
             }
             else -> throw YtException(NO_ACCESS, 404)
         }
+    }
+
+    // ---------------- (7.45) biblioteka konta, ostatnio słuchane, wyszukiwanie ----------------
+
+    /** Playlista / album na liście: [ref] jak w [tracks] („playlist/ID”, „album/ID”). */
+    data class Item(val ref: String, val name: String, val image: String = "", val count: Int = -1)
+
+    private fun image(o: JSONObject?): String = o?.optJSONArray("images")?.optJSONObject(0)?.optString("url").orEmpty()
+
+    /** Playlisty / albumy z tablicy `items` (puste pozycje – usunięte playlisty – pominięte). Czysta funkcja. */
+    fun parseLists(a: org.json.JSONArray?, kind: String): List<Item> {
+        val out = ArrayList<Item>()
+        if (a != null) for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            val id = o.optString("id"); val name = o.optString("name")
+            if (id.isBlank() || name.isBlank()) continue
+            val count = if (kind == "album") o.optInt("total_tracks", -1) else (o.optJSONObject("tracks") ?: o.optJSONObject("items"))?.optInt("total", -1) ?: -1
+            out.add(Item("$kind/$id", name, image(o), count))
+        }
+        return out
+    }
+
+    /** Playlisty konta (własne i obserwowane). */
+    suspend fun myPlaylists(max: Int = 100): List<Item> = withContext(Dispatchers.IO) {
+        if (!connected) throw YtException(NEEDS_ACCOUNT, 401)
+        val out = ArrayList<Item>()
+        var page: JSONObject? = get("$apiBase/me/playlists?limit=50")
+        while (page != null && out.size < max) {
+            out.addAll(parseLists(page.optJSONArray("items"), "playlist"))
+            page = page.optString("next").takeIf { it.startsWith("http") }?.let { get(it) }
+        }
+        out.take(max)
+    }
+
+    /**
+     * Ostatnio słuchane playlisty i albumy (z historii odtwarzania: kontekst utworu), najnowsze pierwsze, bez powtórzeń.
+     * Czysta funkcja: album – nazwa i okładka z utworu; playlista – sama referencja (nazwa dociągana w [recent]).
+     */
+    fun parseRecent(json: JSONObject): List<Item> {
+        val a = json.optJSONArray("items") ?: return emptyList()
+        val out = LinkedHashMap<String, Item>()
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            val uri = o.optJSONObject("context")?.optString("uri").orEmpty().split(":")
+            if (uri.size < 3 || uri[uri.size - 2] !in setOf("playlist", "album")) continue
+            val ref = uri[uri.size - 2] + "/" + uri.last()
+            if (ref in out) continue
+            val album = o.optJSONObject("track")?.optJSONObject("album")
+            out[ref] = if (ref.startsWith("album/")) Item(ref, album?.optString("name").orEmpty(), image(album)) else Item(ref, "")
+        }
+        return out.values.toList()
+    }
+
+    /** Ostatnio słuchane playlisty / albumy; null – konto połączone bez zgody na historię (trzeba połączyć ponownie). */
+    suspend fun recent(max: Int = 8): List<Item>? = withContext(Dispatchers.IO) {
+        if (!connected) throw YtException(NEEDS_ACCOUNT, 401)
+        val j = get("$apiBase/me/player/recently-played?limit=50") ?: return@withContext null
+        parseRecent(j).take(max).mapNotNull { it0 ->
+            if (it0.name.isNotBlank()) it0 else runCatching { get("$apiBase/playlists/${it0.ref.substringAfter('/')}?fields=name,images") }.getOrNull()
+                ?.let { h -> it0.copy(name = h.optString("name"), image = image(h)) }?.takeIf { it.name.isNotBlank() }
+        }
+    }
+
+    /** Wyniki wyszukiwania: playlisty i albumy + utwory. */
+    fun parseSearch(json: JSONObject): Pair<List<Item>, List<StubeImport.Track>> {
+        val lists = parseLists(json.optJSONObject("playlists")?.optJSONArray("items"), "playlist") + parseLists(json.optJSONObject("albums")?.optJSONArray("items"), "album")
+        return lists to (json.optJSONObject("tracks")?.let { parseItems(it).first } ?: emptyList())
+    }
+
+    suspend fun search(q: String): Pair<List<Item>, List<StubeImport.Track>> = withContext(Dispatchers.IO) {
+        if (!connected) throw YtException(NEEDS_ACCOUNT, 401)
+        val url = okhttp3.HttpUrl.Builder().scheme("https").host("x").addQueryParameter("q", q.trim()).addQueryParameter("type", "track,playlist,album")
+            .addQueryParameter("limit", "10").build().encodedQuery
+        parseSearch(get("$apiBase/search?$url") ?: return@withContext emptyList<Item>() to emptyList())
     }
 }

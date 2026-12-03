@@ -75,7 +75,9 @@ object STubeScreen {
     /** (7.39) „Dla Ciebie”: połączenie sesji konta YouTube i dodanie linku w „Moje linki”. */
     const val ACT_SESSION = "yt_session"; const val ACT_ADD_LINK = "add_link"
     /** (7.39) Kategoria „Dla Ciebie” i jej podzakładki; [PL_LINK] + id – zapisane źródło z „Moje linki”. */
-    const val CAT_FOR_YOU = "cat_foryou"; const val SUB_HOME = "fy_home"; const val SUB_SUBS = "fy_subs"; const val SUB_LINKS = "fy_links"
+    const val CAT_FOR_YOU = "cat_foryou"; const val SUB_HOME = "fy_home"; const val SUB_SUBS = "fy_subs"; const val SUB_LINKS = "fy_links"; const val SUB_SPOTIFY = "fy_spotify"
+    /** (7.45) Spotify: połączenie konta, wyszukiwanie; [PL_SPOTIFY] + odwołanie – lista Spotify ([pl.iptv.tv.data.SpotifyStube]). */
+    const val ACT_SPOTIFY = "spotify_connect"; const val ACT_SPOTIFY_SEARCH = "spotify_search"; const val PL_SPOTIFY = pl.iptv.tv.data.SpotifyStube.PREFIX
     const val PL_LINK = "link:"
 
     /** Wymiary kafelków (dp). */
@@ -168,6 +170,12 @@ object STubeScreen {
             p.id == PL_LATER -> STubePage(StubeHistory.watchLater().map { STubeTile.Video(it.toVideo()) })
             p.id == PL_HISTORY -> STubePage(StubeHistory.watched().map { STubeTile.Video(it.toVideo()) })
             p.id.startsWith(PL_IMPORTED) -> STubePage(pl.iptv.tv.data.StubeImport.all().firstOrNull { it.id == p.id.removePrefix(PL_IMPORTED).toLongOrNull() }?.videos().orEmpty().map(STubeTile::Video))
+            p.id.startsWith(PL_SPOTIFY) -> {
+                val SP = pl.iptv.tv.data.SpotifyStube; val ref = p.id.removePrefix(PL_SPOTIFY); val first = page == null || page == FORCE
+                val lists = if (first) SP.lists(ref).map { STubeTile.Playlist(YtPlaylist(PL_SPOTIFY + it.ref, it.name, it.image, it.count)) } else emptyList()
+                val (v, next) = SP.page(ref, page.takeIf { !first }, force = page == FORCE)
+                STubePage(lists + v.map(STubeTile::Video), next)
+            }
             p.id.startsWith(PL_LINK) -> STubePage(pl.iptv.tv.data.StubeLinks.byId(p.id.removePrefix(PL_LINK))?.let { pl.iptv.tv.data.StubeLinks.videos(it, page == FORCE) }.orEmpty().map(STubeTile::Video))
             p.id.startsWith(PL_MIX) -> STubePage((pl.iptv.tv.data.StubeMixes.byId(p.id.removePrefix(PL_MIX))?.let { pl.iptv.tv.data.StubeMixes.videos(it) }.orEmpty()).map(STubeTile::Video))
             p.id == PL_LIKED -> YouTubeRepository.liked(page).let { STubePage(it.videos.map(STubeTile::Video), it.nextPage) }
@@ -196,6 +204,22 @@ object STubeScreen {
         fun connectTile(expired: Boolean) = STubePage(listOf(STubeTile.Action(ACT_SESSION, "👤",
             if (expired) "Sesja YouTube wygasła – połącz konto ponownie" else S.CONNECT)))
         when (sub.id) {
+            SUB_SPOTIFY -> {
+                val A = pl.iptv.tv.data.SpotifyAccount; val SP = pl.iptv.tv.data.SpotifyStube
+                fun tile(i: pl.iptv.tv.data.SpotifyAccount.Item, prefix: String = "") = STubeTile.Playlist(YtPlaylist(PL_SPOTIFY + i.ref, prefix + i.name, i.image, i.count))
+                if (!A.connected) STubePage(listOf(STubeTile.Action(ACT_SPOTIFY, "🎧", A.CONNECT))) else {
+                    val recent = runCatching { A.recent() }.getOrNull()
+                    val mine = A.myPlaylists()
+                    STubePage(buildList<STubeTile> {
+                        add(STubeTile.Action(ACT_SPOTIFY_SEARCH, "🔎", SP.SEARCH))
+                        if (recent == null) add(STubeTile.Action(ACT_SPOTIFY, "🎧", SP.RECONNECT))
+                        else add(STubeTile.Playlist(YtPlaylist(PL_SPOTIFY + "liked/me", SP.LIKED)))
+                        recent.orEmpty().forEach { add(tile(it, SP.RECENT_PREFIX)) }
+                        val seen = recent.orEmpty().map { it.ref }.toSet()
+                        mine.filter { it.ref !in seen }.forEach { add(tile(it)) }
+                    })
+                }
+            }
             SUB_LINKS -> STubePage(listOf<STubeTile>(STubeTile.Action(ACT_ADD_LINK, "＋", pl.iptv.tv.data.StubeLinks.ADD_LABEL)) +
                 pl.iptv.tv.data.StubeLinks.all().map { STubeTile.Playlist(YtPlaylist(PL_LINK + it.id, it.title, it.thumb)) })
             else -> if (!S.connected) connectTile(false) else try {
@@ -360,7 +384,7 @@ object STubeScreen {
             Sub("esport", "E-sport", listOf("esport turniej skrót", "cs2 mecz najlepsze akcje", "lol esport")),
             Sub("retro", "Indie i retro", listOf("gry indie polecane", "retro gry", "symulator gra po polsku"))),
         // (7.39) „Dla Ciebie” – ostatnia w tablicy (klucze zapisanej kolejności paska cat0…cat6 bez zmian), na pasku domyślnie pierwsza z kategorii
-        Category(CAT_FOR_YOU, "Dla Ciebie", PlayerIcon.STAR, subs = listOf(Sub(SUB_HOME, "Strona główna"), Sub(SUB_SUBS, "Subskrypcje"), Sub(SUB_LINKS, "Moje linki"))),
+        Category(CAT_FOR_YOU, "Dla Ciebie", PlayerIcon.STAR, subs = listOf(Sub(SUB_HOME, "Strona główna"), Sub(SUB_SUBS, "Subskrypcje"), Sub(SUB_LINKS, "Moje linki"), Sub(SUB_SPOTIFY, pl.iptv.tv.data.SpotifyStube.TAB))),
     )
 
     private val categoryCache = HashMap<String, Pair<Long, List<YtVideo>>>()

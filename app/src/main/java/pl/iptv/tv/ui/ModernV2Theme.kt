@@ -20,7 +20,25 @@ object ModernV2 {
     const val NAME = "Nowoczesny v2"
 
     /** Motyw v2 wybrany (bezpiecznie przed `Prefs.init` – false). */
-    val active: Boolean get() = runCatching { Prefs.theme == ID }.getOrDefault(false)
+    val active: Boolean get() = forced ?: themed
+
+    /** Motyw aplikacji to v2 (bez nadpisania odtwarzacza). */
+    val themed: Boolean get() = runCatching { Prefs.theme == ID }.getOrDefault(false)
+
+    /**
+     * (7.45) Wygląd nadpisany przez ekran odtwarzacza (tryb muzyczny / odtwarzacz teledysku STube / odtwarzacz Stremio mają własny
+     * wybór „Nowoczesny” ↔ „Nowoczesny v2”, niezależny od motywu aplikacji). Ustawiany w onCreate / onResume odtwarzacza,
+     * zerowany w onPause – reszta aplikacji zawsze w swoim motywie.
+     */
+    @Volatile var forced: Boolean? = null
+
+    /** Zapisany wybór wyglądu odtwarzacza: 0 – jak motyw aplikacji, 1 – Nowoczesny, 2 – Nowoczesny v2. */
+    fun lookOn(pref: Int): Boolean = when (pref) { 1 -> false; 2 -> true; else -> themed }
+    /** Wartość do zapisania po przełączeniu na drugi wygląd (zgodny z motywem aplikacji = 0). */
+    fun toggled(pref: Int): Int { val v2 = !lookOn(pref); return if (v2 == themed) 0 else if (v2) 2 else 1 }
+    fun lookName(pref: Int): String = if (lookOn(pref)) NAME else "Nowoczesny"
+    const val LOOK_STAGE = "Wygląd trybu muzycznego"
+    const val LOOK_VIDEO = "Wygląd odtwarzacza"
 
     /** Oba warianty Nowoczesnego (ekran główny, ustawienia ekranu startowego). */
     fun isModern(id: String) = id == ModernTheme.ID || id == ID

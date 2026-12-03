@@ -211,3 +211,53 @@ fun Modifier.raiseOnFocus(): Modifier {
 fun focusScale(focused: Boolean, to: Float, label: String = "fs"): androidx.compose.runtime.State<Float> =
     androidx.compose.animation.core.animateFloatAsState(if (focused) to else 1f, focusSpring(), label = label)
 
+
+/**
+ * (7.45) Przygotowanie list pulpitu z wyprzedzeniem: [ahead] pozycji za ostatnią widoczną i [behind] przed pierwszą jest
+ * komponowanych i mierzonych w wolnym czasie między klatkami – także gdy lista stoi (domyślna strategia zaczyna dopiero
+ * przy przewijaniu i bierze jedną pozycję). Pierwsze narysowanie rzędu (kafelki, obrazy, teksty) nie wypada wtedy w klatkach
+ * animacji przewijania. [nested] – tyle pierwszych kafelków zagnieżdżonego rzędu przygotowywanych razem z nim.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+class DashPrefetch(private val ahead: Int = 2, private val behind: Int = 1, private val nested: Int = 2) : androidx.compose.foundation.lazy.LazyListPrefetchStrategy {
+    private val handles = HashMap<Int, androidx.compose.foundation.lazy.layout.LazyLayoutPrefetchState.PrefetchHandle>()
+    /** Pozycje zlecone do przygotowania (testy). */
+    val scheduled: Set<Int> get() = handles.keys
+
+    private fun androidx.compose.foundation.lazy.LazyListPrefetchScope.want(info: androidx.compose.foundation.lazy.LazyListLayoutInfo) {
+        val vis = info.visibleItemsInfo
+        if (vis.isEmpty()) return
+        val wanted = wantedFor(vis.first().index, vis.last().index, info.totalItemsCount, ahead, behind)
+        val it = handles.entries.iterator()
+        while (it.hasNext()) { val e = it.next(); if (e.key !in wanted) { e.value.cancel(); it.remove() } }
+        for (i in wanted) if (i !in handles) handles[i] = schedulePrefetch(i)
+    }
+
+    override fun androidx.compose.foundation.lazy.LazyListPrefetchScope.onScroll(delta: Float, layoutInfo: androidx.compose.foundation.lazy.LazyListLayoutInfo) = want(layoutInfo)
+    override fun androidx.compose.foundation.lazy.LazyListPrefetchScope.onVisibleItemsUpdated(layoutInfo: androidx.compose.foundation.lazy.LazyListLayoutInfo) = want(layoutInfo)
+    override fun androidx.compose.foundation.lazy.layout.NestedPrefetchScope.onNestedPrefetch(firstVisibleItemIndex: Int) {
+        repeat(nested) { schedulePrefetch(firstVisibleItemIndex + it) }
+    }
+
+    companion object {
+        /** Kafelki rzędu przygotowywane razem z rzędem spoza ekranu (mniej więcej jeden ekran kafelków). */
+        const val ROW_NESTED = 7
+        /** Indeksy do przygotowania wokół widocznego zakresu [first]…[last] listy o [total] pozycjach. */
+        fun wantedFor(first: Int, last: Int, total: Int, ahead: Int, behind: Int): Set<Int> {
+            val out = LinkedHashSet<Int>()
+            for (i in 1..ahead) if (last + i < total) out += last + i
+            for (i in 1..behind) if (first - i >= 0) out += first - i
+            return out
+        }
+    }
+}
+
+/** Stan pionowej listy sekcji pulpitu: dwa rzędy w przód i jeden wstecz gotowe przed przewinięciem. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+fun dashColumnState() = androidx.compose.foundation.lazy.LazyListState(prefetchStrategy = DashPrefetch(2, 1, DashPrefetch.ROW_NESTED))
+
+/** Stan poziomego rzędu kafelków pulpitu (pozycja zapamiętywana jak dotąd): trzy kafelki w przód, dwa wstecz. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun rememberDashRowState(): androidx.compose.foundation.lazy.LazyListState =
+    androidx.compose.foundation.lazy.rememberLazyListState(prefetchStrategy = androidx.compose.runtime.remember { DashPrefetch(3, 2, DashPrefetch.ROW_NESTED) })

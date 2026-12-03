@@ -33,6 +33,12 @@ import kotlin.math.sin
  * wypaleniem (powolne przesuwanie napisów co [DRIFT_MS]) i bieżąca linijka zsynchronizowanego tekstu.
  */
 object StubeSaver {
+    /** (7.45) Czas bezczynności do wygaszacza (min; 0 – nigdy) – opcje odtwarzania i Ustawienia. */
+    val TIMES = listOf(0, 1, 3, 5, 10, 25)
+    const val TIME_TITLE = "Wygaszacz po bezczynności"
+    fun timeLabel(min: Int): String = if (min <= 0) "Nigdy" else "$min min"
+    /** Pozycja zapisanego czasu na liście (dawne wartości 2 / 15 / 30 – najbliższa). */
+    fun timeIndex(min: Int = pl.iptv.tv.data.Prefs.ytAmbientMin): Int = TIMES.indices.minByOrNull { kotlin.math.abs(TIMES[it] - min) } ?: 3
     /** Style equalizera (kolejność = zapis w [Prefs.ytSaverStyle]). */
     enum class Style(val label: String) {
         NEON_PEAKS("Słupki Neon + Szczyty"),

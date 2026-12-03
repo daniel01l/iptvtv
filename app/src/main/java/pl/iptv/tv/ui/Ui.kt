@@ -500,7 +500,7 @@ object Ui {
     private val itemBgCache = HashMap<Boolean, Pair<Int, Drawable.ConstantState?>>()
 
     fun itemBg(border: Boolean = true): Drawable {
-        val key = java.util.Objects.hash(version, Prefs.theme, focus, text, accent, color2("focus"), anim, Prefs.mv2Opacity)
+        val key = java.util.Objects.hash(version, Prefs.theme, focus, text, accent, color2("focus"), anim, Prefs.mv2Opacity, ModernV2.active)
         itemBgCache[border]?.let { (v, st) -> if (v == key && st != null) return st.newDrawable() }
         val d = createItemBg(border)
         itemBgCache[border] = key to d.constantState
@@ -535,7 +535,7 @@ object Ui {
         // akcent z ramką, fokus – niebieska ramka z poświatą; styl „Linie (siatka)” / „Klasyczny” – jak dotąd w kolorach motywu
         if (ModernV2.active && color2("focus") == null) {
             // jedno tło na wersję wyglądu – każda komórka dostaje kopię (przewijanie siatki bez tworzenia obiektów rysowania)
-            val key = java.util.Objects.hash(version, Prefs.mv2Opacity, pl.iptv.tv.ui.DevicePerformanceProfile.uiLow, style)
+            val key = java.util.Objects.hash(version, Prefs.mv2Opacity, pl.iptv.tv.ui.DevicePerformanceProfile.uiLow, style, ModernV2.active)
             glassCellCache[style]?.let { (v, st) -> if (v == key && st != null) return st.newDrawable() }
             // (v2) komórka EPG: kursor ≠ trwający program, bez poświaty zabierającej miejsce wąskim komórkom (wszystkie style siatki)
             val d = pl.iptv.tv.ui.theme.ObsidianGlass.epgCell(when (style) { 1 -> 4; 2 -> 6; else -> 9 })

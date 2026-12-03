@@ -23,7 +23,7 @@ object StubeSettingsUi {
 
     private val QUALITIES = listOf(2160, 1440, 1080, 720, 480, 360)
     private val SPEEDS = listOf(50, 100, 125, 150, 200)
-    private val AMBIENT = listOf(0, 2, 5, 10, 15, 30)
+    private val AMBIENT = StubeSaver.TIMES
 
     fun items(host: Activity? = null): List<StremioSettingsUi.Item> = buildList {
         add(StremioSettingsUi.Item.Header("Konto"))
@@ -63,7 +63,7 @@ object StubeSettingsUi {
         add(StremioSettingsUi.Item.Toggle("music", "Widok muzyczny (okładka, kolejka, tekst)", { Prefs.ytMusicView }) { Prefs.ytMusicView = it })
         add(StremioSettingsUi.Item.Toggle("lyrics", "Teksty piosenek (z internetu)", { Prefs.ytLyrics }) { Prefs.ytLyrics = it })
         add(StremioSettingsUi.Item.Choice("ambient", "Wygaszacz w pauzie", AMBIENT.map { if (it == 0) "Wyłączony" else "po $it min" }, emptyList(),
-            { AMBIENT.indexOf(Prefs.ytAmbientMin).let { i -> if (i < 0) 2 else i } }) { Prefs.ytAmbientMin = AMBIENT[it] })
+            { StubeSaver.timeIndex() }) { Prefs.ytAmbientMin = AMBIENT[it] })
         add(StremioSettingsUi.Item.Choice("saver", StubeSaver.STYLE_TITLE, StubeSaver.Style.values().map { it.label }, emptyList(), { StubeSaver.style.ordinal }) { Prefs.ytSaverStyle = it })
         add(StremioSettingsUi.Item.Toggle("saver_music", StubeSaver.MUSIC_TOGGLE, { Prefs.ytSaverMusic }) { Prefs.ytSaverMusic = it })
 

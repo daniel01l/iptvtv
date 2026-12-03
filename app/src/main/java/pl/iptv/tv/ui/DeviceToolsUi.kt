@@ -122,6 +122,8 @@ object DeviceToolsUi {
         add(StremioSettingsUi.Item.Action("ntp", "Serwer czasu (naprawa daty i godziny)", { state["ntp"].orEmpty().trim().takeIf { it.isNotBlank() && it != "null" } ?: "domyślny" }) { a, refresh -> askNtp(a, refresh) })
 
         add(StremioSettingsUi.Item.Header("Optymalizacja"))
+        add(StremioSettingsUi.Item.Action("compile", DeviceTools.COMPILE_TITLE) { a, _ -> run(a, "Aplikacja skompilowana – uruchom ją ponownie", listOf(DeviceTools.compile(a.packageName)), readMs = 300_000) })
+        add(StremioSettingsUi.Item.Note(DeviceTools.COMPILE_NOTE))
         add(StremioSettingsUi.Item.Action("kill", "Zamknij aplikacje działające w tle") { a, _ -> run(a, "Zamknięto aplikacje w tle", listOf(DeviceTools.KILL_BACKGROUND)) })
         add(StremioSettingsUi.Item.Action("cache", "Wyczyść pamięć podręczną wszystkich aplikacji") { a, _ -> run(a, "Pamięć podręczna wyczyszczona", listOf(DeviceTools.TRIM_CACHES), readMs = 60_000) })
 

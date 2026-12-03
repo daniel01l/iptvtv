@@ -230,12 +230,49 @@ class YtPlayerActivity : AppCompatActivity() {
             pl.iptv.tv.data.StubeMixes.isTrack(YtVideo(videoId, title, ch, duration = YtKeyless.isoDuration(current?.durationS ?: 0)))
     }
 
-    override fun onResume() { super.onResume(); StubeTheme.enter(); followEngine() }
-    override fun onPause() { super.onPause(); StubeTheme.exit() }
+    override fun onResume() { super.onResume(); applyLook(); StubeTheme.enter(); followEngine() }
+    override fun onPause() { super.onPause(); StubeTheme.exit(); ModernV2.forced = null }
+
+    /** (7.45) Wygląd bieżącego widoku: tryb muzyczny i odtwarzacz teledysku mają osobny wybór (niezależny od motywu aplikacji). */
+    private fun applyLook() { ModernV2.forced = ModernV2.lookOn(if (stageShown) Prefs.ytStageLook else Prefs.ytVideoLook) }
+    /** Widok muzyczny budowany w swoim wyglądzie ([Prefs.ytStageLook]). */
+    private fun newStage(): YtMusicStage {
+        ModernV2.forced = ModernV2.lookOn(Prefs.ytStageLook)
+        return try { YtMusicStage(this, stageHost).apply { visibility = View.GONE } } finally { applyLook() }
+    }
+    /** Przełączenie wyglądu trybu muzycznego (tylko on – nowy widok, ten sam silnik). */
+    fun toggleStageLook() {
+        Prefs.ytStageLook = ModernV2.toggled(Prefs.ytStageLook)
+        val root = rootView ?: return
+        val idx = root.indexOfChild(stage).takeIf { it >= 0 } ?: return
+        stage.closeOptions(refocus = false)
+        root.removeView(stage)
+        stage = newStage()
+        root.addView(stage, idx, FrameLayout.LayoutParams(-1, -1))
+        stage.onOptions = { open -> if (!stageShown) playerView.controllerShowTimeoutMs = if (open) 0 else 4000 }
+        stageSig = ""
+        updateStage(); applyLook()
+        toast(ModernV2.LOOK_STAGE + ": " + ModernV2.lookName(Prefs.ytStageLook))
+    }
+    /** Przełączenie wyglądu odtwarzacza teledysku / filmu (ekran budowany od nowa; odtwarzanie trwa w usłudze). */
+    fun toggleVideoLook() {
+        Prefs.ytVideoLook = ModernV2.toggled(Prefs.ytVideoLook)
+        toast(ModernV2.LOOK_VIDEO + ": " + ModernV2.lookName(Prefs.ytVideoLook))
+        stage.closeOptions(refocus = false)
+        recreate()
+    }
+    /** (7.45) Czas bezczynności do wygaszacza – z opcji odtwarzania. */
+    private fun saverTimeMenu() {
+        val opts = StubeSaver.TIMES.map { m ->
+            YtMusicStage.Opt(PlayerIcon.SAVER, (if (m == StubeSaver.TIMES[StubeSaver.timeIndex()]) "✔ " else "") + StubeSaver.timeLabel(m)) { Prefs.ytAmbientMin = m; lastInput = android.os.SystemClock.uptimeMillis() }
+        }
+        stage.showOptions(StubeSaver.TIME_TITLE, opts, headerIcon = PlayerIcon.SAVER, into = if (stageShown) null else rootView, focus = StubeSaver.timeIndex())
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         pl.iptv.tv.ui.TvResolution.applyMetrics(resources); pl.iptv.tv.ui.TvResolution.applyMetrics(applicationContext.resources)   // (7.20) siatka TV 960 × 540 dp
         super.onCreate(savedInstanceState)
+        applyLook()      // (7.45) własny wygląd odtwarzacza – przed budową widoków
         // kolory motywu STube (znaczniki rozdziałów, przyciski, okna)
         StubeTheme.enter()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -255,7 +292,7 @@ class YtPlayerActivity : AppCompatActivity() {
         }
         root.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         // widok muzyczny nad obrazem i komunikatem wczytywania, pod nakładkami (SponsorBlock, odliczanie autoodtwarzania)
-        stage = YtMusicStage(this, stageHost).apply { visibility = View.GONE }
+        stage = newStage()
         root.addView(stage, FrameLayout.LayoutParams(-1, -1))
         // komunikat SponsorBlock – duży, w rogu, czytelny z kanapy
         skipLabel = TextView(this).apply {
@@ -887,6 +924,7 @@ class YtPlayerActivity : AppCompatActivity() {
         }
         if (want != was) {
             stage.visibility = if (want) View.VISIBLE else View.GONE
+            applyLook()
             playerView.useController = !want && !isInPip
             if (want) {
                 playerView.hideController(); infoBox.visibility = View.GONE; shelf.visibility = View.GONE
@@ -1073,7 +1111,7 @@ class YtPlayerActivity : AppCompatActivity() {
         val idx = root.indexOfChild(stage).takeIf { it >= 0 } ?: return
         stage.closeOptions(refocus = false)       // (7.23) okno opcji mogło być otwarte nad wideo (w rootView)
         root.removeView(stage)
-        stage = YtMusicStage(this, stageHost).apply { visibility = View.GONE }
+        stage = newStage()
         root.addView(stage, idx, FrameLayout.LayoutParams(-1, -1))
         stageSig = ""
         updateStage()
@@ -1389,6 +1427,7 @@ class YtPlayerActivity : AppCompatActivity() {
         if (subs.isNotEmpty()) row("subs", PlayerIcon.CC, "Napisy", subs.indexOfFirst { it.isSelected }.takeIf { it >= 0 }?.let { label(subs[it].getTrackFormat(0), it) } ?: "Wyłączone") { subtitlesMenu() }
         else { keys += "subs"; opts += YtMusicStage.Opt(PlayerIcon.CC, "Napisy", "Brak") { toast("Brak napisów dla tego filmu"); videoOptions("subs") } }
         keys += "eq"; opts += YtMusicStage.Opt(PlayerIcon.EQ, "Dźwięk – korektor", YtEq.PRESETS.getOrElse(Prefs.ytEqPreset) { "Płaski" }) { eqPanel()?.setOnDismissListener { videoOptions("eq") } }
+        keys += "look"; opts += YtMusicStage.Opt(PlayerIcon.TUNE, ModernV2.LOOK_VIDEO, ModernV2.lookName(Prefs.ytVideoLook)) { toggleVideoLook() }
         keys += "more"; opts += YtMusicStage.Opt(PlayerIcon.CHAPTERS, "Więcej opcji…") { optionsMenu() }
         videoOptionKeys = keys
         stage.showOptions(V2_OPTIONS, opts, headerIcon = PlayerIcon.SETTINGS, into = if (stageShown) null else rootView, id = VIDEO_OPTIONS_ID, focus = keys.indexOf(focusKey))
@@ -1484,6 +1523,9 @@ class YtPlayerActivity : AppCompatActivity() {
                 Prefs.sbEnabled = !Prefs.sbEnabled
                 toast("SponsorBlock " + if (Prefs.sbEnabled) "włączony (od następnego filmu)" else "wyłączony (od następnego filmu)")
             })
+            if (stageShown) add(YtMusicStage.Opt(PlayerIcon.TUNE, ModernV2.LOOK_STAGE, ModernV2.lookName(Prefs.ytStageLook)) { toggleStageLook() })
+            else add(YtMusicStage.Opt(PlayerIcon.TUNE, ModernV2.LOOK_VIDEO, ModernV2.lookName(Prefs.ytVideoLook)) { toggleVideoLook() })
+            add(YtMusicStage.Opt(PlayerIcon.SAVER, StubeSaver.TIME_TITLE, StubeSaver.timeLabel(StubeSaver.TIMES[StubeSaver.timeIndex()])) { saverTimeMenu() })
             add(YtMusicStage.Opt(PlayerIcon.SAVER, "Wygaszacz teraz") { showAmbient() })
             add(YtMusicStage.Opt(PlayerIcon.INFO, StubeSaver.STYLE_TITLE, StubeSaver.style.label) { saverStyleMenu() })
             // systemowe udostępnianie linku YouTube (z bieżącą pozycją)
@@ -2135,6 +2177,6 @@ class YtPlayerActivity : AppCompatActivity() {
         panel?.close()
         YtEngine.listeners -= engineListener
         disconnect()
-        if (active?.get() === this) active = null
+        if (active?.get() === this) { active = null; ModernV2.forced = null }
     }
 }

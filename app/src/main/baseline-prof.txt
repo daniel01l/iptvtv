@@ -23,3 +23,21 @@ Landroidx/media3/datasource/**;
 Landroidx/media3/ui/**;
 Lokhttp3/**;
 Lokio/**;
+# (7.45) Cały kod aplikacji (pulpit Start, zakładki pulpitu, listy, odtwarzacze): profil z 7.17 nie obejmował ekranów dodanych
+# później – pulpit działał jako kod interpretowany / JIT (klatki 22–30 ms zamiast 17 ms na tym samym urządzeniu).
+HSPLpl/iptv/tv/**->**(**)**
+Lpl/iptv/tv/**;
+# (7.45) Biblioteki interfejsu w całości: ich własne profile obejmują tylko część ścieżek list i rysowania – pomiar: z samym kodem
+# aplikacji klatki pulpitu 21–28 ms, z pełną kompilacją 17–18 ms.
+HSPLandroidx/compose/**->**(**)**
+Landroidx/compose/**;
+HSPLandroidx/collection/**->**(**)**
+Landroidx/collection/**;
+HSPLkotlinx/coroutines/**->**(**)**
+Lkotlinx/coroutines/**;
+HSPLkotlin/**->**(**)**
+Lkotlin/**;
+HSPLcoil/**->**(**)**
+Lcoil/**;
+HSPLandroidx/lifecycle/**->**(**)**
+Landroidx/lifecycle/**;

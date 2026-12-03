@@ -588,7 +588,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         // treść sekcji wczytywana ponownie tylko, gdy zmieniło się źródło (zmiana wyglądu / kolejności nie pobiera danych od nowa)
         val sources = remember(lt) { sections.filter { it.type !in StartContent.LAUNCHER }.joinToString("\u0001") { it.id + "\u0002" + it.type + "\u0002" + it.arg + "\u0002" + it.items.joinToString("\u0003") + "\u0002" + it.names.hashCode() } }
         LaunchedEffect(sources, dt, epg) { content.refresh(sections) }
-        val state = remember { LazyListState() }
+        val state = remember { dashColumnState() }
         val top = a.topTickNow
         LaunchedEffect(top) { if (top > 0) runCatching { state.animateScrollToItem(0) } }
         val list = apps
@@ -749,7 +749,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         Column(Modifier.fillMaxWidth().raiseOnFocus()) {
             Header(s, start)
             SmoothScrolling {
-                LazyRow(with(a) { Modifier.fillMaxWidth().rowEntry("r:${s.id}|") }.focusGroup(),
+                LazyRow(with(a) { Modifier.fillMaxWidth().rowEntry("r:${s.id}|") }.focusGroup(), state = rememberDashRowState(),
                     contentPadding = PaddingValues(start = start + lk.side(w), end = 48.dp, top = lk.pad(h), bottom = if (under) 4.dp else lk.pad(h) - 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
                     itemsIndexed(list, key = { _, x -> x.id }, contentType = { _, _ -> "app" }) { i, app ->
@@ -768,7 +768,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         val h = w / appRatio(lk)
         val under = lk.labels && !lk.pill
         SmoothScrolling {
-            LazyRow(Modifier.fillMaxWidth().raiseOnFocus().focusGroup(),
+            LazyRow(Modifier.fillMaxWidth().raiseOnFocus().focusGroup(), state = rememberDashRowState(),
                 contentPadding = PaddingValues(start = start + lk.side(w), end = 48.dp, top = lk.pad(h), bottom = if (under) 4.dp else lk.pad(h) - 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
                 itemsIndexed(list, key = { _, x -> x.id }, contentType = { _, _ -> "app" }) { i, app -> AppTile(s, app, Modifier.width(w), first = i == 0, lk = lk) }
@@ -1011,7 +1011,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         Column(Modifier.fillMaxWidth().raiseOnFocus()) {
             Header(s, start)
             SmoothScrolling {
-                LazyRow(with(a) { Modifier.fillMaxWidth().rowEntry("r:${s.id}|") }.focusGroup(),
+                LazyRow(with(a) { Modifier.fillMaxWidth().rowEntry("r:${s.id}|") }.focusGroup(), state = rememberDashRowState(),
                     contentPadding = PaddingValues(start = start + lk.side(w), end = 48.dp, top = lk.pad(h), bottom = lk.pad(h) - 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
                     itemsIndexed(items, key = { _, x -> x.key }, contentType = { _, _ -> "sys" }) { i, x -> SysTile(s, x, first = i == 0, lk = lk, m = Modifier.size(w, h)) }
@@ -1137,7 +1137,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         Column(Modifier.fillMaxWidth().raiseOnFocus()) {
             Header(s, start)
             SmoothScrolling {
-                LazyRow(with(a) { Modifier.fillMaxWidth().rowEntry("r:${s.id}|") }.focusGroup(),
+                LazyRow(with(a) { Modifier.fillMaxWidth().rowEntry("r:${s.id}|") }.focusGroup(), state = rememberDashRowState(),
                     contentPadding = PaddingValues(start = start + lk.side(if (infoSection(s.type)) iw else wide?.w ?: d.wideW), end = 48.dp, top = lk.pad(tileH),
                         bottom = if (lk.labels && !infoSection(s.type)) 8.dp else lk.pad(tileH) - 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(lk.gap)) {

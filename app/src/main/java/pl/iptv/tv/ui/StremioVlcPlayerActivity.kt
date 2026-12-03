@@ -170,7 +170,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     private val videoId get() = intent.getStringExtra(StremioPlayerActivity.EXTRA_VIDEO).orEmpty()
     private val label get() = intent.getStringExtra(StremioPlayerActivity.EXTRA_LABEL).orEmpty()
     private val name get() = intent.getStringExtra(StremioPlayerActivity.EXTRA_NAME).orEmpty()
-    private val v2 = ModernV2.active
+    private val v2 = ModernV2.lookOn(Prefs.stremioPlayerLook)      // (7.45) własny wygląd odtwarzacza Stremio
 
     private lateinit var rootView: FrameLayout
     private lateinit var video: org.videolan.libvlc.util.VLCVideoLayout
@@ -272,6 +272,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         TvResolution.applyMetrics(resources); TvResolution.applyMetrics(applicationContext.resources)
         super.onCreate(savedInstanceState)
+        ModernV2.forced = v2
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // jedno odtwarzanie naraz: telewizja i film STube w tle zatrzymane
         Playback.suspendForApp(); runCatching { YtEngine.stop() }
@@ -292,8 +293,17 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putLong(EXTRA_POSITION, lastPos) }
     private val v2DialogHook: (androidx.appcompat.app.AlertDialog) -> Unit = { StremioV2Hud.decorate(it) }
-    override fun onResume() { super.onResume(); if (v2) Ui.dialogHook = v2DialogHook }
-    override fun onPause() { super.onPause(); if (Ui.dialogHook === v2DialogHook) Ui.dialogHook = null }
+    override fun onResume() { super.onResume(); ModernV2.forced = v2; if (v2) Ui.dialogHook = v2DialogHook }
+    override fun onPause() { super.onPause(); ModernV2.forced = null; if (Ui.dialogHook === v2DialogHook) Ui.dialogHook = null }
+
+    /** (7.45) Drugi wygląd odtwarzacza (Nowoczesny ↔ Nowoczesny v2) – ekran otwierany ponownie od bieżącej pozycji. */
+    fun toggleLook() {
+        Prefs.stremioPlayerLook = ModernV2.toggled(Prefs.stremioPlayerLook)
+        saveProgress()
+        releasePlayer()
+        startActivity(Intent(this, StremioPlayerActivity::class.java).putExtras(intent).putExtra(EXTRA_POSITION, -1L).putExtra(StremioPlayerActivity.EXTRA_FORCE_MEDIA3, false).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        finish(); overridePendingTransition(0, 0)
+    }
 
     // ---------------- widok ----------------
 
@@ -901,6 +911,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         add("Styl napisów" to { styleMenu() })
         add("Dopasowanie obrazu" to { pictureMenu() })
         if (nextVideo != null) add("Następny odcinek" to { playNext() })
+        add(ModernV2.LOOK_VIDEO + ": " + ModernV2.lookName(Prefs.stremioPlayerLook) to { toggleLook() })
         add("Odtwórz w Media3 (Cast, okno, inne odcinki)" to { openInMedia3() })
     })
 

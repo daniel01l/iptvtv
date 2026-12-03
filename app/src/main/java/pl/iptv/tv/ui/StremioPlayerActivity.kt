@@ -171,6 +171,7 @@ class StremioPlayerActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         pl.iptv.tv.ui.TvResolution.applyMetrics(resources); pl.iptv.tv.ui.TvResolution.applyMetrics(applicationContext.resources)   // (7.20) siatka TV 960 × 540 dp
         super.onCreate(savedInstanceState)
+        ModernV2.forced = ModernV2.lookOn(Prefs.stremioPlayerLook)      // (7.45) własny wygląd odtwarzacza Stremio
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // jedno odtwarzanie naraz: telewizja i film STube w tle zatrzymane
         Playback.suspendForApp(); runCatching { YtEngine.stop() }
@@ -934,9 +935,10 @@ class StremioPlayerActivity : AppCompatActivity() {
     }
 
     // (7.5) w oknie PiP onPause nie zatrzymuje filmu (gra dalej w pływającym oknie)
-    override fun onPause() { super.onPause(); if (Ui.dialogHook === v2DialogHook) Ui.dialogHook = null; saveProgress(push = true); if (!isInPip) player?.pause(); CastHub.detach(this) }
+    override fun onPause() { super.onPause(); ModernV2.forced = null; if (Ui.dialogHook === v2DialogHook) Ui.dialogHook = null; saveProgress(push = true); if (!isInPip) player?.pause(); CastHub.detach(this) }
     override fun onResume() {
         super.onResume()
+        ModernV2.forced = ModernV2.lookOn(Prefs.stremioPlayerLook)
         if (ModernV2.active) Ui.dialogHook = v2DialogHook      // (v2) okna wyboru odtwarzacza: karty, ✓ przy aktywnej pozycji
         CastHub.attach(this, CastHub.Kind.STREMIO, castLocal)          // (7.25) urządzenia w pobliżu; trwa przesyłanie – lokalnie cisza
         player?.let { if (it.playbackState != Player.STATE_ENDED && !CastHub.isCasting(CastHub.Kind.STREMIO)) it.play() }
@@ -1728,7 +1730,17 @@ class StremioPlayerActivity : AppCompatActivity() {
         add("Napisy" to { subtitlesMenu() }); add("Opóźnienie napisów (${delayLabel()})" to { delayMenu(); Unit })
         add("Styl napisów" to { styleMenu() }); add("Ścieżka dźwięku" to { audioMenu() }); add(narrator.label() to { narrator.menu() }); add("Dopasowanie obrazu" to { aspectMenu(); Unit })
         if (nextVideo != null) add("Następny odcinek" to { playNext() })
+        add(ModernV2.LOOK_VIDEO + ": " + ModernV2.lookName(Prefs.stremioPlayerLook) to { toggleLook() })
     })
+
+    /** (7.45) Drugi wygląd odtwarzacza (Nowoczesny ↔ Nowoczesny v2) – tylko odtwarzacz Stremio; ekran otwierany ponownie od zapisanej pozycji. */
+    fun toggleLook() {
+        Prefs.stremioPlayerLook = ModernV2.toggled(Prefs.stremioPlayerLook)
+        saveProgress(push = false)
+        releasePlayer()
+        startActivity(Intent(this, StremioPlayerActivity::class.java).putExtras(intent).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        finish(); overridePendingTransition(0, 0)
+    }
 
     /** WSTECZ schował pasek – zwolnienie klawisza nie zamyka odtwarzacza. */
     private var backHid = false

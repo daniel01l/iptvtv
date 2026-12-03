@@ -1550,9 +1550,9 @@ class SettingsActivity : BaseActivity() {
 
         header("Odtwarzanie w tle, wygaszacz, kolejka")
         note("Film STube gra dalej po wyjściu z odtwarzacza (WSTECZ, HOME) – pasek „Teraz odtwarzane” w STube i menu, powiadomienie z przyciskami. Zatrzymanie: ✖ na pasku lub ⏹ w opcjach odtwarzacza.")
-        val ambient = listOf(0, 2, 5, 10, 15, 30)
+        val ambient = StubeSaver.TIMES
         choice("Wygaszacz w pauzie", ambient.map { if (it == 0) "Wyłączony" else "po $it min" },
-            { ambient.indexOf(Prefs.ytAmbientMin).let { i -> if (i < 0) 2 else i } }, look = false) { Prefs.ytAmbientMin = ambient[it] }
+            { StubeSaver.timeIndex() }, look = false) { Prefs.ytAmbientMin = ambient[it] }
         // (7.34) wygaszacz z equalizerem: styl i działanie także podczas muzyki (tryb muzyczny)
         choice(StubeSaver.STYLE_TITLE, StubeSaver.Style.values().map { it.label }, { StubeSaver.style.ordinal }, look = false) { Prefs.ytSaverStyle = it }
         toggle(StubeSaver.TEXT_TOGGLE, { Prefs.ytSaverText }) { Prefs.ytSaverText = it }

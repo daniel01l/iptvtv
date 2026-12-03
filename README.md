@@ -103,6 +103,12 @@
 
 Kanał trafia do „ostatnio oglądanych” po co najmniej 1 minucie odtwarzania.
 
+**v7.45** (3.12.2026):
+- Płynność pulpitu: profil kompilacji obejmuje teraz cały kod aplikacji (pulpit Start i zakładki działały jako kod interpretowany – szarpane przewijanie), rzędy pulpitu przygotowywane z wyprzedzeniem; „Narzędzia urządzenia (ADB)” → Optymalizacja → „Przyspiesz interfejs D-iptv Player (kompilacja aplikacji)” – pełna płynność od razu po aktualizacji.
+- STube: w opcjach odtwarzania „Wygaszacz po bezczynności” (Nigdy, 1, 3, 5, 10, 25 min); „Wygląd trybu muzycznego” (Nowoczesny ↔ Nowoczesny v2 – tylko tryb muzyczny) i „Wygląd odtwarzacza” w „Opcjach wideo” (tylko odtwarzacz teledysku / filmu).
+- Stremio: „Wygląd odtwarzacza” w opcjach odtwarzacza (Media3 i LibVLC) – niezależnie od motywu aplikacji.
+- STube → Dla Ciebie → „Spotify”: po połączeniu konta – moje playlisty, ostatnio słuchane playlisty i albumy, polubione utwory, „Szukaj w Spotify” (utwory, playlisty, albumy). Utwory odtwarzane z YouTube (dopasowanie jak przy imporcie). Po aktualizacji konto trzeba połączyć ponownie (nowe zgody). Teksty ze Spotify – niedostępne (Spotify nie udostępnia ich aplikacjom).
+
 **v7.44** (3.12.2026):
 - **STube – teksty piosenek**: synchronizacja wersem (w trybie synchronizacji ▲▼ wskazują wers, OK albo dotknięcie – „ten wers zaczyna się teraz”, reszta tekstu idzie tym samym przesunięciem; ◄ ► ±0,5 s, zakres ±10 min), **„Wczytaj inny tekst”** (lista wszystkich znalezionych wersji – wybrana zapamiętana dla filmu), nowe bazy tekstów: KuGou (z czasem) i Tekstowo.pl (polskie teksty) obok LRCLIB / NetEase / lyrics.ovh.
 - **STube – kod z telewizora**: filmy uruchamiane z telefonu mają od razu właściwy tytuł (tekst szukany po tytule, nie po identyfikatorze), pozycja raportowana do telefonu co 5 s (reklamy pokazywane tylko w aplikacji YouTube nie rozjeżdżają czasu), obsługa starszych poleceń (`setVideo`, `addVideo`). **Na telefonie**: „Odtwórz na telewizorze (kod z telewizora)” – wpisujesz kod pokazany przez telewizor (aplikacja YouTube albo STube) i wysyłasz bieżący film z kolejką; pauza / wznowienie / następny / stop. Zastępuje Cast dla filmów, których odbiornik Cast nie odtworzy.

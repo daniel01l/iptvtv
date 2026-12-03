@@ -997,6 +997,10 @@ class STubeActivity : BaseActivity() {
                 STubeScreen.ACT_CREATOR -> openCreator()
                 STubeScreen.ACT_SESSION -> YtSessionUi.connect(this) { ok -> if (ok && !isFinishing) { updateAccountLabel(); navRail?.refreshLabels(); reloadForYou() } }
                 STubeScreen.ACT_ADD_LINK -> StubeLinksUi.add(this) { reloadForYou() }
+                STubeScreen.ACT_SPOTIFY -> SpotifyAccountUi.connect(this) { ok -> if (ok && !isFinishing) reloadForYou() }
+                STubeScreen.ACT_SPOTIFY_SEARCH -> Dialogs.input(this, pl.iptv.tv.data.SpotifyStube.SEARCH, "", pl.iptv.tv.data.SpotifyStube.SEARCH_HINT) { q ->
+                    if (q.isNotBlank()) openGridList(pl.iptv.tv.data.YtPlaylist(STubeScreen.PL_SPOTIFY + "search/" + q.trim(), "Spotify: " + q.trim()))
+                }
                 else -> if (r === categoryRow) category?.let { c -> gridList?.let { openGridList(it, force = true) } ?: openCategory(c, subcategory = sub, rebuildChips = false) } else { r.tiles.clear(); r.adapter.notifyDataSetChanged(); statusOf(r)?.text = "Wczytywanie…"; load(r, null, true) }
             }
         }

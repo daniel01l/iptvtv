@@ -156,6 +156,10 @@ object Prefs {
     var ytSubLang: String get() = str("yt_sub_lang"); set(v) = put("yt_sub_lang", v)
     /** Wygaszacz odtwarzacza: po tylu minutach pauzy bez pilota (0 = wyłączony). */
     var ytAmbientMin: Int get() = int("yt_ambient", 5); set(v) = putInt("yt_ambient", v)
+    /** (7.45) Własny wygląd (0 – jak motyw, 1 – Nowoczesny, 2 – Nowoczesny v2): tryb muzyczny STube, odtwarzacz teledysku STube, odtwarzacz Stremio. */
+    var ytStageLook: Int get() = int("yt_stage_look", 0); set(v) = putInt("yt_stage_look", v)
+    var ytVideoLook: Int get() = int("yt_video_look", 0); set(v) = putInt("yt_video_look", v)
+    var stremioPlayerLook: Int get() = int("stremio_player_look", 0); set(v) = putInt("stremio_player_look", v)
     /** (7.34) Wygaszacz STube: styl equalizera ([pl.iptv.tv.ui.StubeSaver.Style]) i wygaszacz także podczas muzyki (tryb muzyczny). */
     var ytSaverStyle: Int get() = int("yt_saver_style", 0); set(v) = putInt("yt_saver_style", v)
     var ytSaverMusic: Boolean get() = bool("yt_saver_music", true); set(v) = putBool("yt_saver_music", v)

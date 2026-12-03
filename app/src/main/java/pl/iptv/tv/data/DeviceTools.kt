@@ -159,6 +159,10 @@ object DeviceTools {
     fun screenshot(stamp: String) = "mkdir -p /sdcard/Pictures; sleep 3; screencap -p /sdcard/Pictures/diptv-$stamp.png && echo /sdcard/Pictures/diptv-$stamp.png"
     fun record(stamp: String, seconds: Int) = "mkdir -p /sdcard/Movies; screenrecord --time-limit ${seconds.coerceIn(5, 170)} /sdcard/Movies/diptv-$stamp.mp4; echo /sdcard/Movies/diptv-$stamp.mp4"
     const val KILL_BACKGROUND = "am kill-all"
+    /** (7.45) Kompilacja całej aplikacji [pkg] do kodu maszynowego (bez czekania na nocną optymalizację systemu) – płynniejszy interfejs od razu. */
+    fun compile(pkg: String) = "cmd package compile -m speed -f " + safe(pkg)
+    const val COMPILE_TITLE = "Przyspiesz interfejs D-iptv Player (kompilacja aplikacji)"
+    const val COMPILE_NOTE = "System kompiluje aplikację dopiero po dłuższej bezczynności – do tego czasu pulpit i listy działają wolniej. Kompilacja teraz trwa 1–3 minuty; warto powtórzyć po każdej aktualizacji."
     const val TRIM_CACHES = "pm trim-caches 999G; echo ok"
     const val SLEEP = "input keyevent 223"
     const val NOTIFICATIONS = "cmd statusbar expand-notifications"
