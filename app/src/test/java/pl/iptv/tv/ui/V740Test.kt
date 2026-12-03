@@ -93,6 +93,28 @@ class V740Test {
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code)); a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code)); idle()
     }
 
+    /** (Po 7.40) Kafelek „Wygaszacz” w rzędzie funkcji odtwarzacza (oba motywy) i ikona w trybie muzycznym – otwierają wygaszacz od razu. */
+    private fun saverTile(v2: Boolean) {
+        if (v2) { Ui.applyPreset(ModernV2.ID); Ui.changed() }
+        val c = player(); val a = c.get()
+        assertEquals(StubeSaver.SAVER_TILE, if (v2) a.saverBtn.contentDescription.toString() else a.saverBtn.text.toString())
+        assertEquals(View.VISIBLE, a.saverBtn.visibility); assertNotNull(a.saverBtn.parent)
+        assertFalse(a.ambientShown)
+        a.saverBtn.performClick(); idle()
+        assertTrue(a.ambientShown)
+        press(a, KeyEvent.KEYCODE_DPAD_CENTER)                 // dowolny klawisz wybudza
+        assertFalse(a.ambientShown)
+        // ikona w trybie muzycznym: ten sam wygaszacz
+        assertEquals(StubeSaver.SAVER_TILE, a.stageForTest.saverBtn.contentDescription.toString())
+        assertNotNull(a.stageForTest.saverBtn.parent)
+        a.stageForTest.saverBtn.performClick(); idle()
+        assertTrue(a.ambientShown)
+        c.pause().stop().destroy()
+    }
+
+    @Test fun screensaverTileInPlayerAndMusicModeModern() = saverTile(false)
+    @Test fun screensaverTileInPlayerAndMusicModeV2() = saverTile(true)
+
     /** ◄ ► przy ukrytym panelu: 10 s na naciśnięcie, widać tylko dolny pasek postępu – panel (kafelki, przyciemnienie) się nie otwiera. */
     private fun hiddenArrows(v2: Boolean) {
         if (v2) { Ui.applyPreset(ModernV2.ID); Ui.changed() }

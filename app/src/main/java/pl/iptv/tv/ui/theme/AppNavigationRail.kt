@@ -121,11 +121,15 @@ fun AppNavigationRailItem(
     railWidth: Dp = AppNavRail.COLLAPSED,
     railPadding: Dp = AppNavRail.PAD,
     avatar: Boolean = false,
+    /** (Po 7.40) > 0: [icon] rysuje gotowe zdjęcie profilu w kole `iconSize × avatarScale` (bez gradientu pod spodem). */
+    avatarScale: Float = 0f,
     icon: DrawScope.(Color) -> Unit,
 ) {
+    val photo = avatar && avatarScale > 0f
+    val box = if (photo) minOf(iconSize * avatarScale, itemHeight - 6.dp) else iconSize
     val shape = RoundedCornerShape(minOf(AppNavRail.ITEM_RADIUS, itemHeight / 2))
     val tint = if (focused || selected) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary
-    val start = ((railWidth - railPadding * 2 - iconSize) / 2).coerceAtLeast(2.dp)
+    val start = ((railWidth - railPadding * 2 - box) / 2).coerceAtLeast(2.dp)
     // (v2) fokus – niebieski tint z błękitną ramką 2 dp i poświatą; bieżąca sekcja – gradient przycisku głównego
     val glass = LocalObsidianGlass.current
     if (glass.active) {
@@ -137,7 +141,7 @@ fun AppNavigationRailItem(
             .glassFocusGlow(focused, r, glass.lowPerf, tint = false)
             .padding(start = start, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             val ink = if (focused || selected) ObsidianTokens.TextPrimary else ObsidianTokens.TextSecondary
-            Box(Modifier.size(iconSize).then(if (avatar) Modifier.clip(CircleShape).background(Brush.linearGradient(listOf(accent, live))).padding(4.dp) else Modifier)) {
+            Box(Modifier.size(box).then(if (photo) Modifier else if (avatar) Modifier.clip(CircleShape).background(Brush.linearGradient(listOf(accent, live))).padding(4.dp) else Modifier)) {
                 Canvas(Modifier.fillMaxSize()) { icon(if (avatar) Color.White else ink) }
             }
             if (expanded) BasicText(label, Modifier.padding(start = 16.dp).weight(1f),
@@ -150,7 +154,7 @@ fun AppNavigationRailItem(
         .background(when { focused -> accent; selected -> accent.copy(alpha = AppNavRail.SELECTED_FILL_ALPHA); else -> Color.Transparent })
         .then(if (selected && !focused) Modifier.border(AppNavRail.SELECTED_STROKE, accent, shape) else Modifier)
         .padding(start = start, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(iconSize).then(if (avatar) Modifier.clip(CircleShape).background(Brush.linearGradient(listOf(accent, live))).padding(4.dp) else Modifier)) {
+        Box(Modifier.size(box).then(if (photo) Modifier else if (avatar) Modifier.clip(CircleShape).background(Brush.linearGradient(listOf(accent, live))).padding(4.dp) else Modifier)) {
             Canvas(Modifier.fillMaxSize()) { icon(if (avatar) Color.White else tint) }
         }
         if (expanded) BasicText(label, Modifier.padding(start = 16.dp).weight(1f),

@@ -41,6 +41,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +93,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import pl.iptv.tv.ui.theme.Avatars
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -110,6 +117,7 @@ import androidx.compose.ui.text.TextStyle
 import pl.iptv.tv.data.M3uVod
 import pl.iptv.tv.data.StremioMetaPreview
 import pl.iptv.tv.data.VodCatalog
+import pl.iptv.tv.data.StartLayout
 import pl.iptv.tv.ui.theme.ObsidianGlass
 import pl.iptv.tv.ui.theme.v2PillTab
 import pl.iptv.tv.ui.theme.v2GlassDialog
@@ -163,10 +171,23 @@ class ModernHomeActivity : BaseActivity() {
                     /** Kanały: czasy bieżącego programu – pasek postępu liczony przy rysowaniu ([EpgProgressFill]). */
                     val progStart: Long = 0L, val progEnd: Long = 0L, val run: () -> Unit)
 
+    /**
+     * (Tryb Edycji Pulpitu) Wygląd karty sekcji pulpitu Start: szerokość [w] i proporcje [ratio] (szer. / wys.), [fill] – karta
+     * wypełnia komórkę siatki ([w] służy wtedy tylko do rozmiaru dekodowanego obrazu), [labels] – podpisy pod kartą, [alpha] –
+     * krycie w spoczynku, [scaleTo] – powiększenie fokusu (0 = motyw), [frame] – ramka fokusu, [tint] – podświetlenie wypełnieniem.
+     */
+    @androidx.compose.runtime.Immutable
+    class CardLook(val w: Dp, val ratio: Float, val fill: Boolean = false, val labels: Boolean = true, val alpha: Float = 1f,
+                   val scaleTo: Float = 0f, val frame: Boolean = true, val tint: Boolean = false,
+                   /** Logo / ikona na całym kafelku (0 – nie, 1 – dopasowane, 2 – przycięte) i własny promień rogów (null – motyw). */
+                   val cover: Int = 0, val radius: Dp? = null)
+
     @androidx.compose.runtime.Immutable
     data class Shelf(val id: String, val title: String, val tiles: List<Tile>)
 
     private class Nav(val icon: String, val label: String)
+    /** Zakładki [NAV] 0–3 jako identyfikatory [StartLayout.TABS] (ostatnia pozycja [NAV] – „Moje playlisty” – stała, pod zakładkami). */
+    private val NAV_TABS = listOf(StartLayout.TAB_HOME, StartLayout.TAB_LIVE, StartLayout.TAB_STUBE, StartLayout.TAB_STREMIO)
     private val NAV = listOf(Nav(ModernIcons.HOME, "Start"), Nav(X25Action.LIVE, "Na żywo"), Nav(X25Action.STUBE, "STube"),
         Nav(X25Action.STREMIO, "Stremio"), Nav(ModernIcons.PLAYLIST, "Moje playlisty"))
 
@@ -186,6 +207,14 @@ class ModernHomeActivity : BaseActivity() {
     private var nextEpgChange = Long.MAX_VALUE
     private var feature by mutableStateOf<Feature?>(null)
     private var options by mutableStateOf(false)
+    /** (Po 7.40) Panel „Profil i opcje”: okno wyboru zdjęcia profilu, bieżące zdjęcie, element pod kursorem (powrót z ustawień systemu). */
+    private var avatarPicker by mutableStateOf(false)
+    private var avatarId by mutableStateOf(Avatars.currentId())
+    private var optionFocus: String? = null
+    /** Element panelu faktycznie pod kursorem (także zdjęcie w oknie wyboru). */
+    private var panelFocus: String? = null
+    private var optionsFocusTick by mutableIntStateOf(0)
+    private val optReqs = HashMap<String, FocusRequester>()
     private var railOpen by mutableStateOf(false)
     private var loaded = false
     private var repoVersion = -1
@@ -210,17 +239,39 @@ class ModernHomeActivity : BaseActivity() {
     val featureTitle get() = feature?.title
     val optionsOpen get() = options
     val optionLabels get() = if (options) optionItems().map { it.label } else emptyList()
+    /** (Po 7.40) Panel opcji – testy: element pod kursorem, okno zdjęcia profilu, skróty systemu. */
+    val optionFocusKey get() = optionFocus
+    val avatarPickerOpen get() = avatarPicker
+    val avatarNow get() = avatarId
+    fun focusOptionForTest(key: String) { optionFocus = key }
+    fun clickSystemTile(key: String) { SystemShortcuts.ITEMS.firstOrNull { it.key == key }?.let { openSystem(it) } }
+    fun clickAvatar() = openAvatarPicker()
+    fun chooseAvatar(id: String) = pickAvatar(id)
     fun clickOption(label: String) { optionItems().firstOrNull { it.label == label }?.action?.invoke() }
     val railOpenNow get() = railOpen
     val dimsNow get() = dims
 
     private fun requester(key: String) = requesters.getOrPut(key) { FocusRequester() }
 
+    // ---- (Po 7.40) pulpit Start – launcher ([StartScreen]): wspólny dla Nowoczesnego (v1) i Nowoczesnego v2 ----
+    internal val startScreen by lazy { StartScreen(this) }
+    internal val focusNow get() = focusedNow
+    internal val clockNow get() = clock
+    internal val epgEpochNow get() = epgEpoch
+    internal val topTickNow get() = topTick
+    internal fun requestFocusKey(key: String) { pendingFocus = key }
+    /** Wejście ▲ ▼ w grupę [prefix] zawsze na [key] (rząd filtrów aplikacji – aktywny filtr, nie najbliższa pigułka). */
+    internal fun rememberRow(prefix: String, key: String) { rowLast[prefix] = key }
+    /** Sekcja pulpitu pokazuje audycję kończącą się o [t] – wtedy sekcje EPG liczone od nowa ([epgEpoch]). */
+    internal fun noteEpgChange(t: Long) { if (t > System.currentTimeMillis()) nextEpgChange = minOf(nextEpgChange, t) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) { override fun handleOnBackPressed() = onBack() })
         setContent { TvResolution1080pProvider { ModernThemeProvider { Home() } } }
         pendingFocus = HERO_PLAY
+        // (Po 7.40) ekran odtworzony przez system podczas pobytu w ustawieniach urządzenia – panel i kursor jak przed wyjściem
+        if (savedInstanceState?.getBoolean(STATE_OPTIONS) == true) { optionFocus = savedInstanceState.getString(STATE_OPTION_FOCUS); options = true }
         lifecycleScope.launch {
             if (!StubeHistory.cacheLoaded) runCatching { StubeHistory.loadCache() }
             loaded = true
@@ -250,13 +301,22 @@ class ModernHomeActivity : BaseActivity() {
     override fun onResume() {
         super.onResume()
         if (!ModernTheme.homeOn) { if (!isFinishing) finish(); return }
+        // (Po 7.40) powrót z ustawień systemu / okna ustawień: panel „Profil i opcje” zostaje, kursor na tym samym elemencie
+        avatarId = Avatars.currentId()
+        if (options) optionsFocusTick++
+        startScreen.onResume()
         if (loaded) refresh(force = true)
         if (v2 && loaded) loadV2()        // (v2) Top 10 / kina – nieaktualne odświeżane w tle (z pamięci od razu)
     }
 
     /** (7.28+) Pulpit widoczny – automatyczna zmiana slajdów hero tylko wtedy. */
     private var screenStarted by androidx.compose.runtime.mutableStateOf(false)
-    override fun onStart() { super.onStart(); screenStarted = true }
+    override fun onStart() { super.onStart(); screenStarted = true; startScreen.onStart() }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_OPTIONS, options); outState.putString(STATE_OPTION_FOCUS, optionFocus)
+    }
 
     /**
      * (7.28+) Pulpit przykryty (Live TV, STube, Stremio…): praca v2 w tle przerwana – pobieranie Top 10 / TMDB (trendy, pula
@@ -266,6 +326,7 @@ class ModernHomeActivity : BaseActivity() {
      */
     override fun onStop() {
         screenStarted = false
+        startScreen.onStop()
         v2Job?.cancel(); v2Job = null
         super.onStop()
     }
@@ -291,6 +352,7 @@ class ModernHomeActivity : BaseActivity() {
             if (a != all) all = a
             if (vids != videos) videos = vids
             if (st != titles) titles = st
+            startScreen.reload()      // (Po 7.40) sekcje treści pulpitu Start z tych samych danych
             if (feature == null || !(lastFocus?.startsWith("r:") ?: false)) feature = defaultFeature()
         }
     }
@@ -300,12 +362,13 @@ class ModernHomeActivity : BaseActivity() {
     /** WSTECZ: panel opcji → zamknięcie; z treści → pasek ikon (bieżąca sekcja); z paska → wyjście (launcher: zostaje). */
     private fun onBack() {
         when {
+            options && avatarPicker -> closeAvatarPicker()
             options -> closeOptions()
             // (v2) pulpit z górnym paskiem: z treści – lista na górę i fokus na pasek; z paska – wyjście (launcher: zostaje)
-            v2 && focusedNow?.startsWith(TOP_PREFIX) != true -> { topTick++; pendingFocus = lastTop?.takeIf { it in attached } ?: TOP_LIVE }
+            v2 && focusedNow?.startsWith(TOP_PREFIX) != true -> { topTick++; pendingFocus = lastTop?.takeIf { it in attached } ?: TOP_LIVE.takeIf { it in attached } ?: TOP_HOME }
             v2 && X25Theme.launcherHome -> pendingFocus = HERO_PLAY
             v2 -> finishAffinity()
-            focusedNow?.startsWith("nav:") != true -> pendingFocus = "nav:s$section"
+            focusedNow?.startsWith("nav:") != true -> pendingFocus = navKey(section)
             X25Theme.launcherHome -> pendingFocus = lastContent ?: HERO_PLAY
             else -> finishAffinity()
         }
@@ -315,7 +378,8 @@ class ModernHomeActivity : BaseActivity() {
 
     override fun dispatchKeyEvent(event: NativeKey): Boolean {
         if (event.keyCode == NativeKey.KEYCODE_MENU) {
-            if (event.action == NativeKey.ACTION_UP) { if (options) closeOptions() else openOptions() }
+            // (Po 7.40) Start: MENU na kafelku sekcji – menu aplikacji / sekcji; poza sekcjami – panel „Profil i opcje”
+            if (event.action == NativeKey.ACTION_UP) { if (options) closeOptions() else if (section != 0 || !startScreen.onMenuKey()) openOptions() }
             return true
         }
         if (heroKey(event)) return true      // (v2) slajdy banera ◄ ►
@@ -335,7 +399,7 @@ class ModernHomeActivity : BaseActivity() {
      * (cały baner widoczny), a kursor trafia na „Oglądaj”.
      */
     private fun heroUpKey(e: NativeKey): Boolean {
-        if (!v2 || options || heroCount == 0 || e.keyCode != NativeKey.KEYCODE_DPAD_UP) return false
+        if (!v2 || options || section == 0 || heroCount == 0 || e.keyCode != NativeKey.KEYCODE_DPAD_UP) return false
         val row = v2FirstRow ?: return false
         if (focusedNow?.startsWith("r:$row|") != true) return false
         if (e.action != NativeKey.ACTION_DOWN) return true
@@ -351,25 +415,36 @@ class ModernHomeActivity : BaseActivity() {
         return true
     }
 
-    private fun openOptions() { options = true }
-    private fun closeOptions() { options = false; pendingFocus = lastFocus ?: HERO_PLAY }
+    private fun openOptions() {
+        optionFocus = null; panelFocus = null; avatarPicker = false; options = true
+        // obrazy zdjęć profilu do pamięci w tle – okno wyboru otwiera się bez dekodowania przy rysowaniu
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { Avatars.preload(applicationContext) } }
+    }
+    private fun closeOptions() { options = false; avatarPicker = false; pendingFocus = lastFocus ?: HERO_PLAY }
+
+    private fun openAvatarPicker() { avatarPicker = true }
+    private fun closeAvatarPicker() { avatarPicker = false; optionFocus = OPT_AVATAR }
+    private fun pickAvatar(id: String) { Avatars.select(id); avatarId = Avatars.currentId(); closeAvatarPicker() }
+
+    /** Skrót ustawień systemu: panel zostaje otwarty – po powrocie kursor na tej samej ikonie ([onResume]). */
+    private fun openSystem(item: SystemShortcuts.Item) { optionFocus = OPT_SYSTEM + item.key; SystemShortcuts.open(this, item) }
 
     private var optionsVersion by mutableIntStateOf(0)
     private fun refreshOptions() { optionsVersion++ }
 
-    private fun optionItems(): List<ModernOption> = listOfNotNull(
-        // (v2) ikona „Profil / Moje playlisty” górnego paska – biblioteka STube na początku panelu
-        if (v2) ModernOption("Moje playlisty", "Na później, historia, polubione i playlisty") { options = false; act(X25Action.PLAYLISTS)() } else null,
+    /** Okno ustawień nad panelem (STube / Stremio): po zamknięciu kursor wraca na ten sam wiersz. */
+    private val backToOption: () -> Unit = { if (options) optionsFocusTick++ }
+
+    private fun optionItems(): List<ModernOption> = listOf(
         ModernOption("Ekran główny przy starcie", "Otwierany przy uruchomieniu i przyciskiem HOME", Prefs.modernHome) {
             Prefs.modernHome = !Prefs.modernHome; refreshOptions() },
         ModernOption("Menu jako panel nakładkowy", "Listy wyboru wysuwane z prawej strony", Prefs.modernOverlay) {
             Prefs.modernOverlay = !Prefs.modernOverlay; refreshOptions() },
-        ModernOption("Konto i ustawienia STube", "Logowanie, subskrypcje, historia") { options = false; X25Actions.run(this, X25Action(X25Action.SETTINGS)) },
-        ModernOption("Wtyczki Stremio", "Włącz lub wyłącz źródła") { options = false; startActivity(Intent(this, StremioAddonsActivity::class.java)) },
-        ModernOption("Wszystkie aplikacje", "Biblioteka aplikacji urządzenia") { options = false; SystemTools.showApps(this) },
-        ModernOption("Ustawienia systemu", "Sieć, dźwięk, obraz, konta urządzenia") { options = false; SystemTools.openSystemSettings(this) },
-        ModernOption("Ustawienia aplikacji", "Wygląd, listy, odtwarzanie, tryb launchera") { options = false; X25Actions.run(this, X25Action(X25Action.SETTINGS)) },
-        // (7.27) „Przełącz na motyw PS5 / X25” usunięte razem z motywami (docs/archiwum_motywy/)
+        // (Po 7.40) okna ustawień nad pulpitem (dawniej: Ustawienia aplikacji / lista wtyczek)
+        ModernOption(OPTION_STUBE, "Sesja YouTube, region, historia, wygaszacz") { StubeSettingsUi.show(this, backToOption) },
+        ModernOption(OPTION_STREMIO, "Konto, wtyczki, odtwarzacz, napisy") { StremioSettingsUi.show(this, backToOption) },
+        ModernOption("Wszystkie aplikacje", "Biblioteka aplikacji urządzenia") { SystemTools.showApps(this) },
+        ModernOption("Ustawienia systemu", "Sieć, dźwięk, obraz, konta urządzenia") { SystemTools.openSystemSettings(this) },
     )
 
     // ---------------- zawartość sekcji ----------------
@@ -401,7 +476,7 @@ class ModernHomeActivity : BaseActivity() {
             .show()
     }
 
-    private fun channelTile(shelf: String, c: Channel): Tile {
+    internal fun channelTile(shelf: String, c: Channel): Tile {
         val p = runCatching { Repository.current(c) }.getOrNull()
         val now = System.currentTimeMillis()
         val frac = p?.let { EpgClock.fraction(it.start, it.end, now) } ?: -1f
@@ -433,11 +508,11 @@ class ModernHomeActivity : BaseActivity() {
             info = { startActivity(StremioDetailActivity.intent(this, preview, null)) })
     }
 
-    private fun titleTile(t: StremioProgress) = Tile("st:" + t.metaId, t.name.ifBlank { "Stremio" }, t.videoLabel.ifBlank { if (t.type == "series") "Serial" else "Film" },
+    internal fun titleTile(t: StremioProgress) = Tile("st:" + t.metaId, t.name.ifBlank { "Stremio" }, t.videoLabel.ifBlank { if (t.type == "series") "Serial" else "Film" },
         t.poster, Kind.POSTER, titleFeature(t), t.fraction) { titleFeature(t).play() }
 
     /** Kafelek funkcji (skrót): opis w hero, OK – istniejący ekran. */
-    private fun actionTile(key: String, icon: String, title: String, desc: String, run: () -> Unit) =
+    internal fun actionTile(key: String, icon: String, title: String, desc: String, run: () -> Unit) =
         Tile("a:$key", title, desc, "", Kind.ACTION, Feature("a:$key", title, listOf("D-IPTV Player"), desc = desc, playLabel = "Otwórz", play = run, info = run), icon = icon, run = run)
 
     private fun searchStube() = actionTile("stsearch", X25Icons.SEARCH, "Szukaj w STube", "Filmy, kanały i muzyka – wyszukiwanie w STube.") { searchIn(true) }
@@ -491,6 +566,13 @@ class ModernHomeActivity : BaseActivity() {
             Shelf("hist", "Historia oglądania", videos.map { videoTile(it) }),
             Shelf("sthist", "Filmy i seriale", titles.map { titleTile(it) }),
         )
+        // (Po 7.40) VOD z list M3U także w Nowoczesnym (v1): podgląd na pulpicie jak pozostałe sekcje paska
+        SECTION_VOD -> listOf(
+            Shelf("vodm", StremioActivity.M3U_MOVIES_ROW, vodCat.movies.take(VOD_ROW_MAX * 2).map { vodTile(vodMovieSlide(it), it.poster) }),
+            Shelf("vods", StremioActivity.M3U_SERIES_ROW, vodCat.series.take(VOD_ROW_MAX * 2).map { vodTile(vodShowSlide(it), it.poster) }),
+            Shelf("vodact", "VOD", listOf(actionTile("vodopen", ModernIcons.PLAYLIST, "Katalog VOD", "Filmy i seriale z Twoich list M3U – gatunki, sezony i odcinki.") {
+                startActivity(StremioActivity.vodIntent(this)) })),
+        )
         else -> listOf(
             // (7.8) Start: zawsze najpierw Live TV, pod nim STube, na końcu Stremio
             Shelf("channels", if (recent.isNotEmpty()) "Ostatnio oglądane" else "Kanały TV", recent.ifEmpty { all.take(12) }.map { channelTile("channels", it) }),
@@ -506,6 +588,13 @@ class ModernHomeActivity : BaseActivity() {
         )
     }.filter { it.tiles.isNotEmpty() }
 
+    /** Klucz fokusu zakładki sekcji [s] na pasku bocznym (VOD ma własny klucz). */
+    private fun navKey(s: Int) = if (s == SECTION_VOD) NAV_VOD else "nav:s$s"
+
+    private fun vodFeature(s: V2Slide) = Feature(s.key, s.title, s.meta, badge = TAB_VOD, desc = s.desc, images = listOf(s.image).filter { it.isNotBlank() },
+        playLabel = "Oglądaj", play = s.play, info = s.info)
+    private fun vodTile(s: V2Slide, poster: String) = Tile(s.key, s.title, s.year.ifBlank { s.meta.firstOrNull().orEmpty() }, poster, Kind.POSTER, vodFeature(s), run = s.play)
+
     /** Hero sekcji przed zaznaczeniem kafelka: ostatnio oglądany kanał / film / tytuł, inaczej powitanie. */
     private fun defaultFeature(s: Int = section): Feature {
         val lastCh = Repository.byKey(Prefs.lastChannel)?.takeIf { !it.hidden } ?: recent.firstOrNull()
@@ -513,6 +602,9 @@ class ModernHomeActivity : BaseActivity() {
             1 -> lastCh?.let { channelFeature(it) }
             2 -> videos.firstOrNull()?.let { videoFeature(it) }
             3 -> titles.firstOrNull()?.let { titleFeature(it) }
+            SECTION_VOD -> vodCat.movies.firstOrNull()?.let { vodFeature(vodMovieSlide(it)) } ?: vodCat.series.firstOrNull()?.let { vodFeature(vodShowSlide(it)) }
+                ?: Feature("w:vod", "VOD", listOf("Lista M3U"), desc = "Filmy i seriale z Twoich list M3U – gatunki, sezony i odcinki.", playLabel = "Otwórz",
+                    play = { startActivity(StremioActivity.vodIntent(this)) }, info = { startActivity(StremioActivity.vodIntent(this)) })
             4 -> null
             // (7.3) Start: zawsze ostatni kanał telewizji; film / tytuł tylko, gdy żadnego kanału jeszcze nie oglądano
             else -> lastCh?.let { channelFeature(it) } ?: run {
@@ -604,15 +696,14 @@ class ModernHomeActivity : BaseActivity() {
             0 -> {
                 if (section != 0) { section = 0; rowLast.clear() }
                 topTick++
-                feature = defaultFeature(0)
-                val list = shelves(0)
-                val target = list.firstOrNull { it.id == "channels" } ?: list.firstOrNull()
+                // (Po 7.40) Start = pulpit launchera: kursor na pierwszą ulubioną aplikację (bez aplikacji – pasek stanu)
                 lastContent = null
-                pendingFocus = target?.let { "r:${it.id}|${it.tiles.first().key}" } ?: HERO_PLAY
+                pendingFocus = startScreen.entryKey() ?: HERO_PLAY
             }
             1 -> act(X25Action.LIVE)()
             2 -> act(X25Action.STUBE)()
             3 -> act(X25Action.STREMIO)()
+            SECTION_VOD -> startActivity(StremioActivity.vodIntent(this))
             else -> act(X25Action.PLAYLISTS)()
         }
     }
@@ -658,7 +749,7 @@ class ModernHomeActivity : BaseActivity() {
     }
 
     /** (7.17) „Szukaj” – uniwersalna wyszukiwarka (kanały, program EPG, STube, Stremio), filtr wg bieżącej sekcji. */
-    private fun search() {
+    internal fun search() {
         val f = when (section) { 1 -> SearchActivity.F_CHANNELS; 2 -> SearchActivity.F_STUBE; 3 -> SearchActivity.F_STREMIO; SECTION_VOD -> SearchActivity.F_VOD; else -> SearchActivity.F_ALL }
         startActivity(Intent(this, SearchActivity::class.java).putExtra(SearchActivity.EXTRA_FILTER, f))
     }
@@ -673,8 +764,11 @@ class ModernHomeActivity : BaseActivity() {
 
     // ---------------- fokus ----------------
 
+    /** (Po 7.40) Jedno źródło prawdy o kursorze: klucz elementu z fokusem – najwyżej jeden kafelek jest podświetlony. */
+    private val focusState = mutableStateOf<String?>(null)
+
     private fun onFocused(key: String) {
-        lastFocus = key; focusedNow = key
+        lastFocus = key; focusedNow = key; focusState.value = key
         if (pendingFocus == key) pendingFocus = null
         if (key.startsWith("r:")) rowLast[key.substringBefore('|') + "|"] = key
         if (key.startsWith("r:") || key.startsWith("h:")) lastContent = key
@@ -696,7 +790,7 @@ class ModernHomeActivity : BaseActivity() {
     private var heroScrollJob: kotlinx.coroutines.Job? = null
 
     /** Wejście fokusu do rzędu (▲ ▼): ostatnio zaznaczony kafelek tego rzędu, inaczej najbliższy. */
-    private fun Modifier.rowEntry(prefix: String) = focusProperties {
+    internal fun Modifier.rowEntry(prefix: String) = focusProperties {
         enter = { rowLast[prefix]?.takeIf { it in attached }?.let { requester(it) } ?: FocusRequester.Default }
     }
 
@@ -714,17 +808,20 @@ class ModernHomeActivity : BaseActivity() {
 
     /** Element z fokusem: zapamiętanie, OK / dotknięcie, obwódka i powiększenie (tylko w warstwie – bez nowego układu). */
     @Composable
-    private fun Modifier.item(key: String, radius: Dp, scaleTo: Float, focused: MutableState<Boolean>, frame: Boolean = true,
+    internal fun Modifier.item(key: String, radius: Dp, scaleTo: Float, focused: MutableState<Boolean>, frame: Boolean = true,
                               onFocus: () -> Unit = {}, toRail: Boolean = false, onClick: () -> Unit, onLong: (() -> Unit)? = null): Modifier {
         val c = LocalModern.current
         val scale by focusScale(focused.value, if (c.lowPerf && v2) 1f else scaleTo, "ms")
         val view = androidx.compose.ui.platform.LocalView.current
         val had = remember(key) { booleanArrayOf(false) }
         AutoFocus(key)
+        // kursor jest już na innym elemencie, a ten nie dostał zdarzenia utraty fokusu (np. podmiana rzędu pod kursorem) – gasimy podświetlenie
+        val stale by remember(key) { androidx.compose.runtime.derivedStateOf { focusState.value.let { it != null && it != key } } }
+        if (stale && focused.value) androidx.compose.runtime.SideEffect { if (focused.value) { focused.value = false; had[0] = false } }
         return this
             .focusRequester(requester(key))
             // ◄ z pierwszej kolumny (przyciski hero, pierwszy kafelek rzędu) – zawsze pasek ikon (bieżąca sekcja), nie element wyżej
-            .then(if (toRail && !v2) Modifier.focusProperties { left = requester("nav:s$section") } else Modifier)
+            .then(if (toRail && !v2) Modifier.focusProperties { left = requester(navKey(section)) } else Modifier)
             .onFocusChanged {
                 if (it.isFocused != had[0]) { had[0] = it.isFocused; if (it.isFocused) { onFocused(key); onFocus() } else if (focusedNow == key) focusedNow = null }
                 // (v2) telefon w pionie obsługiwany dotykiem: bez ramki / poświaty fokusu (kursor z pilota – nadal widoczny)
@@ -780,14 +877,21 @@ class ModernHomeActivity : BaseActivity() {
         Box(Modifier.fillMaxSize().then(backdrop)
             .focusProperties { enter = { ((pendingFocus ?: lastFocus)?.takeIf { it in attached })?.let { requester(it) } ?: FocusRequester.Default } }
             .focusGroup()) {
-            HeroBackdrop()
+            // (Po 7.40) Start = pulpit launchera ([StartScreen]): bez banera hero, pod spodem samo tło motywu
+            val launcher = section == 0
+            if (!launcher) HeroBackdrop()
             // (v2) telefon: treść nad paskiem nawigacji systemu i klawiaturą (na TV i przy ukrytych paskach odstęp 0)
             Column(Modifier.fillMaxSize().then(if (glass) Modifier.navigationBarsPadding().imePadding() else Modifier).padding(start = dims.rail + dims.side + if (glass) (pl.iptv.tv.ui.theme.ObsidianGlass.ISLAND_MARGIN_DP * 2).dp else 0.dp)   // (v2) miejsce na pływającą wyspę
                 .focusProperties { enter = { (lastContent?.takeIf { it in attached } ?: HERO_PLAY.takeIf { it in attached })?.let { requester(it) } ?: FocusRequester.Default } }
                 .focusGroup()) {
-                Header()
-                HeroInfo()
-                Shelves()
+                if (launcher) {
+                    startScreen.StatusBar(2.dp, dims.side + 8.dp)
+                    startScreen.Sections(0.dp)
+                } else {
+                    Header()
+                    HeroInfo()
+                    Shelves()
+                }
             }
             // (7.17) rozwinięty pasek: treść pod nim przyciemniona (podpisy menu nie nachodzą na tytuł hero)
             pl.iptv.tv.ui.theme.AppNavigationScrim(railOpen, lowPerf = c.lowPerf)
@@ -974,7 +1078,7 @@ class ModernHomeActivity : BaseActivity() {
     private fun Shelves() {
         // (7.17) rzędy kanałów przebudowywane tylko przy zmianie programu (sekcje z kanałami); postęp – lokalnie w kafelku
         val tick = if (section == 0 || section == 1) epgEpoch else 0
-        val list = remember(section, recent, favs, all, videos, titles, tick, stMovies, stSeries) { shelves() }
+        val list = remember(section, recent, favs, all, videos, titles, tick, stMovies, stSeries, vodCat) { shelves() }
         // (7.14) stan listy per sekcja: nowa sekcja od razu od góry (bez klatki ze starym przewinięciem i skoku)
         val state = remember(section) { androidx.compose.foundation.lazy.LazyListState() }
         // nowa sekcja albo doładowane rzędy (np. „Kontynuuj” nad „Na skróty”), gdy fokus nie jest w rzędach – od pierwszego rzędu
@@ -1010,30 +1114,41 @@ class ModernHomeActivity : BaseActivity() {
     }
 
     @Composable
-    private fun Card(shelf: String, t: Tile, first: Boolean) {
+    internal fun Card(shelf: String, t: Tile, first: Boolean, rank: Int = 0, badge: String = "", onLong: (() -> Unit)? = null, look: CardLook? = null) {
         val c = LocalModern.current
         val key = "r:$shelf|${t.key}"
         val focused = remember { mutableStateOf(false) }
-        val (w, h) = when (t.kind) { Kind.POSTER -> dims.posterW to dims.posterH; else -> dims.wideW to dims.wideH }
+        // (Tryb Edycji Pulpitu) rozmiar i proporcje z wyglądu sekcji; bez niego – wymiary motywu
+        val (w, h) = if (look != null) look.w to look.w / look.ratio else when (t.kind) { Kind.POSTER -> dims.posterW to dims.posterH; else -> dims.wideW to dims.wideH }
+        val fill = look?.fill == true
+        val rest = look?.alpha ?: 1f
         // (7.17) „Obsidian Stream”: karty 16 dp; kanały – szklana karta (obsidianGlassCard) z logo na środku i paskiem 3 dp
-        val r = 16.dp
+        val r = look?.radius ?: 16.dp
+        val cover = look?.cover ?: 0
         val glass = t.kind == Kind.CHANNEL
-        Column(Modifier.width(w).zIndex(if (focused.value) 1f else 0f)) {
+        Column((if (fill) Modifier.fillMaxWidth() else Modifier.width(w)).zIndex(if (focused.value) 1f else 0f)
+            // krycie kart w spoczynku (karta pod kursorem zawsze pełna); ModulateAlpha – bez warstwy pośredniej, poświata fokusu nieprzycinana
+            .then(if (rest >= 1f) Modifier else Modifier.graphicsLayer { alpha = if (focused.value) 1f else rest; compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha })) {
             // (v2) każda karta na szkle Obsidian Glass, fokus – tint + błękitna ramka 2 dp + poświata, powiększenie 1,03 (graphicsLayer)
             val g2 = v2
-            Box(Modifier.size(w, h).item(key, r, if (g2) 1.04f else 1.06f, focused, frame = g2 || !glass, onFocus = { showFeature(t.feature) }, toRail = first, onClick = t.run)
+            Box((if (fill) Modifier.fillMaxWidth().aspectRatio(look!!.ratio) else Modifier.size(w, h))
+                .item(key, r, look?.scaleTo?.takeIf { it > 0f } ?: if (g2) 1.04f else 1.06f, focused, frame = (g2 || !glass) && look?.frame != false, onFocus = { if (section != 0) showFeature(t.feature) }, toRail = first, onClick = t.run, onLong = onLong)
                 .then(if (g2) Modifier.glassSurface(r, opacity = LocalObsidianGlass.current.opacity) else if (glass) Modifier.obsidianGlassCard(focused.value, r, c.accent) else Modifier.modernTileSheen(r))
                 .then(if (g2 && focused.value) Modifier.background(pl.iptv.tv.ui.theme.ObsidianGlass.Tokens.FocusTint, RoundedCornerShape(r)) else Modifier)   // (v2) tint 18 % nad szkłem
+                .then(if (look?.tint == true && focused.value) Modifier.background(c.accent.copy(alpha = 0.34f), RoundedCornerShape(r)) else Modifier)       // styl fokusu „podświetlenie bez ramki”
                 .clip(RoundedCornerShape(r)).then(if (glass || g2) Modifier else Modifier.background(c.panel))) {
                 when (t.kind) {
                     Kind.CHANNEL -> {
                         // logo nadawcy wyśrodkowane na szkle (inicjały, gdy logo brak)
-                        TileImage(t.image, t.sub.takeIf { t.fraction >= 0f } ?: t.title, Modifier.align(Alignment.Center).fillMaxSize().padding(horizontal = w * 0.22f, vertical = h * 0.2f),
-                            ContentScale.Fit, ModernType.tile.copy(fontSize = if (dims.compact) 15.sp else 20.sp), sizePx = Ui.dp(w.value.toInt()))
+                        // (Po 7.40) „logo na całym kafelku”: logo dopasowane do krawędzi albo wypełniające kafelek (przycięte)
+                        TileImage(t.image, t.sub.takeIf { t.fraction >= 0f } ?: t.title, Modifier.align(Alignment.Center).fillMaxSize()
+                            .padding(horizontal = when (cover) { 1 -> w * 0.05f; 2 -> 0.dp; else -> w * 0.22f }, vertical = when (cover) { 1 -> h * 0.06f; 2 -> 0.dp; else -> h * 0.2f }),
+                            if (cover == 2) ContentScale.Crop else ContentScale.Fit, ModernType.tile.copy(fontSize = if (dims.compact) 15.sp else 20.sp), sizePx = Ui.dp(w.value.toInt()))
                     }
                     Kind.ACTION -> {
                         if (!g2) Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(lighten(c.panel), c.panel))))
-                        Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                        if (cover > 0) Canvas(Modifier.fillMaxSize().padding(minOf(w, h) * if (cover == 2) 0.12f else 0.24f)) { ModernIcons.draw(this, t.icon, Color.White) }
+                        else Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
                             Box(Modifier.size(if (dims.compact) 26.dp else 34.dp).clip(RoundedCornerShape(8.dp)).background(c.accent).padding(7.dp)) {
                                 Canvas(Modifier.fillMaxSize()) { ModernIcons.draw(this, t.icon, Color.White) }
                             }
@@ -1043,6 +1158,13 @@ class ModernHomeActivity : BaseActivity() {
                     else -> TileImage(t.image, initialsOf(t.title), Modifier.fillMaxSize(), ContentScale.Crop, ModernType.tile.copy(color = c.text2),
                         sizePx = Ui.dp(w.value.toInt()), heightPx = Ui.dp(h.value.toInt()))
                 }
+                // (Po 7.40) sekcje pulpitu Start: miejsce w rankingu (Top 10) i odznaka („W KINACH”, „NOWY ODCINEK”)
+                if (rank > 0) BasicText("#$rank", Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(8.dp))
+                    .background(if (g2) pl.iptv.tv.ui.theme.ObsidianGlass.Tokens.Focus else c.accent).padding(horizontal = 7.dp, vertical = 2.dp),
+                    style = ModernType.small.copy(fontWeight = FontWeight.Bold, fontSize = if (dims.compact) 11.sp else 13.sp, color = Color.White), maxLines = 1, softWrap = false)
+                else if (badge.isNotEmpty()) BasicText(badge, Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(4.dp))
+                    .background(c.live).padding(horizontal = 5.dp, vertical = 2.dp),
+                    style = ModernType.small.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp, letterSpacing = 0.3.sp, color = Color.White), maxLines = 1, softWrap = false)
                 // pasek postępu: programu (kanały – czerwony) albo oglądania (STube / Stremio – niebieski)
                 if (t.fraction >= 0f) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(if (glass) 3.dp else 4.dp).background(Color.Black.copy(alpha = 0.45f))) {
                     // (7.17) program kanału: postęp z zegara EPG przy rysowaniu – bez przebudowy rzędów co minutę
@@ -1050,7 +1172,8 @@ class ModernHomeActivity : BaseActivity() {
                     else Box(Modifier.fillMaxWidth(t.fraction.coerceIn(0f, 1f)).fillMaxHeight().background(if (t.kind == Kind.CHANNEL) c.live else c.accent))
                 }
             }
-            if (t.kind != Kind.ACTION) {
+            if (look?.labels == false) Unit
+            else if (t.kind != Kind.ACTION) {
                 BasicText(t.title, Modifier.padding(top = 8.dp), style = ModernType.card.copy(color = if (focused.value) Color.White else c.text.copy(alpha = 0.86f),
                     fontSize = if (dims.compact) 11.sp else 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 BasicText(t.sub, style = ModernType.small.copy(color = c.text2, fontSize = if (dims.compact) 10.sp else 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1071,7 +1194,7 @@ class ModernHomeActivity : BaseActivity() {
             Modifier
             // (7.7) kursor opuścił pasek – zaplanowany podgląd sekcji odwołany (nie podmienia rzędów pod kursorem)
             .onFocusChanged { if (railOpen != it.hasFocus) railOpen = it.hasFocus; if (!it.hasFocus) previewJob?.cancel() }
-            .focusProperties { enter = { "nav:s$section".takeIf { it in attached }?.let { requester(it) } ?: FocusRequester.Default } }
+            .focusProperties { enter = { navKey(section).takeIf { it in attached }?.let { requester(it) } ?: FocusRequester.Default } }
             .focusGroup(),
             collapsedWidth = dims.rail, expandedWidth = dims.railOpen, lowPerf = LocalModern.current.lowPerf,
             padding = dims.railPad, spacing = if (dims.compact) 2.dp else 4.dp) {
@@ -1079,9 +1202,20 @@ class ModernHomeActivity : BaseActivity() {
             RailItem("nav:search", X25Icons.SEARCH, "Szukaj") { search() }
             Spacer(Modifier.height(if (dims.compact) 4.dp else 10.dp))
             // (7.5) zaznaczenie sekcji – podgląd jej rzędów; OK / dotknięcie – od razu ta zakładka (Domek – kursor na „Ostatnio oglądane”)
-            NAV.forEachIndexed { i, n -> RailItem("nav:s$i", n.icon, n.label, selected = section == i, onFocus = { schedulePreview(i) }) { openSection(i) } }
-            // (7.32) VOD z list M3U (filmy i seriale) – jak zakładka „VOD” w Nowoczesnym v2; widoczna, gdy lista ma VOD
-            if (vodTabShown) RailItem(NAV_VOD, ModernIcons.VOD, TAB_VOD) { startActivity(StremioActivity.vodIntent(this@ModernHomeActivity)) }
+            // (Tryb Edycji Pulpitu) kolejność i widoczność zakładek z [StartLayout] – zmiana w panelu edycji przebudowuje pasek od razu
+            val navVer by StartLayout.changes.collectAsState()
+            val tabs = remember(navVer) { StartLayout.navVisible() }
+            tabs.forEach { id ->
+                androidx.compose.runtime.key(id) {
+                    // (7.32) VOD z list M3U (filmy i seriale) – jak zakładka „VOD” w Nowoczesnym v2; widoczna, gdy lista ma VOD
+                    if (id == StartLayout.TAB_VOD) { if (vodTabShown) RailItem(NAV_VOD, ModernIcons.VOD, TAB_VOD, selected = section == SECTION_VOD, onFocus = { schedulePreview(SECTION_VOD) }) { openSection(SECTION_VOD) } }
+                    else {
+                        val i = NAV_TABS.indexOf(id)
+                        if (i >= 0) NAV[i].let { n -> RailItem("nav:s$i", n.icon, n.label, selected = section == i, onFocus = { schedulePreview(i) }) { openSection(i) } }
+                    }
+                }
+            }
+            NAV.last().let { n -> val i = NAV.size - 1; RailItem("nav:s$i", n.icon, n.label, selected = section == i, onFocus = { schedulePreview(i) }) { openSection(i) } }
             Spacer(Modifier.weight(1f))
             RailItem("nav:settings", X25Action.SETTINGS, "Ustawienia") { X25Actions.run(this@ModernHomeActivity, X25Action(X25Action.SETTINGS)) }
             // launcher: ekran główny się nie zamyka – bez „Wyjścia”
@@ -1094,10 +1228,17 @@ class ModernHomeActivity : BaseActivity() {
         val c = LocalModern.current
         val focused = remember { mutableStateOf(false) }
         val h = dims.railItem
+        // (Po 7.40) zdjęcie profilu zamiast znaku – większe koło (telefon w pionie: rozmiar ikony)
+        val ctx = LocalContext.current
+        val id = avatarId
+        val photo = if (avatar) remember(id) { Avatars.drawable(ctx, id) } else null
         pl.iptv.tv.ui.theme.AppNavigationRailItem(label, expanded = railOpen, focused = focused.value, selected = selected,
             focusModifier = Modifier.item(key, h / 2, 1f, focused, frame = false, onFocus = onFocus, onClick = onClick),
             accent = c.accent, live = c.live, itemHeight = h, iconSize = if (dims.compact) h * 0.56f else 24.dp,
-            railWidth = dims.rail, railPadding = dims.railPad, avatar = avatar) { tint -> ModernIcons.draw(this, icon, tint) }
+            railWidth = dims.rail, railPadding = dims.railPad, avatar = avatar, avatarScale = if (!avatar) 0f else if (dims.portrait) 1f else 1.5f) { tint ->
+            if (photo != null) { photo.setBounds(0, 0, size.width.toInt(), size.height.toInt()); drawIntoCanvas { photo.draw(it.nativeCanvas) } }
+            else ModernIcons.draw(this, icon, tint)
+        }
     }
 
     // =====================================================================================================================
@@ -1172,9 +1313,11 @@ class ModernHomeActivity : BaseActivity() {
         vodCat = c
         if (had && c.isEmpty) {
             val f = focusedNow ?: lastFocus
-            if (f == TOP_VOD) pendingFocus = TOP_STREMIO
+            // (v1) sekcja VOD zniknęła z paska – pulpit wraca na Start
+            if (!v2 && section == SECTION_VOD) { section = 0; rowLast.clear(); lastContent = null; if (f == NAV_VOD || f?.startsWith("r:vod") == true) pendingFocus = "nav:s0" }
+            if (f == TOP_VOD) pendingFocus = TOP_STREMIO.takeIf { it in attached } ?: TOP_HOME
             else if (f?.startsWith("r:$V2_VOD|") == true) pendingFocus = HERO_PLAY
-            if (lastTop == TOP_VOD) lastTop = TOP_STREMIO
+            if (lastTop == TOP_VOD) lastTop = TOP_STREMIO.takeIf { it in attached } ?: TOP_HOME
             if (heroHover?.key?.startsWith("v") == true) heroHover = null
         }
     }
@@ -1207,7 +1350,7 @@ class ModernHomeActivity : BaseActivity() {
     }
 
     /** „Obecnie w kinach”: TMDB (polski repertuar), bez klucza / wyników – Cinemeta; pamięć [CINEMA_TTL_MS]. */
-    private suspend fun loadCinema(): List<StremioMetaPreview> {
+    internal suspend fun loadCinema(): List<StremioMetaPreview> {
         val now = System.currentTimeMillis()
         cinemaCache?.takeIf { now - it.first < CINEMA_TTL_MS && it.second.isNotEmpty() }?.let { return it.second }
         val tmdb = if (pl.iptv.tv.data.StremioTmdb.available) runCatching { pl.iptv.tv.data.StremioTmdb.nowInCinemas() }.getOrNull().orEmpty() else emptyList()
@@ -1222,7 +1365,7 @@ class ModernHomeActivity : BaseActivity() {
     }
 
     /** Tytuł katalogu Stremio / TMDB: z listy M3U – odtwarzanie; TMDB – identyfikator IMDb, potem szczegóły ze źródłami. */
-    private fun openMeta(m: StremioMetaPreview) {
+    internal fun openMeta(m: StremioMetaPreview) {
         if (M3uVod.isM3uId(m.id)) { M3uVodUi.open(this, m.id); return }
         if (!pl.iptv.tv.data.StremioTmdb.isTmdbId(m.id)) { startActivity(StremioDetailActivity.intent(this, m, null)); return }
         lifecycleScope.launch {
@@ -1310,7 +1453,7 @@ class ModernHomeActivity : BaseActivity() {
         }
         if (section != i) previewSection(i)
         when (i) {
-            0 -> { topTick++; pendingFocus = HERO_PLAY }
+            0 -> { topTick++; pendingFocus = startScreen.entryKey() ?: HERO_PLAY }
             SECTION_VOD -> startActivity(StremioActivity.vodIntent(this))
             else -> enterSection(i)
         }
@@ -1376,7 +1519,7 @@ class ModernHomeActivity : BaseActivity() {
 
     /** ◄ na „Oglądaj” – poprzedni slajd, ► na „Więcej informacji” – następny (fokus zostaje na przycisku); zwolnienie klawisza też pochłonięte. */
     private fun heroKey(e: NativeKey): Boolean {
-        if (!v2 || options) return false
+        if (!v2 || options || section == 0) return false      // (Po 7.40) Start nie ma banera – ◄ ► po pasku stanu
         val left = e.keyCode == NativeKey.KEYCODE_DPAD_LEFT && focusedNow == HERO_PLAY
         val right = e.keyCode == NativeKey.KEYCODE_DPAD_RIGHT && focusedNow == HERO_INFO
         if (!left && !right) return false
@@ -1406,7 +1549,12 @@ class ModernHomeActivity : BaseActivity() {
             .focusGroup()) {
             Column(Modifier.fillMaxSize().navigationBarsPadding()) {
                 V2TopBar(portrait, side.dp)
-                V2Content(side.dp)
+                // (Po 7.40) zakładka Start = pulpit launchera ([StartScreen]) – ten sam co w Nowoczesnym (v1); pozostałe zakładki bez zmian
+                if (section == 0) {
+                    v2List = null; v2FirstRow = null
+                    startScreen.StatusBar(side.dp, side.dp)
+                    startScreen.Sections((side - 18).coerceAtLeast(0).dp)
+                } else V2Content(side.dp)
             }
             if (options) Options()
         }
@@ -1423,17 +1571,26 @@ class ModernHomeActivity : BaseActivity() {
     @Composable
     private fun V2TopBar(portrait: Boolean, side: Dp) {
         val vod = vodTabShown
+        val navVer by StartLayout.changes.collectAsState()
+        val order = remember(navVer) { StartLayout.navVisible() }
         // wejście fokusu w pasek (▲ z hero): ostatnia pozycja paska, inaczej „Telewizja”
         val group = Modifier.focusProperties {
-            enter = { (lastTop?.takeIf { it in attached } ?: TOP_LIVE.takeIf { it in attached })?.let { requester(it) } ?: FocusRequester.Default }
+            enter = { (lastTop?.takeIf { it in attached } ?: TOP_LIVE.takeIf { it in attached } ?: TOP_HOME.takeIf { it in attached })?.let { requester(it) } ?: FocusRequester.Default }
         }.focusGroup()
         val tabs: @Composable () -> Unit = {
-            V2Tab(TOP_HOME, TAB_HOME, section = 0) { v2TabOpen(0) }
-            V2Tab(TOP_LIVE, TAB_LIVE, section = 1) { v2TabOpen(1) }
-            V2Tab(TOP_STUBE, TAB_STUBE, section = 2) { v2TabOpen(2) }
-            V2Tab(TOP_STREMIO, TAB_STREMIO, section = 3) { v2TabOpen(3) }
-            // warunkowo, zawsze na końcu zakładek – pojawienie się / zniknięcie nie przesuwa pozostałych pigułek
-            if (vod) V2Tab(TOP_VOD, TAB_VOD, section = SECTION_VOD) { v2TabOpen(SECTION_VOD) }
+            // (Tryb Edycji Pulpitu) kolejność i widoczność zakładek z [StartLayout] (domyślnie Start, Telewizja, STube, Stremio, VOD)
+            order.forEach { id ->
+                androidx.compose.runtime.key(id) {
+                    when (id) {
+                        StartLayout.TAB_HOME -> V2Tab(TOP_HOME, TAB_HOME, section = 0) { v2TabOpen(0) }
+                        StartLayout.TAB_LIVE -> V2Tab(TOP_LIVE, TAB_LIVE, section = 1) { v2TabOpen(1) }
+                        StartLayout.TAB_STUBE -> V2Tab(TOP_STUBE, TAB_STUBE, section = 2) { v2TabOpen(2) }
+                        StartLayout.TAB_STREMIO -> V2Tab(TOP_STREMIO, TAB_STREMIO, section = 3) { v2TabOpen(3) }
+                        // warunkowo – tylko gdy lista ma filmy / seriale
+                        StartLayout.TAB_VOD -> if (vod) V2Tab(TOP_VOD, TAB_VOD, section = SECTION_VOD) { v2TabOpen(SECTION_VOD) }
+                    }
+                }
+            }
         }
         if (portrait) Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 8.dp).then(group)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = side), verticalAlignment = Alignment.CenterVertically) {
@@ -1473,7 +1630,7 @@ class ModernHomeActivity : BaseActivity() {
                 startActivity(Intent(this@ModernHomeActivity, EpgSearchActivity::class.java).putExtra(EpgSearchActivity.EXTRA_TAB, EpgSearchActivity.TAB_REMINDERS))
             }
             V2IconButton(TOP_SETTINGS, X25Action.SETTINGS, "Ustawienia") { X25Actions.run(this@ModernHomeActivity, X25Action(X25Action.SETTINGS)) }
-            V2IconButton(TOP_PROFILE, X25Icons.PROFILE, "Profil / Moje playlisty", avatar = true) { openOptions() }
+            V2IconButton(TOP_PROFILE, X25Icons.PROFILE, PROFILE_LABEL, avatar = true) { openOptions() }
         }
     }
 
@@ -1506,13 +1663,15 @@ class ModernHomeActivity : BaseActivity() {
         val c = LocalModern.current
         val spec = LocalObsidianGlass.current
         val focused = remember { mutableStateOf(false) }
-        val s = if (dims.compact) 34.dp else 40.dp
+        // (Po 7.40) zdjęcie profilu – większe koło (telefon w pionie: jak dotąd)
+        val s = if (avatar && !dims.portrait) (if (dims.compact) 40.dp else 52.dp) else if (dims.compact) 34.dp else 40.dp
         Box(Modifier.size(s).zIndex(if (focused.value) 1f else 0f).semantics { contentDescription = label }
             .item(key, s / 2, 1.06f, focused, frame = false, onClick = onClick)
             .then(if (focused.value) Modifier.glassSurface(s / 2, opacity = spec.opacity) else Modifier)
             .v2PillFrame(focused.value, s / 2, c.lowPerf)
-            .then(if (avatar) Modifier.padding(5.dp).clip(CircleShape).background(logoBrush).padding(5.dp) else Modifier.padding(if (dims.compact) 8.dp else 10.dp))) {
-            Canvas(Modifier.fillMaxSize()) { ModernIcons.draw(this, icon, if (focused.value || avatar) Color.White else c.text.copy(alpha = 0.86f)) }
+            .then(if (avatar) Modifier.padding(3.dp) else Modifier.padding(if (dims.compact) 8.dp else 10.dp))) {
+            if (avatar) AvatarImage(avatarId, Modifier.fillMaxSize())
+            else Canvas(Modifier.fillMaxSize()) { ModernIcons.draw(this, icon, if (focused.value) Color.White else c.text.copy(alpha = 0.86f)) }
         }
     }
 
@@ -1766,42 +1925,115 @@ class ModernHomeActivity : BaseActivity() {
 
     // ---------------- panel opcji (nakładka z prawej) ----------------
 
+    private fun optReq(key: String) = optReqs.getOrPut(key) { FocusRequester() }
+    private val firstOptionKey get() = OPT_ROW + "Ekran główny przy starcie"
+
+    /** Jawne przejście kursora w panelu: klawisz [code] przenosi na element [target] (oba zdarzenia klawisza pochłonięte). */
+    private fun panelJump(e: androidx.compose.ui.input.key.KeyEvent, code: Int, target: String): Boolean {
+        val ne = e.nativeKeyEvent
+        if (ne.keyCode != code) return false
+        if (ne.action == NativeKey.ACTION_DOWN) runCatching { optReq(target).requestFocus() }
+        return true
+    }
+
+    /** Element panelu opcji: prośby o fokus po kluczu i zapamiętanie elementu pod kursorem. */
+    private fun Modifier.optFocus(key: String, onChange: (Boolean) -> Unit): Modifier = this
+        .focusRequester(optReq(key))
+        .onFocusChanged { if (it.isFocused) { optionFocus = key; panelFocus = key }; onChange(it.isFocused) }
+
+    /** Obwódka koła ze zdjęciem: fokus – tint i ramka 2 dp w kolorze fokusu motywu, wybrane – sama ramka, spoczynek – cienka biała. */
+    private fun Modifier.avatarRing(focused: Boolean, ring: Color, selected: Boolean = false): Modifier = drawBehind {
+        val r = size.minDimension / 2
+        when {
+            focused -> { drawCircle(ring.copy(alpha = 0.24f), r); drawCircle(ring, r - 1.dp.toPx(), style = Stroke(2.dp.toPx())) }
+            selected -> drawCircle(ring.copy(alpha = 0.8f), r - 0.75.dp.toPx(), style = Stroke(1.5.dp.toPx()))
+            else -> drawCircle(Color.White.copy(alpha = 0.14f), r - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
+        }
+    }
+
+    /** Zdjęcie profilu ([Avatars]) – ten sam obiekt rysujący co w widokach; tworzony raz na identyfikator. */
+    @Composable
+    private fun AvatarImage(id: String, m: Modifier) {
+        val ctx = LocalContext.current
+        val d = remember(id) { Avatars.drawable(ctx, id) }
+        Canvas(m) { d.setBounds(0, 0, size.width.toInt(), size.height.toInt()); drawIntoCanvas { d.draw(it.nativeCanvas) } }
+    }
+
     @Composable
     private fun Options() {
         val c = LocalModern.current
-        val first = remember { FocusRequester() }
         val opts = remember(optionsVersion) { optionItems() }
+        val picker = avatarPicker
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).pointerInput(Unit) { detectTapGestures { closeOptions() } }) {
             Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(if (dims.narrow) 0.9f else 0.38f)
                 .then(if (v2) Modifier.padding(10.dp).v2GlassDialog().statusBarsPadding().navigationBarsPadding()   // (v2) V2GlassDialog – pływający panel z prawej
                     else Modifier.background(Brush.horizontalGradient(listOf(c.bg.copy(alpha = 0.92f), Color.Black.copy(alpha = 0.97f)))))
-                .focusGroup().focusProperties { exit = { FocusRequester.Cancel } }) {
-                Row(Modifier.padding(start = 26.dp, top = 26.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(40.dp).clip(CircleShape).background(Brush.linearGradient(listOf(c.accent, c.live))).padding(9.dp)) {
-                        Canvas(Modifier.fillMaxSize()) { X25Icons.draw(this, X25Icons.PROFILE, Color.White) }
+                .pointerInput(Unit) { detectTapGestures { } }       // dotknięcie panelu poza elementami nie zamyka go
+                // właściwości PRZED grupą – dotyczą całego panelu (za grupą trafiały do przewijanej listy: kursor nie wychodził z niej na zdjęcie profilu)
+                .focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()) {
+                if (picker) AvatarPicker() else {
+                    OptionsHeader()
+                    // zwykła kolumna (kilkanaście elementów): wszystko w kompozycji – kursor wraca na dowolny element bez przewijania „na ślepo”
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        opts.forEachIndexed { i, o -> androidx.compose.runtime.key(o.label) { OptionRow(o, first = i == 0) } }
+                        // (Po 7.40) panel zarządzania: skróty do ustawień systemu
+                        BasicText(SystemShortcuts.HEADER, Modifier.padding(start = 8.dp, top = 12.dp, bottom = 2.dp),
+                            style = ModernType.small.copy(color = c.text2, fontWeight = FontWeight.Bold))
+                        // wiersz i kafelek z kursorem rysowane nad sąsiednimi – ramka i poświata fokusu nie są zasłaniane (dawniej „ucięte”)
+                        var sysRow by remember { mutableStateOf(-1) }
+                        SystemShortcuts.ITEMS.chunked(SYSTEM_COLUMNS).forEachIndexed { ri, row ->
+                            Row(Modifier.fillMaxWidth().zIndex(if (sysRow == ri) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                row.forEach { item -> androidx.compose.runtime.key(item.key) { SystemTile(item, Modifier.weight(1f)) { on -> if (on) sysRow = ri else if (sysRow == ri) sysRow = -1 } } }
+                            }
+                        }
+                        Spacer(Modifier.height(18.dp))
                     }
-                    Column(Modifier.padding(start = 14.dp)) {
-                        BasicText("Profil i opcje", style = ModernType.section)
-                        BasicText("D-IPTV Player", style = ModernType.small.copy(color = c.text2))
-                    }
-                }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(opts, key = { it.label }, contentType = { "option" }) { o -> OptionRow(o, if (o === opts.first()) first else null) }
                 }
             }
         }
-        LaunchedEffect(Unit) { withFrameNanos { }; runCatching { first.requestFocus() } }
+        // pierwszy element przy otwarciu; po powrocie (ustawienia systemu, okno ustawień, wybór zdjęcia) – element sprzed wyjścia
+        LaunchedEffect(optionsFocusTick, picker) {
+            withFrameNanos { }
+            val first = opts.firstOrNull()?.let { OPT_ROW + it.label }
+            val want = (if (picker) OPT_PHOTO + avatarId else optionFocus ?: first) ?: return@LaunchedEffect
+            // element bywa dołączany klatkę–dwie po kompozycji: prośba ponawiana, aż kursor faktycznie na nim stanie
+            for (i in 0 until FOCUS_TRIES) {
+                runCatching { optReq(want).requestFocus() }
+                if (panelFocus == want) return@LaunchedEffect
+                withFrameNanos { }
+            }
+            if (panelFocus != want && !picker && first != null) runCatching { optReq(first).requestFocus() }
+        }
     }
 
     @Composable
-    private fun OptionRow(o: ModernOption, req: FocusRequester?) {
+    private fun OptionsHeader() {
+        val c = LocalModern.current
+        var focused by remember { mutableStateOf(false) }
+        val s = if (dims.compact) 52.dp else 68.dp
+        Row(Modifier.padding(start = 22.dp, top = 22.dp, end = 18.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(s).semantics { contentDescription = AVATAR_CHANGE }
+                .optFocus(OPT_AVATAR) { if (it != focused) focused = it }
+                .x25Clickable({ openAvatarPicker() }, onKey = { e -> panelJump(e, NativeKey.KEYCODE_DPAD_DOWN, firstOptionKey) })
+                .focusable()
+                .avatarRing(focused, if (v2) ObsidianGlass.Tokens.FocusRing else c.accent)
+                .padding(4.dp)) { AvatarImage(avatarId, Modifier.fillMaxSize()) }
+            Column(Modifier.padding(start = 14.dp)) {
+                BasicText(OPTIONS_TITLE, style = ModernType.section)
+                BasicText(if (focused) AVATAR_CHANGE else "D-IPTV Player", style = ModernType.small.copy(color = if (focused) c.text else c.text2), maxLines = 1)
+            }
+        }
+    }
+
+    @Composable
+    private fun OptionRow(o: ModernOption, first: Boolean = false) {
         val c = LocalModern.current
         var focused by remember { mutableStateOf(false) }
         Row(Modifier.fillMaxWidth().height(if (o.sub.isEmpty()) 50.dp else 60.dp)
-            .then(if (req != null) Modifier.focusRequester(req) else Modifier)
-            .onFocusChanged { if (it.isFocused != focused) focused = it.isFocused }
-            .x25Clickable(o.action)
+            .optFocus(OPT_ROW + o.label) { if (it != focused) focused = it }
+            // ▲ z pierwszej pozycji – zdjęcie profilu (nagłówek leży poza przewijaną listą)
+            .x25Clickable(o.action, onKey = if (first) { e -> panelJump(e, NativeKey.KEYCODE_DPAD_UP, OPT_AVATAR) } else null)
             .focusable()
             // (v2) fokus – tint + błękitna ramka + poświata; spoczynek – szkło
             .then(if (v2) Modifier.v2PillTab(focused, false, 16.dp, c.lowPerf) else Modifier)   // (v2) V2OptionRow – karta 16 dp
@@ -1816,6 +2048,63 @@ class ModernHomeActivity : BaseActivity() {
             val sw = o.switch
             if (sw != null) Canvas(Modifier.padding(start = 12.dp).size(44.dp, 24.dp)) { ps5Switch(sw, if (focused) Color.White.copy(alpha = 0.45f) else c.accent) }
         }
+    }
+
+    /** Skrót ustawień systemu: ikona w kolorze motywu (v2 – błękit `#38BDF8`, Nowoczesny – kolor tekstu; fokus – biel) i podpis. */
+    @Composable
+    private fun SystemTile(item: SystemShortcuts.Item, m: Modifier, onFocus: (Boolean) -> Unit = {}) {
+        val c = LocalModern.current
+        var focused by remember { mutableStateOf(false) }
+        Column(m.zIndex(if (focused) 1f else 0f).height(if (dims.compact) 58.dp else 68.dp).semantics { contentDescription = item.label }
+            .optFocus(OPT_SYSTEM + item.key) { if (it != focused) { focused = it; onFocus(it) } }
+            .x25Clickable({ openSystem(item) })
+            .focusable()
+            .then(if (v2) Modifier.v2PillTab(focused, false, 16.dp, c.lowPerf) else Modifier)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (v2) Color.Transparent else if (focused) c.accent else Color.White.copy(alpha = 0.06f)),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            val ink = if (focused) Color.White else if (v2) ObsidianGlass.Tokens.FocusRing else c.text
+            Canvas(Modifier.size(if (dims.compact) 20.dp else 24.dp)) { SystemShortcuts.draw(this, item.key, ink) }
+            BasicText(item.label, Modifier.padding(top = 5.dp, start = 2.dp, end = 2.dp),
+                style = ModernType.small.copy(color = if (focused) Color.White else c.text2, fontSize = 11.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    /** Wybór zdjęcia profilu (w miejscu listy opcji): najpierw zdjęcia pasujące do motywu, potem pozostałe; WSTECZ wraca do opcji. */
+    @Composable
+    private fun ColumnScope.AvatarPicker() {
+        val c = LocalModern.current
+        val cols = if (dims.narrow) 4 else 5
+        Column(Modifier.padding(start = 22.dp, top = 22.dp, end = 18.dp, bottom = 8.dp)) {
+            BasicText(AVATAR_TITLE, style = ModernType.section)
+            BasicText(AVATAR_HINT, style = ModernType.small.copy(color = c.text2), maxLines = 1)
+        }
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(AVATAR_THEMED to Avatars.themed(v2), AVATAR_OTHER to Avatars.others(v2)).forEach { (title, list) ->
+                BasicText(title, Modifier.padding(start = 6.dp, top = 6.dp), style = ModernType.small.copy(color = c.text2, fontWeight = FontWeight.Bold))
+                list.chunked(cols).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { a -> androidx.compose.runtime.key(a.id) { AvatarTile(a, Modifier.weight(1f)) } }
+                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+
+    @Composable
+    private fun AvatarTile(a: Avatars.Avatar, m: Modifier) {
+        val c = LocalModern.current
+        var focused by remember { mutableStateOf(false) }
+        Box(m.aspectRatio(1f).semantics { contentDescription = a.label }
+            .focusRequester(optReq(OPT_PHOTO + a.id))
+            .onFocusChanged { if (it.isFocused) panelFocus = OPT_PHOTO + a.id; if (it.isFocused != focused) focused = it.isFocused }
+            .x25Clickable({ pickAvatar(a.id) })
+            .focusable()
+            .avatarRing(focused, if (v2) ObsidianGlass.Tokens.FocusRing else c.accent, selected = a.id == avatarId)
+            .padding(5.dp)) { AvatarImage(a.id, Modifier.fillMaxSize()) }
     }
 
     companion object {
@@ -1835,6 +2124,16 @@ class ModernHomeActivity : BaseActivity() {
 
         /** (v2) Otwórz od razu panel „Profil i opcje” (ikona profilu w belce modułów). */
         const val EXTRA_OPTIONS = "open_options"
+        /** (Po 7.40) Panel „Profil i opcje”: klucze elementów (wiersz, skrót systemu, zdjęcie profilu, zdjęcie w oknie wyboru). */
+        const val OPT_ROW = "o:"; const val OPT_SYSTEM = "s:"; const val OPT_AVATAR = "avatar"; const val OPT_PHOTO = "a:"
+        const val STATE_OPTIONS = "opt_open"; const val STATE_OPTION_FOCUS = "opt_focus"
+        const val SYSTEM_COLUMNS = 4; const val FOCUS_TRIES = 12
+        const val OPTIONS_TITLE = "Profil i opcje"; const val PROFILE_LABEL = "Profil i opcje"
+        const val OPTION_STUBE = "Konto i ustawienia STube"; const val OPTION_STREMIO = "Konto i ustawienia Stremio"
+        const val AVATAR_TITLE = "Zdjęcie profilu"; const val AVATAR_CHANGE = "Zmień zdjęcie profilu"
+        const val AVATAR_HINT = "Wybierz zdjęcie i zatwierdź OK"
+        const val AVATAR_THEMED = "Do tego motywu"; const val AVATAR_OTHER = "Pozostałe"
+
 
         // ---- (v2) pulpit START Nowoczesnego v2 ([V2Home]) ----
         /** Klucze fokusu górnego paska (`t:*`). */

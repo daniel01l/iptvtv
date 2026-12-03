@@ -121,9 +121,9 @@ class V740StartUpdateTest {
         val a = c.get()
         assertEquals("bez sieci kanał jeszcze nie startuje", emptyList<String>(), started(a))
         assertTrue(a.startCoverShown)
-        assertEquals(MainActivity.NET_WAIT_TEXT, a.window.decorView.findViewWithTag<android.view.View>(MainActivity.START_COVER_TAG)
-            .let { v -> generateSequence(listOf(v)) { l -> l.flatMap { x -> (x as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).map(g::getChildAt) }.orEmpty() }.ifEmpty { null } }
-                .flatten().filterIsInstance<TextView>().first().text.toString() })
+        // (Po 7.40) osłona: samo animowane logo, bez napisów (także przy czekaniu na sieć)
+        val cover = a.window.decorView.findViewWithTag<android.view.ViewGroup>(MainActivity.START_COVER_TAG)
+        assertEquals(1, cover.childCount); assertTrue(cover.getChildAt(0) is pl.iptv.tv.ui.theme.StartLogoView)
         a.netAvailableForTest(); idle(100)
         assertEquals(listOf("PlayerActivity"), started(a)); assertEquals(1, a.netWaits)
         c.pause().stop().destroy()

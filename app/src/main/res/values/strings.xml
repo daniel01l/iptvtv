@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">D-iptv Player</string>
+    <!-- usługa ułatwień dostępu „Zastąp bieżący launcher” (nazwa i opis na ekranie systemu) -->
+    <string name="launcher_override_label">D-iptv Player – zastąp bieżący launcher</string>
+    <string name="launcher_override_summary">Przycisk HOME otwiera pulpit D-iptv Player</string>
+    <string name="launcher_override_description">Po włączeniu przycisk HOME na pilocie zawsze otwiera pulpit D-iptv Player zamiast fabrycznego ekranu głównego. Usługa reaguje tylko na przycisk HOME i otwarcie fabrycznego ekranu głównego – nie odczytuje treści ekranu ani wpisywanego tekstu. Działa tylko przy włączonej opcji „Zastąp bieżący launcher” w Ustawieniach aplikacji.</string>
 </resources>

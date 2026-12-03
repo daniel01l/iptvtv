@@ -1,0 +1,5 @@
+<resources>
+    <string name="launcher_override_label">D-iptv Player – override current launcher</string>
+    <string name="launcher_override_summary">The HOME button opens the D-iptv Player dashboard</string>
+    <string name="launcher_override_description">When enabled, the HOME button on the remote always opens the D-iptv Player dashboard instead of the stock home screen. The service only reacts to the HOME button and to the stock home screen being opened – it does not read screen content or typed text. It works only while “Override current launcher” is turned on in the app Settings.</string>
+</resources>

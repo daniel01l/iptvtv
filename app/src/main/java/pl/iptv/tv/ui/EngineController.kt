@@ -187,14 +187,65 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
      * MediaCodec wymuszony filtr i tak był odrzucany – przy każdej zmianie formatu od nowa).
      */
     private fun options(hw: Boolean) = arrayListOf(
-        "--network-caching=$CACHING_MS", "--live-caching=$CACHING_MS",
+        "--network-caching=$cachingMs", "--live-caching=$cachingMs",
         "--deinterlace=-1", "--deinterlace-mode=yadif",
-        if (hw) "--avcodec-hw=any" else "--avcodec-hw=none", "--http-reconnect", "--no-stats",
+        if (hw) "--avcodec-hw=any" else "--avcodec-hw=none", "--http-reconnect", "--stats",
+        // (Po 7.40) spóźnione klatki porzucane / pomijane zamiast narastającego opóźnienia obrazu (jawnie – niezależnie od domyślnych)
+        "--drop-late-frames", "--skip-frames",
         "--no-video-title-show", "--no-sub-autodetect-file",
     )
 
-    /** Opcje strumienia na obiekcie `Media` (demuxer sieciowy czyta je stąd, nie z instancji) – przed `mp.media = m`. */
-    private fun mediaOptions() = listOf(":network-caching=$CACHING_MS", ":live-caching=$CACHING_MS", ":http-reconnect")
+    /**
+     * Opcje strumienia na obiekcie `Media` (demuxer sieciowy czyta je stąd, nie z instancji) – przed `mp.media = m`.
+     * (Po 7.40) bufor [cachingMs]: [CACHING_MS] 500 ms (szybki start po zmianie kanału), a dla kanału, który przy takim buforze
+     * się przycina ([REBUFFER_TRIGGER] przycięcia w [REBUFFER_WINDOW_MS]) – [CACHING_SAFE_MS] do końca sesji ([slowChannels]).
+     */
+    private fun mediaOptions() = listOf(":network-caching=$cachingMs", ":live-caching=$cachingMs", ":http-reconnect")
+
+    /** Bufor sieci bieżącego kanału (ms). */
+    var cachingMs = CACHING_MS; private set
+    private val rebufferAt = ArrayDeque<Long>()
+    /** Strumień tego startu choć raz ruszył („Playing”) – błąd przed tym przy dekoderze sprzętowym kończy się próbą programową. */
+    private var everPlayed = false
+    private var softwareFallback = false
+    /** Starty z dekoderem programowym po błędach sprzętowego / podniesienia bufora po przycięciach (testy, diagnostyka). */
+    var softwareFallbacks = 0; private set
+    var cachingRaises = 0; private set
+
+    /** Przycięcie (buforowanie w trakcie odtwarzania): drugie w oknie – większy bufor dla tego kanału i ponowne połączenie. */
+    private fun onRebuffer(now: Long) {
+        rebufferAt.addLast(now)
+        while (rebufferAt.isNotEmpty() && now - rebufferAt.first() > REBUFFER_WINDOW_MS) rebufferAt.removeFirst()
+        if (rebufferAt.size < REBUFFER_TRIGGER || cachingMs >= CACHING_SAFE_MS || background) return
+        rebufferAt.clear()
+        last?.first?.key?.let { slowChannels += it }
+        cachingRaises++
+        android.util.Log.i(TAG, "przycięcia przy buforze $cachingMs ms – kanał dostaje $CACHING_SAFE_MS ms")
+        main.removeCallbacks(reconnect); main.post(reconnect)
+    }
+
+    /** Wstępne zatrzymania strumienia przy serii zmian kanału / miękkie restarty strażnika buforowania (testy, diagnostyka). */
+    var preStops = 0; private set
+    var bufferResets = 0; private set
+
+    /**
+     * (Po 7.40) Zapowiedź zmiany kanału (seria ▲▼ – nowy kanał ruszy po opóźnieniu przełączania): bieżący strumień zatrzymany
+     * OD RAZU na wątku sterującym – natywny moduł HTTP zamyka gniazdo u dostawcy, zanim otworzy się następne (limit jednego
+     * połączenia). Odpowiednik [Playback.prepareSwitch]; dawniej LibVLC grał stary kanał przez całe opóźnienie.
+     */
+    fun prepareSwitch() {
+        val mp = player ?: return
+        if (background || playingUrl == null) return
+        val gen = generation
+        requestedAt = 0                      // powrót na ten sam kanał po zatrzymaniu to nowy start, nie powtórzone żądanie
+        main.removeCallbacks(reconnect); main.removeCallbacks(coldWatch); main.removeCallbacks(bufferWatch); coldGen = 0; bufferGen = 0
+        control.post {
+            synchronized(lock) {
+                if (gen != generation || player !== mp || playingUrl == null) return@synchronized
+                runCatching { mp.stop() }; playingUrl = null; preStops++
+            }
+        }
+    }
 
     /** Numer ostatniego żądania startu – starsze (szybkie przełączanie kanałów) są pomijane na wątku sterującym. */
     @Volatile private var generation = 0
@@ -235,9 +286,19 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
                 return
             }
         }
-        main.removeCallbacks(reconnect)
-        if (last?.first?.key != ch.key || last?.second != url) reconnects = 0
+        // (Po 7.40) to samo żądanie tuż po poprzednim (onStart → onResume / zmiana fokusu okna przy starcie launchera): pierwszy
+        // `play()` jeszcze trwa albo właśnie ruszył – drugi przerwałby go (`stop()` + nowe połączenie = zamrożona pierwsza klatka)
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        if (!internalStart && player != null && last?.first?.key == ch.key && last?.second == url && libHw == cfg.hwDecoder &&
+            nowMs - requestedAt < DUPLICATE_START_MS) { last = Triple(ch, url, cfg); duplicateStarts++; coldArmed = false; return }
+        requestedAt = nowMs
+        main.removeCallbacks(reconnect); main.removeCallbacks(coldWatch); main.removeCallbacks(surfaceWait)
+        if (last?.first?.key != ch.key || last?.second != url) { reconnects = 0; everPlayed = false; softwareFallback = false; rebufferAt.clear() }
+        cachingMs = if (ch.key in slowChannels) CACHING_SAFE_MS else CACHING_MS
+        main.removeCallbacks(bufferWatch); bufferGen = 0
         last = Triple(ch, url, cfg); fpsReported = false
+        val cold = coldArmed && !internalStart; coldArmed = false
+        coldGen = 0; resetWatchState()
         try {
             // inny tryb dekodera – nowa instancja LibVLC (opcje instancji stałe)
             if (libHw != cfg.hwDecoder) synchronized(lock) { releaseNative() }
@@ -257,7 +318,11 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
             // wejścia (do kilku sekund przy wolnym serwerze) i blokowało interfejs przy każdej zmianie kanału. Kolejność zostaje
             // (najpierw stop – dostawcy z limitem jednego połączenia, 7.33), a przy szybkim przełączaniu wykonywane jest tylko
             // ostatnie żądanie (starsze pomijane po numerze).
-            control.post {
+            if (cold && ColdStartGate.kicksLeft > 0) coldGen = gen
+            // (Po 7.40) `play()` dopiero, gdy widok obrazu jest w oknie, po układzie (szerokość i wysokość > 0) i podpięty do
+            // wyjścia obrazu – przy pierwszym starcie widok powstał przed chwilą; start w tej samej klatce dawał wyjście obrazu
+            // o rozmiarze 0 × 0 (czarny / zamrożony obraz do zmiany kanału). Gotowy widok (zmiana kanału) – bez opóźnienia.
+            whenSurfaceReady(gen, lay, mp) { control.post {
                 synchronized(lock) {
                     if (gen != generation || player !== mp) return@synchronized
                     try {
@@ -272,12 +337,15 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
                         mp.setAudioDelay(cfg.audioDelayMs * 1000L)
                         mp.play()
                         if (background) runCatching { mp.setVideoTrackEnabled(false) }      // w tle – nadal sam dźwięk
+                        playStartedAt = android.os.SystemClock.uptimeMillis()
+                        if (coldGen == gen) main.post { if (gen == generation) { main.removeCallbacks(coldWatch); main.postDelayed(coldWatch, ColdStartGate.WATCH_TICK_MS) } }
+                        if (!background) main.post { if (gen == generation) { bufferGen = gen; bufferKicked = false; main.removeCallbacks(bufferWatch); main.postDelayed(bufferWatch, BUFFER_STALL_MS) } }
                     } catch (t: Throwable) {
                         android.util.Log.w(TAG, "LibVLC start: ${t.javaClass.simpleName}: ${t.message}")
                         main.post { if (gen == generation) { release(); onFailure?.invoke(t.message ?: t.javaClass.simpleName) } }
                     }
                 }
-            }
+            } }
         } catch (t: Throwable) {
             android.util.Log.w(TAG, "LibVLC niedostępny: ${t.javaClass.simpleName}: ${t.message}")
             release(); onFailure?.invoke(t.message ?: t.javaClass.simpleName)
@@ -286,19 +354,192 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
 
     private fun onEvent(p: org.videolan.libvlc.MediaPlayer, e: org.videolan.libvlc.MediaPlayer.Event) {
         when (e.type) {
-            org.videolan.libvlc.MediaPlayer.Event.Playing -> { reconnects = 0; last?.third?.audioDelayMs?.takeIf { it != 0 }?.let { d -> runCatching { p.setAudioDelay(d * 1000L) } }; onPlaying?.invoke() }
-            org.videolan.libvlc.MediaPlayer.Event.Vout -> if (!fpsReported) runCatching {
-                p.currentVideoTrack?.let { t -> if (t.frameRateDen > 0 && t.frameRateNum > 0) { fpsReported = true; onVideoFps?.invoke(t.frameRateNum.toFloat() / t.frameRateDen) } }
+            org.videolan.libvlc.MediaPlayer.Event.Playing -> { if (playingAt == 0L) playingAt = android.os.SystemClock.uptimeMillis(); everPlayed = true; reconnects = 0; last?.third?.audioDelayMs?.takeIf { it != 0 }?.let { d -> runCatching { p.setAudioDelay(d * 1000L) } }; onPlaying?.invoke() }
+            org.videolan.libvlc.MediaPlayer.Event.Vout -> {
+                voutCount = runCatching { e.voutCount }.getOrDefault(0)
+                if (!fpsReported) runCatching {
+                    p.currentVideoTrack?.let { t -> if (t.frameRateDen > 0 && t.frameRateNum > 0) { fpsReported = true; onVideoFps?.invoke(t.frameRateNum.toFloat() / t.frameRateDen) } }
+                }
+            }
+            org.videolan.libvlc.MediaPlayer.Event.TimeChanged -> { val t = runCatching { e.timeChanged }.getOrDefault(0L); if (t != lastTime) { lastTime = t; timeAt = android.os.SystemClock.uptimeMillis(); timeEvents++ } }
+            org.videolan.libvlc.MediaPlayer.Event.Buffering -> {
+                val b = runCatching { e.buffering }.getOrDefault(100f); val now = android.os.SystemClock.uptimeMillis()
+                if (b != buffering) bufferingAt = now
+                // przycięcie = buforowanie w trakcie odtwarzania (nie pierwsze napełnianie bufora po starcie)
+                if (b < 100f && buffering >= 100f && playingAt > 0 && now - playingAt > REBUFFER_GRACE_MS) onRebuffer(now)
+                buffering = b
             }
             org.videolan.libvlc.MediaPlayer.Event.EncounteredError, org.videolan.libvlc.MediaPlayer.Event.EndReached ->
-                if (reconnects < RECONNECT_MAX) { reconnects++; main.postDelayed(reconnect, RECONNECT_MS) }
+                if (reconnects < RECONNECT_MAX) {
+                    reconnects++
+                    // (Po 7.40) ostatnia próba kanału, który ani razu nie ruszył na dekoderze sprzętowym – programowy (potem dopiero Media3)
+                    if (reconnects == RECONNECT_MAX && !everPlayed && last?.third?.hwDecoder == true) softwareFallback = true
+                    main.postDelayed(reconnect, RECONNECT_MS)
+                }
                 else onFailure?.invoke("Strumień nie odpowiada (LibVLC)")
         }
     }
 
     /** Ponowne połączenie po błędzie strumienia – także w tle (bez przywracania obrazu: ekran odtwarzacza jest schowany). */
     private var internalStart = false
-    private val reconnect = Runnable { last?.let { (c, u, cfg) -> if (player != null) { internalStart = true; try { start(c, u, cfg) } finally { internalStart = false } } } }
+    private val reconnect = Runnable { last?.let { (c, u, cfg) -> if (player != null) {
+        val use = if (softwareFallback && cfg.hwDecoder) cfg.copy(hwDecoder = false).also { softwareFallbacks++; android.util.Log.w(TAG, "dekoder sprzętowy nie ruszył – próba programowa") } else cfg
+        internalStart = true; try { start(c, u, use) } finally { internalStart = false }
+    } } }
+
+    // ---------- (Po 7.40) zimny start: powierzchnia, strażnik pierwszej klatki, podwójny start ----------
+
+    /** Czas ostatniego żądania startu (ochrona przed podwójnym `play()` – [DUPLICATE_START_MS]). */
+    private var requestedAt = 0L
+    /** Pominięte powtórzone żądania startu / miękkie restarty strażnika (testy, diagnostyka). */
+    var duplicateStarts = 0; private set
+    var coldRestarts = 0; private set
+    private var coldArmed = false
+    /** Numer żądania startu pilnowanego przez strażnika (0 – brak). */
+    @Volatile private var coldGen = 0
+    @Volatile private var playingAt = 0L
+    @Volatile private var voutCount = 0
+    @Volatile private var lastTime = -1L
+    @Volatile private var timeAt = 0L
+    @Volatile private var timeEvents = 0
+    @Volatile private var buffering = 100f
+    private var pictures = -1
+    private var picturesAt = 0L
+    private var statsWork = false
+    private var seenTime = 0
+
+    /** Najbliższy [start] (kanał z akcji startowej) dostaje strażnika pierwszej klatki. */
+    fun armColdStart() { coldArmed = true }
+
+    private fun resetWatchState() { playingAt = 0; voutCount = 0; lastTime = -1; timeAt = 0; timeEvents = 0; buffering = 100f; bufferingAt = 0; pictures = -1; picturesAt = 0; statsWork = false; seenTime = 0 }
+
+    /** Widok obrazu w oknie, po układzie i podpięty do wyjścia obrazu LibVLC. */
+    private fun surfaceReady(lay: View, mp: org.videolan.libvlc.MediaPlayer): Boolean =
+        lay.isAttachedToWindow && lay.width > 0 && lay.height > 0 &&
+            // podpięcie do wyjścia obrazu sprawdzane tylko do pierwszego startu na tym widoku: gdyby biblioteka zgłaszała je
+            // inaczej, każda zmiana kanału czekałaby pełny limit – po pierwszym przejściu wystarcza układ widoku
+            (surfaceChecked || runCatching { mp.getVLCVout().areViewsAttached() }.getOrDefault(true))
+    private var surfaceChecked = false
+
+    private var surfaceWait: Runnable = Runnable {}
+
+    /** [go] od razu przy gotowym widoku (albo w tle – sam dźwięk); inaczej po układzie, najwyżej po [ColdStartGate.SURFACE_LIMIT_MS]. */
+    private fun whenSurfaceReady(gen: Int, lay: View, mp: org.videolan.libvlc.MediaPlayer, go: () -> Unit) {
+        if (background) { go(); return }
+        if (surfaceReady(lay, mp)) { surfaceChecked = true; go(); return }
+        val t0 = android.os.SystemClock.uptimeMillis()
+        val r = object : Runnable {
+            override fun run() {
+                if (gen != generation || player !== mp) return
+                val waited = android.os.SystemClock.uptimeMillis() - t0
+                if (background || surfaceReady(lay, mp) || waited >= ColdStartGate.SURFACE_LIMIT_MS) {
+                    if (waited >= ColdStartGate.SURFACE_LIMIT_MS) android.util.Log.w(TAG, "widok obrazu niegotowy po $waited ms – start mimo to")
+                    surfaceChecked = true
+                    go()
+                } else main.postDelayed(this, 50)
+            }
+        }
+        surfaceWait = r
+        main.post(r)
+    }
+
+    /**
+     * Strażnik pierwszej klatki zimnego startu (główny wątek, co [ColdStartGate.WATCH_TICK_MS], od zdarzenia „Playing”):
+     *  - **brak wyjścia obrazu**: strumień ma ścieżkę obrazu, a po [ColdStartGate.VOUT_LIMIT_MS] `voutCount == 0`,
+     *  - **zamrożona pierwsza klatka**: wyjście obrazu jest, czas strumienia płynie (zdarzenia `TimeChanged`), a licznik
+     *    wyświetlonych klatek (statystyki LibVLC, tylko gdy na tym urządzeniu działają) stoi [ColdStartGate.FIRST_FRAME_STALL_MS],
+     *  - **całość stoi**: czas ruszył i zatrzymał się na [ColdStartGate.FIRST_FRAME_STALL_MS] bez buforowania.
+     * Wtedy miękki restart ([softRestart]: `stop()` → `play()` tego samego `Media`), najwyżej [ColdStartGate.MAX_KICKS] na
+     * uruchomienie aplikacji. Radio (bez ścieżki obrazu), buforowanie i gra w tle nie są oceniane. Okno obserwacji:
+     * [ColdStartGate.FIRST_FRAME_WINDOW_MS] od „Playing” – potem strażnik kończy, gdy obraz płynie.
+     */
+    private val coldWatch = object : Runnable {
+        override fun run() {
+            val p = player; val gen = coldGen
+            if (p == null || gen == 0 || gen != generation || background) { coldGen = 0; return }
+            val now = android.os.SystemClock.uptimeMillis()
+            val at = playingAt
+            if (at == 0L) { main.postDelayed(this, ColdStartGate.WATCH_TICK_MS); return }     // jeszcze się łączy – sprawa ponowień
+            val since = now - at
+            val hasVideo = runCatching { p.videoTracks?.any { it.id >= 0 } == true }.getOrDefault(false)
+            val shown = runCatching { val m = p.media; val st = m?.stats; m?.release(); st?.displayedPictures ?: -1 }.getOrDefault(-1)
+            if (shown > 0) statsWork = true
+            val timeMoved = timeEvents != seenTime; seenTime = timeEvents
+            val busy = buffering < 100f
+            if (shown != pictures || busy || picturesAt == 0L) { pictures = shown; picturesAt = now }
+            val noVout = hasVideo && voutCount == 0 && since >= ColdStartGate.VOUT_LIMIT_MS
+            // klatki stoją, a czas płynie (dźwięk gra): po pierwszej klatce albo bez żadnej klatki mimo wyjścia obrazu
+            val timeRuns = timeAt > 0 && now - timeAt < 1_000
+            val frozenVideo = hasVideo && voutCount > 0 && !busy && timeRuns && ColdStartGate.stalled(now, picturesAt) &&
+                statsWork
+            val frozenAll = !busy && timeAt > 0 && ColdStartGate.stalled(now, timeAt) && runCatching { p.isPlaying }.getOrDefault(false)
+            if (noVout || frozenVideo || frozenAll) {
+                if (!ColdStartGate.takeKick()) { coldGen = 0; return }
+                coldRestarts++
+                android.util.Log.w(TAG, "zimny start: " + (if (noVout) "brak wyjścia obrazu po $since ms" else if (frozenVideo) "obraz stoi przy płynącym czasie" else "czas strumienia stoi") +
+                    " – miękki restart (próba ${ColdStartGate.kicks} z ${ColdStartGate.MAX_KICKS})")
+                softRestart(gen, p, reattach = ColdStartGate.kicks >= ColdStartGate.MAX_KICKS)
+                return
+            }
+            val flowing = if (statsWork) shown > 0 && now - picturesAt < 2 * ColdStartGate.WATCH_TICK_MS || timeMoved else timeMoved
+            if (since >= ColdStartGate.FIRST_FRAME_WINDOW_MS + ColdStartGate.FIRST_FRAME_STALL_MS && (flowing || !hasVideo) && !noVout) {
+                android.util.Log.i(TAG, "zimny start: obraz płynie (wyjścia obrazu: $voutCount, klatek: $shown, po $since ms)")
+                coldGen = 0; return
+            }
+            if (since >= COLD_GIVE_UP_MS) { coldGen = 0; return }
+            main.postDelayed(this, ColdStartGate.WATCH_TICK_MS)
+        }
+    }
+
+    // ---------- (Po 7.40) strażnik buforowania po zmianie kanału ----------
+
+    @Volatile private var playStartedAt = 0L
+    @Volatile private var bufferingAt = 0L
+    private var bufferGen = 0
+    private var bufferKicked = false
+
+    /**
+     * Po starcie kanału: brak zdarzenia „Playing” przez [BUFFER_STALL_MS] od `play()` albo buforowanie stojące w miejscu
+     * (ta sama wartość < 100 %) przez [BUFFER_STALL_MS] → JEDEN miękki restart połączenia ([softRestart]) na ten start.
+     * Kończy, gdy czas strumienia płynie przy pełnym buforze albo po [BUFFER_WATCH_MAX_MS]; w tle nie działa.
+     */
+    private val bufferWatch = object : Runnable {
+        override fun run() {
+            val p = player; val gen = bufferGen
+            if (p == null || gen == 0 || gen != generation || background || bufferKicked) return
+            val now = android.os.SystemClock.uptimeMillis()
+            val noPlaying = playingAt == 0L && now - playStartedAt >= BUFFER_STALL_MS
+            val stuck = playingAt != 0L && buffering < 100f && bufferingAt > 0 && now - bufferingAt >= BUFFER_STALL_MS
+            if (noPlaying || stuck) {
+                bufferKicked = true; bufferResets++
+                android.util.Log.w(TAG, (if (noPlaying) "brak startu strumienia" else "buforowanie stoi na ${buffering.toInt()} %") +
+                    " od $BUFFER_STALL_MS ms – miękki restart połączenia")
+                softRestart(gen, p, reattach = false)
+                return
+            }
+            if (playingAt != 0L && buffering >= 100f && timeEvents > 0) return        // gra
+            if (now - playStartedAt < BUFFER_WATCH_MAX_MS) main.postDelayed(this, 500)
+        }
+    }
+
+    /** `stop()` → `play()` na tym samym `Media` (wątek sterujący, pod zamkiem);
+ ostatnia próba – widok obrazu podpięty od nowa. */
+    private fun softRestart(gen: Int, mp: org.videolan.libvlc.MediaPlayer, reattach: Boolean) {
+        resetWatchState()
+        val lay = layout
+        control.post {
+            synchronized(lock) {
+                if (gen != generation || player !== mp) return@synchronized
+                runCatching {
+                    mp.stop()
+                    if (reattach && lay != null && !background) { runCatching { mp.detachViews() }; mp.attachViews(lay, null, false, false) }
+                    mp.play()
+                    playStartedAt = android.os.SystemClock.uptimeMillis()
+                }.onFailure { android.util.Log.w(TAG, "miękki restart: ${it.javaClass.simpleName}: ${it.message}") }
+            }
+            main.post { if (gen == generation && coldGen == gen) { main.removeCallbacks(coldWatch); main.postDelayed(coldWatch, ColdStartGate.WATCH_TICK_MS) } }
+        }
+    }
 
     override fun audioTracks(): List<EngineTrack> {
         val p = player ?: return emptyList(); val cur = p.audioTrack
@@ -315,11 +556,12 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
     /** Zatrzymanie, odpięcie i zwolnienie odtwarzacza i widoku (instancja LibVLC zostaje do [releaseNative]). */
     override fun release() { synchronized(lock) {
         generation++; background = false
-        main.removeCallbacks(reconnect)
+        main.removeCallbacks(reconnect); main.removeCallbacks(coldWatch); main.removeCallbacks(surfaceWait); main.removeCallbacks(bufferWatch)
+        coldGen = 0; bufferGen = 0; coldArmed = false; requestedAt = 0
         player?.let { p -> runCatching { p.setEventListener(null) }; runCatching { p.stop() }; runCatching { p.detachViews() }; runCatching { p.release() } }
         player = null
         layout?.let { v -> runCatching { (v.parent as? ViewGroup)?.removeView(v) } }
-        layout = null
+        layout = null; surfaceChecked = false
         releaseNative()
     } }
 
@@ -331,12 +573,29 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
     companion object {
         const val TAG = "LibVlcEngine"
         const val VLC_VIEW_TAG = "vlc_video_layout"
-        /** Bufor sieciowy / strumieni na żywo LibVLC (ms; dawniej 1200 – przycięcia i skoki obrazu przy wahaniach sieci). */
-        const val CACHING_MS = 1000
+        /**
+         * Bufor sieciowy / strumieni na żywo LibVLC (ms). (Po 7.40) 500 – szybki start po zmianie kanału; kanał, który się przy
+         * nim przycina, dostaje [CACHING_SAFE_MS] (dawne 1000) do końca sesji.
+         */
+        const val CACHING_MS = 500
+        const val CACHING_SAFE_MS = 1000
+        const val REBUFFER_TRIGGER = 2
+        const val REBUFFER_WINDOW_MS = 25_000L
+        /** Buforowanie w tym czasie od „Playing” to jeszcze start, nie przycięcie. */
+        const val REBUFFER_GRACE_MS = 3_000L
+        /** Kanały z podniesionym buforem w tej sesji aplikacji. */
+        val slowChannels: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+        /** Strażnik buforowania po zmianie kanału: próg zastoju i najdłuższy czas obserwacji jednego startu. */
+        const val BUFFER_STALL_MS = 4_000L
+        const val BUFFER_WATCH_MAX_MS = 20_000L
         /** Wspólny wątek sterujący (stop / nowy adres / play) – jedna kolejka dla wszystkich instancji silnika. */
         private val control: Handler by lazy { Handler(android.os.HandlerThread("VlcControl").apply { start() }.looper) }
         const val RECONNECT_MAX = 3
         const val RECONNECT_MS = 2_000L
+        /** (Po 7.40) To samo żądanie startu w tym czasie od poprzedniego jest pomijane (pierwszy `play()` nie jest przerywany). */
+        const val DUPLICATE_START_MS = 2_000L
+        /** Strażnik pierwszej klatki kończy najpóźniej po tym czasie od „Playing”. */
+        const val COLD_GIVE_UP_MS = 12_000L
     }
 }
 
@@ -403,7 +662,20 @@ class EngineController(private val a: Activity, private val videoView: () -> Vie
         current = kind
     }
 
-    fun releaseVlc() { vlc?.release(); vlc = null; if (backgroundOwner?.get() === this) backgroundOwner = null }
+    /**
+     * (Po 7.40) Zapowiedź zmiany kanału dla bieżącego silnika (seria ▲▼): połączenie porzucanego kanału zamykane od razu –
+     * Media3 [Playback.prepareSwitch], LibVLC [LibVlcEngine.prepareSwitch].
+     */
+    fun prepareSwitch() {
+        when (current) {
+            PlayerKind.MEDIA3 -> Playback.prepareSwitch()
+            PlayerKind.LIBVLC -> vlc?.prepareSwitch()
+            else -> {}
+        }
+    }
+
+    fun releaseVlc() {
+ vlc?.release(); vlc = null; if (backgroundOwner?.get() === this) backgroundOwner = null }
 
     /** Wyjście z odtwarzacza / koniec: LibVLC zwolniony (Media3 – zarządza nim [Playback], jak dotąd). */
     fun releaseAll() { releaseVlc(); if (current == PlayerKind.LIBVLC) { current = PlayerKind.MEDIA3; videoView().visibility = View.VISIBLE } }

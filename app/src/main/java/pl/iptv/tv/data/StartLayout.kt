@@ -1,0 +1,425 @@
+package pl.iptv.tv.data
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * (Po 7.40) Układ pulpitu Start (motywy Nowoczesny i Nowoczesny v2): lista sekcji w kolejności od góry. Sekcje launchera
+ * ([FAV], [APPS], [SYSTEM]) są w układzie domyślnym; pozostałe dodaje użytkownik w Trybie Edycji Pulpitu.
+ * Sekcja ma rodzaj ([Section.type]) i parametr źródła ([Section.arg] – np. platforma Top 10, zakładka STube, grupa kanałów,
+ * klucze kanałów), a od Trybu Edycji także: widoczność ([Section.hidden] – ukryta zachowuje konfigurację), własny nagłówek
+ * ([Section.title]), własną listę elementów ([Section.items] – aplikacje grupy, skróty systemu) i wygląd kart ([Style]).
+ * Zapis: [Prefs.startLayout] (JSON), przypięte aplikacje: [Prefs.startPinned], pasek nawigacji: [Prefs.startNavOrder] /
+ * [Prefs.startNavHidden]. Każda zmiana podbija [changes] ([StateFlow]) – pulpit i pasek nawigacji przebudowują się od razu.
+ * Sekcje treści nie mają własnych danych – czytają te same repozytoria co zakładki Telewizja / STube / Stremio.
+ */
+object StartLayout {
+    /** Wygląd kart sekcji (indeksy list [SCALE_LABELS], [RATIO_LABELS], [LAYOUT_LABELS], [ALPHAS], [GAP_LABELS], [FOCUS_LABELS]). */
+    data class Style(val scale: Int = SCALE_DEFAULT, val ratio: Int = RATIO_AUTO, val layout: Int = LAYOUT_ROW, val columns: Int = COLUMNS_DEFAULT,
+                     val labels: Boolean = true, val alpha: Int = 0, val gap: Int = GAP_DEFAULT, val focus: Int = FOCUS_THEME,
+                     /** Logo / ikona na całym kafelku ([COVER_LABELS]) i kształt rogów ([SHAPE_LABELS]). */
+                     val cover: Int = COVER_OFF, val shape: Int = SHAPE_ROUND) {
+        val isDefault get() = this == DEFAULT_STYLE
+        val scaleFactor get() = SCALES.getOrElse(scale) { 1f }
+        val alphaFactor get() = ALPHAS.getOrElse(alpha) { 100 } / 100f
+        val gapFactor get() = GAPS.getOrElse(gap) { 1f }
+    }
+
+    data class Section(val id: String, val type: String, val arg: String = "", val hidden: Boolean = false, val title: String = "",
+                       val items: List<String> = emptyList(), val style: Style = DEFAULT_STYLE)
+
+    const val FAV = "fav"; const val APPS = "apps"; const val SYSTEM = "system"
+    const val CHANNELS = "channels"; const val NOW = "now"; const val GUIDE = "guide"; const val SPORT = "sport"
+    const val TOP10 = "top10"; const val STUBE = "stube"; const val ST_CONTINUE = "stcontinue"; const val ST_LIBRARY = "stlibrary"
+    const val CINEMA = "cinema"; const val MACROS = "macros"
+    /** Sport z programu TV osobno: trwające transmisje i nadchodzące (dawna wspólna sekcja [SPORT] jest zamieniana na te dwie przy odczycie). */
+    const val SPORT_LIVE = "sportlive"; const val SPORT_NEXT = "sportnext"
+    /** Wyniki ([Scores] / [ScoreData]): mecze obserwowanych / ligi / drużyny, tabela ligi, nadchodząca kolejka, terminarz drużyny. */
+    const val SC_RESULTS = "scores"; const val SC_TABLE = "sctable"; const val SC_ROUND = "scround"; const val SC_TEAM = "scteam"
+    const val CALENDAR = "calendar"
+    /** Źródła [SC_RESULTS]: puste – obserwowane, `l:` + liga, `t:` + [ScoreData.teamArg]. */
+    const val SC_LEAGUE = "l:"; const val SC_TEAM_PREFIX = "t:"
+    val SPORT_TYPES = setOf(SPORT, SPORT_LIVE, SPORT_NEXT)
+    val SCORE_TYPES = setOf(SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM)
+    /** Sekcje jednoblokowe (tabela, kalendarz): bez wyboru układu i proporcji. */
+    fun isBlock(type: String) = type == SC_TABLE || type == CALENDAR
+    /** (Tryb Edycji) Własna grupa aplikacji (np. „Gry”, „Streaming”) i własny rząd skrótów / widżetów systemu. */
+    const val APP_GROUP = "appgroup"; const val SHORTCUTS = "shortcuts"
+
+    /** Źródła kanałów ([CHANNELS], [NOW], [GUIDE]): ulubione, ostatnio oglądane; inna wartość – nazwa grupy albo `k:` + klucze kanałów. */
+    const val SRC_FAV = "fav"; const val SRC_RECENT = "recent"; const val SRC_KEYS = "k:"
+    /** Zakładki STube ([STUBE]). */
+    const val YT_FOR_YOU = "foryou"; const val YT_SUBS = "subs"; const val YT_MIXES = "mixes"; const val YT_TRENDING = "trending"; const val YT_LINKS = "links"
+    val YT_SOURCES = listOf(YT_FOR_YOU to "Dla Ciebie", YT_SUBS to "Subskrypcje", YT_MIXES to "Składanki / Playlisty muzyczne",
+        YT_TRENDING to "Na czasie", YT_LINKS to "Zapisane linki")
+
+    // ---- wygląd kart ----
+    const val SCALE_DEFAULT = 1
+    val SCALES = listOf(0.8f, 1f, 1.25f, 1.5f, 0.62f, 2f)
+    val SCALE_LABELS = listOf("Mały (kompaktowy)", "Średni (standardowy)", "Duży (kinowy)", "Bardzo duży", "Bardzo mały", "Ogromny")
+    /** Indeksy [SCALES] od najmniejszego (kolejność wyboru w panelu; zapis starszych układów bez zmian). */
+    val SCALE_ORDER = listOf(4, 0, 1, 2, 3, 5)
+    const val COVER_OFF = 0; const val COVER_FIT = 1; const val COVER_CROP = 2
+    val COVER_LABELS = listOf("Standardowy (ikona i podpis)", "Logo na całym kafelku (dopasowane)", "Logo wypełnia kafelek (przycięte)")
+    const val SHAPE_ROUND = 0; const val SHAPE_SQUARE = 1; const val SHAPE_SOFT = 2; const val SHAPE_CIRCLE = 3
+    val SHAPE_LABELS = listOf("Zaokrąglony", "Prostokątny", "Mocno zaokrąglony", "Koło / kapsuła")
+    /** Rodzaje, których kafelki mogą pokazywać samo logo / ikonę na całej powierzchni. */
+    fun coverFor(type: String) = type in setOf(FAV, APP_GROUP, APPS, CHANNELS, SYSTEM, SHORTCUTS, MACROS)
+    const val RATIO_AUTO = 0; const val RATIO_16_9 = 1; const val RATIO_1_1 = 2; const val RATIO_2_3 = 3; const val RATIO_PILL = 4
+    val RATIO_LABELS = listOf("Domyślne sekcji", "Poziomy baner 16:9", "Kwadrat 1:1", "Pionowy plakat 2:3", "Pigułka (kompaktowy skrót)")
+    const val LAYOUT_ROW = 0; const val LAYOUT_GRID = 1
+    val LAYOUT_LABELS = listOf("Pozioma karuzela", "Siatka wielorzędowa")
+    const val COLUMNS_MIN = 3; const val COLUMNS_MAX = 7; const val COLUMNS_DEFAULT = 5
+    /** Krycie kart w spoczynku (%); karta pod kursorem zawsze w pełni widoczna. */
+    val ALPHAS = listOf(100, 85, 70, 55, 40)
+    const val GAP_DEFAULT = 1
+    val GAPS = listOf(0.5f, 1f, 1.6f, 2.2f)
+    val GAP_LABELS = listOf("Ciasne", "Standardowe", "Szerokie", "Bardzo szerokie")
+    const val FOCUS_THEME = 0; const val FOCUS_FRAME = 1; const val FOCUS_ZOOM = 2; const val FOCUS_FILL = 3
+    val FOCUS_LABELS = listOf("Jak w motywie", "Sama ramka (bez powiększenia)", "Mocne powiększenie", "Podświetlenie bez ramki")
+    val DEFAULT_STYLE = Style()
+
+    /** Proporcje dostępne dla rodzaju sekcji (karty informacyjne EPG / sportu mają stały układ treści – tylko rozmiar). */
+    fun ratiosFor(type: String): List<Int> = when (type) {
+        FAV, APP_GROUP, APPS -> listOf(RATIO_AUTO, RATIO_16_9, RATIO_1_1, RATIO_2_3, RATIO_PILL)
+        SYSTEM, SHORTCUTS -> listOf(RATIO_AUTO, RATIO_1_1, RATIO_PILL)
+        NOW, GUIDE, SPORT, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_ROUND, SC_TEAM, SC_TABLE, CALENDAR -> listOf(RATIO_AUTO)
+        else -> listOf(RATIO_AUTO, RATIO_16_9, RATIO_1_1, RATIO_2_3)
+    }
+    /** Sekcja „Wszystkie aplikacje” jest zawsze siatką – układu nie zmienia, tylko liczbę kolumn. */
+    fun layoutFixed(type: String) = type == APPS
+
+    // ---- skróty i widżety systemu ([SYSTEM], [SHORTCUTS]) ----
+    const val SYS_NET = "net"; const val SYS_BT = "bt"; const val SYS_DISPLAY = "display"; const val SYS_SOUND = "sound"; const val SYS_APPS = "apps"
+    const val SYS_ACCESS = "access"; const val SYS_ANDROID = "android"; const val SYS_DIPTV = "diptv"; const val SYS_RAM = "ram"; const val SYS_DISK = "disk"
+    const val SYS_USB = "usb"; const val SYS_CLOCK = "clock"
+    /** Wersja aplikacji z przyciskiem „Sprawdź aktualizacje”, pogoda, skrót do karty Ustawień aplikacji (`set:` + numer karty). */
+    const val SYS_UPDATE = "update"; const val SYS_WEATHER = "weather"; const val SYS_SET = "set:"
+    /** Wszystkie pozycje do wyboru w sekcjach skrótów: systemowe + karty Ustawień D-iptv Player. */
+    fun sysItems(): List<Pair<String, String>> = SYS_ITEMS + pl.iptv.tv.ui.SettingsActivity.TAB_NAMES.mapIndexed { i, n -> (SYS_SET + i) to ("Ustawienia: " + n) }
+    fun sysLabel(key: String) = sysItems().firstOrNull { it.first == key }?.second ?: key
+    val SYS_ITEMS = listOf(SYS_NET to "Sieć", SYS_BT to "Bluetooth", SYS_DISPLAY to "Obraz i rozdzielczość", SYS_SOUND to "Dźwięk",
+        SYS_APPS to "Aplikacje i uprawnienia", SYS_ACCESS to "Ułatwienia dostępu", SYS_ANDROID to "Ustawienia Androida",
+        SYS_DIPTV to "Ustawienia D-iptv Player", SYS_RAM to "Monitor RAM (1-Click Boost)", SYS_DISK to "Pamięć urządzenia",
+        SYS_USB to "Nośniki USB / SD", SYS_CLOCK to "Zegar i data", SYS_UPDATE to "Aktualizacja aplikacji", SYS_WEATHER to "Pogoda")
+    /** Zawartość sekcji „Pamięć i ustawienia systemowe”, gdy użytkownik nie wybrał własnej. */
+    val SYS_DEFAULT = listOf(SYS_DISK, SYS_USB, SYS_ANDROID, SYS_DISPLAY, SYS_SOUND, SYS_APPS, SYS_ACCESS, SYS_DIPTV)
+
+    /** Rodzaje, których może być kilka na pulpicie (różne źródła / zawartość). */
+    val MULTI = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, APP_GROUP, SHORTCUTS, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM, CALENDAR)
+    /** Rodzaje z parametrem źródła („Konfiguruj źródło”). */
+    val CONFIGURABLE = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, MACROS, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM, CALENDAR)
+    /** Rodzaje, których źródło trzeba wskazać już przy dodawaniu (liga / drużyna). */
+    val SOURCE_REQUIRED = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, SC_TABLE, SC_ROUND, SC_TEAM)
+    /** Rodzaje z własną listą elementów w [Section.items]. */
+    val WITH_ITEMS = setOf(APP_GROUP, SHORTCUTS, SYSTEM)
+    const val MAX = 24
+
+    /** Kategorie okna „+ Dodaj sekcję”. */
+    const val CAT_PLAYER = 0; const val CAT_APPS = 1; const val CAT_SYSTEM = 2; const val CAT_SPORT = 3
+    val CATEGORY_LABELS = listOf("Funkcje D-iptv Player", "Aplikacje z systemu", "Funkcje systemowe boksa", "Sport i wyniki")
+    val CATEGORY_NOTES = listOf("Kanały, program TV, kalendarz, Top 10, STube, Stremio, kina, szybkie akcje, ustawienia, aktualizacja",
+        "Ulubione, wszystkie aplikacje albo własna grupa (np. Gry, Streaming, Narzędzia)",
+        "Skróty ustawień, monitor RAM, pamięć i USB, zegar, pogoda",
+        "Transmisje na żywo i nadchodzące, wyniki, tabele lig, kolejka, terminarz drużyny")
+
+    /** [key] – pozycja okna dodawania (jeden rodzaj może mieć kilka gotowych wariantów: [preset] elementów i [presetTitle] nagłówka). */
+    class Kind(val type: String, val label: String, val note: String, val cat: Int = CAT_PLAYER, val key: String = type,
+               val preset: List<String> = emptyList(), val presetTitle: String = "")
+    /** Rodzaje sekcji w oknie „+ Dodaj sekcję” (kolejność okna). */
+    val KINDS = listOf(
+        Kind(FAV, "Ulubione aplikacje", "Przypięte aplikacje jako banery 16:9", CAT_APPS),
+        Kind(APPS, "Wszystkie aplikacje", "Siatka aplikacji urządzenia z filtrami", CAT_APPS),
+        Kind(APP_GROUP, "Własna grupa aplikacji", "Wybrane aplikacje w osobnym rzędzie – np. Gry, Streaming, Narzędzia", CAT_APPS),
+        Kind(SYSTEM, "Pamięć i ustawienia systemowe", "Pamięć, dysk USB, ustawienia Androida i aplikacji", CAT_SYSTEM),
+        Kind(SHORTCUTS, "Skróty ustawień systemu", "Sieć, Bluetooth, Wyświetlacz, Dźwięk, Aplikacje, Ułatwienia dostępu", CAT_SYSTEM, "shortcuts:settings",
+            listOf(SYS_NET, SYS_BT, SYS_DISPLAY, SYS_SOUND, SYS_APPS, SYS_ACCESS), "Skróty systemowe"),
+        Kind(SHORTCUTS, "Monitor RAM (1-Click Boost)", "Wolna pamięć RAM i zwalnianie jednym kliknięciem", CAT_SYSTEM, "shortcuts:ram", listOf(SYS_RAM), "Pamięć RAM"),
+        Kind(SHORTCUTS, "Pamięć wewnętrzna i USB", "Zajętość pamięci urządzenia i podłączonych nośników", CAT_SYSTEM, "shortcuts:disk", listOf(SYS_DISK, SYS_USB), "Pamięć i nośniki"),
+        Kind(SHORTCUTS, "Widżet zegara", "Godzina i data na pulpicie", CAT_SYSTEM, "shortcuts:clock", listOf(SYS_CLOCK), "Zegar"),
+        Kind(CHANNELS, "Kanały TV", "Ulubione, ostatnio oglądane albo wybrana grupa"),
+        Kind(NOW, "Co teraz leci w TV", "Bieżące audycje z postępem i następną pozycją"),
+        Kind(GUIDE, "Program TV", "Nadchodzące audycje wybranych kanałów"),
+        Kind(CALENDAR, "Kalendarz", "Tydzień, dwa tygodnie, miesiąc albo lista – transmisje, mecze obserwowanych, przypomnienia, notatki"),
+        Kind(SHORTCUTS, "Aktualizacja aplikacji", "Bieżąca wersja i przycisk „Sprawdź aktualizacje”", CAT_PLAYER, "shortcuts:update", listOf(SYS_UPDATE), "Aktualizacja"),
+        Kind(SHORTCUTS, "Skróty ustawień D-iptv Player", "Wybrane karty Ustawień jako kafelki (Listy, Wygląd, Odtwarzanie…)", CAT_PLAYER, "shortcuts:app",
+            listOf(SYS_SET + 0, SYS_SET + 1, SYS_SET + 3, SYS_SET + 4, SYS_SET + 8), "Ustawienia aplikacji"),
+        Kind(SHORTCUTS, "Pogoda", "Bieżąca pogoda dla miejscowości z Ustawień", CAT_SYSTEM, "shortcuts:weather", listOf(SYS_WEATHER, SYS_CLOCK), "Pogoda i zegar"),
+        Kind(SPORT_LIVE, "Sport – transmisje na żywo", "Trwające wydarzenia sportowe z programu TV (kanały do wyboru)", CAT_SPORT),
+        Kind(SPORT_NEXT, "Sport – nadchodzące transmisje", "Zaplanowane wydarzenia sportowe z programu TV (kanały do wyboru)", CAT_SPORT),
+        Kind(SC_RESULTS, "Wyniki meczów", "Obserwowane ligi i drużyny, wybrana liga albo drużyna – na żywo i ostatnie", CAT_SPORT),
+        Kind(SC_TABLE, "Tabela ligi", "Pełna tabela wybranej ligi", CAT_SPORT),
+        Kind(SC_ROUND, "Nadchodząca kolejka", "Najbliższe mecze wybranej ligi", CAT_SPORT),
+        Kind(SC_TEAM, "Terminarz drużyny", "Ostatnie wyniki i najbliższe mecze wybranej drużyny", CAT_SPORT),
+        Kind(TOP10, "Top 10", "Ranking wybranej platformy (TMDB)"),
+        Kind(STUBE, "STube", "Dla Ciebie, Subskrypcje, Składanki, Na czasie, Zapisane linki"),
+        Kind(ST_CONTINUE, "Stremio – Kontynuuj oglądanie", "Rozpoczęte filmy i seriale z postępem"),
+        Kind(ST_LIBRARY, "Stremio – Moja biblioteka / Nowe odcinki", "Tytuły „Do obejrzenia” z oznaczeniem nowych odcinków"),
+        Kind(CINEMA, "Obecnie w kinach / Premiery", "Repertuar kin z TMDB"),
+        Kind(MACROS, "Szybkie akcje D-iptv Player", "Ostatni kanał, tryb muzyczny STube, ostatnie wideo, wybrane kanały"),
+    )
+    fun kind(type: String) = KINDS.firstOrNull { it.type == type }
+
+    val DEFAULT = listOf(Section(FAV, FAV), Section(APPS, APPS), Section(SYSTEM, SYSTEM))
+
+    /** Rośnie przy każdej zmianie układu (ekran przebudowuje listę). */
+    @Volatile var version = 0; private set
+    private val flow = MutableStateFlow(0)
+    /** Synchronizacja na żywo: numer zmiany układu / paska nawigacji – zbierany przez pulpit ([collectAsState]) i paski zakładek. */
+    val changes: StateFlow<Int> get() = flow
+    private fun bump() { version++; flow.value = version }
+
+    private var cache: List<Section>? = null
+
+    private fun styleJson(s: Style) = JSONObject().put("sc", s.scale).put("r", s.ratio).put("l", s.layout).put("c", s.columns)
+        .put("lb", s.labels).put("al", s.alpha).put("g", s.gap).put("f", s.focus).put("cv", s.cover).put("sh", s.shape)
+
+    private fun styleOf(o: JSONObject?): Style = if (o == null) DEFAULT_STYLE else Style(
+        o.optInt("sc", SCALE_DEFAULT).coerceIn(0, SCALES.size - 1), o.optInt("r", RATIO_AUTO).coerceIn(0, RATIO_LABELS.size - 1),
+        o.optInt("l", LAYOUT_ROW).coerceIn(0, 1), o.optInt("c", COLUMNS_DEFAULT).coerceIn(COLUMNS_MIN, COLUMNS_MAX), o.optBoolean("lb", true),
+        o.optInt("al", 0).coerceIn(0, ALPHAS.size - 1), o.optInt("g", GAP_DEFAULT).coerceIn(0, GAPS.size - 1), o.optInt("f", FOCUS_THEME).coerceIn(0, FOCUS_LABELS.size - 1),
+        o.optInt("cv", COVER_OFF).coerceIn(0, COVER_LABELS.size - 1), o.optInt("sh", SHAPE_ROUND).coerceIn(0, SHAPE_LABELS.size - 1))
+
+    private fun sectionJson(s: Section) = JSONObject().put("id", s.id).put("t", s.type).put("a", s.arg).apply {
+        if (s.hidden) put("h", true)
+        if (s.title.isNotBlank()) put("n", s.title)
+        if (s.items.isNotEmpty()) put("i", JSONArray(s.items))
+        if (!s.style.isDefault) put("s", styleJson(s.style))
+    }
+
+    private fun decodeArray(a: JSONArray): List<Section> = (0 until a.length()).flatMap { i ->
+        val o = a.optJSONObject(i) ?: return@flatMap emptyList()
+        val type = o.optString("t")
+        val id = o.optString("id").ifBlank { type }
+        val s = Section(id, type, o.optString("a"), o.optBoolean("h", false), o.optString("n"),
+            o.optJSONArray("i")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(), styleOf(o.optJSONObject("s")))
+        when {
+            // dawna wspólna sekcja sportu → dwie osobne (ten sam wygląd i widoczność; własny nagłówek zostaje przy „na żywo”)
+            type == SPORT -> listOf(s.copy(type = SPORT_LIVE), s.copy(id = id + "_next", type = SPORT_NEXT, title = ""))
+            kind(type) == null -> emptyList()
+            else -> listOf(s)
+        }
+    }.distinctBy { it.id }
+
+    fun decode(json: String): List<Section> = runCatching { decodeArray(JSONArray(json)) }.getOrDefault(emptyList())
+
+    fun encode(l: List<Section>): String = JSONArray().apply { l.forEach { put(sectionJson(it)) } }.toString()
+
+    @Synchronized fun sections(): List<Section> {
+        cache?.let { return it }
+        val saved = runCatching { Prefs.startLayout }.getOrDefault("")
+        val l = if (saved.isBlank()) DEFAULT else decode(saved)
+        cache = l
+        return l
+    }
+
+    /** Sekcje pokazywane na pulpicie (bez ukrytych). */
+    fun visible(): List<Section> = sections().filter { !it.hidden }
+    fun section(id: String) = sections().firstOrNull { it.id == id }
+
+    @Synchronized private fun store(l: List<Section>) {
+        val list = l.take(MAX)
+        cache = list
+        runCatching { Prefs.startLayout = encode(list) }
+        bump()
+    }
+
+    private fun update(id: String, f: (Section) -> Section) { store(sections().map { if (it.id == id) f(it) else it }) }
+
+    fun has(type: String) = sections().any { it.type == type }
+    /** Rodzaj można jeszcze dodać (pojedyncze – tylko gdy go nie ma; limit sekcji). */
+    fun canAdd(type: String) = sections().size < MAX && (type in MULTI || !has(type))
+
+    /** Nowa sekcja na końcu; null – nie można (już jest / limit). */
+    fun add(type: String, arg: String = "", items: List<String> = emptyList(), title: String = ""): Section? {
+        if (kind(type) == null || !canAdd(type)) return null
+        val cur = sections()
+        var id = type; var n = 2
+        while (cur.any { it.id == id }) id = type + "_" + n++
+        val s = Section(id, type, arg, items = items, title = title)
+        store(cur + s)
+        return s
+    }
+
+    fun remove(id: String) { store(sections().filter { it.id != id }) }
+
+    /** Przesunięcie o [delta] pozycji (przycinane do krańców); false – bez zmiany. */
+    fun move(id: String, delta: Int): Boolean {
+        val l = sections().toMutableList()
+        val i = l.indexOfFirst { it.id == id }
+        if (i < 0) return false
+        val j = (i + delta).coerceIn(0, l.size - 1)
+        if (j == i) return false
+        l.add(j, l.removeAt(i))
+        store(l)
+        return true
+    }
+
+    fun setArg(id: String, arg: String) = update(id) { it.copy(arg = arg) }
+    /** Ukrycie sekcji bez utraty konfiguracji (źródło, elementy, wygląd zostają). */
+    fun setHidden(id: String, hidden: Boolean) = update(id) { it.copy(hidden = hidden) }
+    /** Własny nagłówek; pusty – nazwa domyślna rodzaju. */
+    fun setTitle(id: String, title: String) = update(id) { it.copy(title = title.trim().take(TITLE_MAX)) }
+    fun setItems(id: String, items: List<String>) = update(id) { it.copy(items = items.distinct()) }
+    fun setStyle(id: String, f: (Style) -> Style) = update(id) { it.copy(style = f(it.style)) }
+
+    /** Tylko lista sekcji – układ domyślny (pasek nawigacji i przypięte aplikacje bez zmian). */
+    fun reset() { store(DEFAULT) }
+    /** „Przywróć układ domyślny”: sekcje i pasek nawigacji (przypięte aplikacje zostają). */
+    fun resetAll() {
+        runCatching { Prefs.startNavOrder = ""; Prefs.startNavHidden = ""; Prefs.startBar = ""; Prefs.startBarLook = 0; Prefs.startBarClock = true }
+        store(DEFAULT)
+    }
+
+    /** Klucze kanałów ze źródła `k:a,b,c`. */
+    fun keysOf(arg: String): List<String> = if (!arg.startsWith(SRC_KEYS)) emptyList() else arg.removePrefix(SRC_KEYS).split('\n').filter { it.isNotBlank() }
+    fun keysArg(keys: List<String>) = SRC_KEYS + keys.joinToString("\n")
+
+    // ---- elementy wewnątrz sekcji (kolejność, usuwanie) ----
+
+    /** Sekcja ma listę elementów, którą użytkownik układa sam (aplikacje, skróty, wybrane kanały). */
+    fun hasOwnItems(s: Section) = s.type !in SCORE_TYPES && s.type != CALENDAR && s.type != TOP10 && s.type != STUBE && hasOwn(s)
+    private fun hasOwn(s: Section) = s.type == FAV || s.type in WITH_ITEMS || s.arg.startsWith(SRC_KEYS) || s.type == MACROS
+
+    /** Elementy sekcji w kolejności wyświetlania (identyfikatory aplikacji / klucze skrótów / klucze kanałów). */
+    fun itemsOf(s: Section): List<String> = when {
+        s.type == FAV -> pinned()
+        s.type == SYSTEM -> s.items.ifEmpty { SYS_DEFAULT }
+        s.type in WITH_ITEMS -> s.items
+        else -> keysOf(s.arg)
+    }
+
+    private fun putItems(s: Section, l: List<String>) {
+        when {
+            s.type == FAV -> setPinned(l)
+            s.type in WITH_ITEMS -> setItems(s.id, l)
+            else -> setArg(s.id, keysArg(l))
+        }
+    }
+
+    /** Przesunięcie elementu [key] o [delta] (lewo / prawo w karuzeli, wcześniej / dalej w siatce); false – bez zmiany. */
+    fun moveItem(id: String, key: String, delta: Int): Boolean {
+        val s = section(id) ?: return false
+        val l = itemsOf(s).toMutableList()
+        val i = l.indexOf(key); if (i < 0) return false
+        val j = (i + delta).coerceIn(0, l.size - 1); if (j == i) return false
+        l.add(j, l.removeAt(i))
+        putItems(s, l)
+        return true
+    }
+
+    fun removeItem(id: String, key: String) { val s = section(id) ?: return; putItems(s, itemsOf(s) - key) }
+
+    // ---- przypięte aplikacje (rząd „Ulubione aplikacje”) ----
+
+    fun pinned(): List<String> = runCatching { Prefs.startPinned }.getOrDefault(emptyList())
+    fun isPinned(id: String) = id in pinned()
+    fun pin(id: String) { if (!isPinned(id)) { Prefs.startPinned = pinned() + id; bump() } }
+    fun unpin(id: String) { Prefs.startPinned = pinned() - id; bump() }
+    /** Cała lista naraz (okno „Dodaj aplikację”, pierwsze uruchomienie pulpitu). */
+    fun setPinned(ids: List<String>) { Prefs.startPinned = ids.distinct(); bump() }
+    fun movePinned(id: String, delta: Int): Boolean {
+        val l = pinned().toMutableList()
+        val i = l.indexOf(id); if (i < 0) return false
+        val j = (i + delta).coerceIn(0, l.size - 1); if (j == i) return false
+        l.add(j, l.removeAt(i)); Prefs.startPinned = l; bump()
+        return true
+    }
+
+    // ---- pasek nawigacji (lewy pasek Nowoczesnego, górne zakładki Nowoczesnego v2) ----
+
+    const val TAB_HOME = "home"; const val TAB_LIVE = "live"; const val TAB_STUBE = "stube"; const val TAB_STREMIO = "stremio"; const val TAB_VOD = "vod"
+    val TABS = listOf(TAB_HOME, TAB_LIVE, TAB_STUBE, TAB_STREMIO, TAB_VOD)
+    val TAB_LABELS = mapOf(TAB_HOME to "Start", TAB_LIVE to "Telewizja", TAB_STUBE to "STube", TAB_STREMIO to "Stremio", TAB_VOD to "VOD")
+
+    private fun csv(s: String) = s.split(',').map { it.trim() }.filter { it in TABS }.distinct()
+
+    /** Wszystkie zakładki w kolejności użytkownika (nowe / brakujące na końcu). */
+    fun navOrder(): List<String> { val saved = csv(runCatching { Prefs.startNavOrder }.getOrDefault("")); return saved + TABS.filter { it !in saved } }
+    /** Ukryte zakładki; „Start” nie da się ukryć. */
+    fun navHidden(): Set<String> = csv(runCatching { Prefs.startNavHidden }.getOrDefault("")).filter { it != TAB_HOME }.toSet()
+    /** Zakładki pokazywane na pasku, w kolejności. */
+    fun navVisible(): List<String> { val h = navHidden(); return navOrder().filter { it !in h } }
+
+    fun moveTab(id: String, delta: Int): Boolean {
+        val l = navOrder().toMutableList()
+        val i = l.indexOf(id); if (i < 0) return false
+        val j = (i + delta).coerceIn(0, l.size - 1); if (j == i) return false
+        l.add(j, l.removeAt(i))
+        Prefs.startNavOrder = l.joinToString(",")
+        bump()
+        return true
+    }
+
+    fun setTabHidden(id: String, hidden: Boolean) {
+        if (id == TAB_HOME || id !in TABS) return
+        val h = navHidden().toMutableSet()
+        if (hidden) h += id else h -= id
+        Prefs.startNavHidden = h.joinToString(",")
+        bump()
+    }
+
+    // ---- górny pasek pulpitu (pigułki stanu i skrótów) ----
+
+    const val BAR_NET = "net"; const val BAR_BT = "bt"; const val BAR_RAM = "ram"; const val BAR_POWER = "power"; const val BAR_EDIT = "edit"
+    const val BAR_WEATHER = "weather"; const val BAR_UPDATE = "update"; const val BAR_SETTINGS = "settings"; const val BAR_SEARCH = "search"
+    const val BAR_GUIDE = "guide"; const val BAR_REMINDERS = "reminders"; const val BAR_APPS = "apps"; const val BAR_DISK = "disk"; const val BAR_SCORES = "scores"
+    val BAR_ITEMS = listOf(BAR_NET to "Sieć", BAR_BT to "Bluetooth", BAR_RAM to "Pamięć RAM (zwalnianie)", BAR_POWER to "Zasilanie", BAR_EDIT to "Edytuj pulpit",
+        BAR_WEATHER to "Pogoda", BAR_UPDATE to "Aktualizacja aplikacji", BAR_SETTINGS to "Ustawienia", BAR_SEARCH to "Szukaj", BAR_GUIDE to "Program TV",
+        BAR_REMINDERS to "Przypomnienia", BAR_APPS to "Wszystkie aplikacje", BAR_DISK to "Pamięć urządzenia", BAR_SCORES to "Wyniki na żywo")
+    val BAR_DEFAULT = listOf(BAR_NET, BAR_BT, BAR_RAM, BAR_POWER, BAR_EDIT)
+    const val BAR_MAX = 9
+    val BAR_LOOKS = listOf("Ikona i podpis", "Same ikony", "Duże pigułki")
+    fun barLabel(id: String) = BAR_ITEMS.firstOrNull { it.first == id }?.second ?: id
+
+    /** Pigułki górnego paska w kolejności; „Edytuj pulpit” jest zawsze (inaczej nie dałoby się wrócić do edycji z pilota). */
+    fun bar(): List<String> {
+        val known = BAR_ITEMS.map { it.first }
+        val saved = runCatching { Prefs.startBar }.getOrDefault("").split(',').map { it.trim() }.filter { it in known }.distinct()
+        val l = if (saved.isEmpty()) BAR_DEFAULT else saved
+        return (if (BAR_EDIT in l) l else l + BAR_EDIT).take(BAR_MAX)
+    }
+    fun setBar(l: List<String>) { Prefs.startBar = l.distinct().joinToString(","); bump() }
+    fun moveBar(id: String, delta: Int): Boolean {
+        val l = bar().toMutableList()
+        val i = l.indexOf(id); if (i < 0) return false
+        val j = (i + delta).coerceIn(0, l.size - 1); if (j == i) return false
+        l.add(j, l.removeAt(i)); setBar(l); return true
+    }
+    fun removeBar(id: String) { if (id != BAR_EDIT) setBar(bar() - id) }
+    var barLook: Int get() = runCatching { Prefs.startBarLook }.getOrDefault(0).coerceIn(0, BAR_LOOKS.size - 1); set(v) { Prefs.startBarLook = v; bump() }
+    var barClock: Boolean get() = runCatching { Prefs.startBarClock }.getOrDefault(true); set(v) { Prefs.startBarClock = v; bump() }
+
+    // ---- kopia konfiguracji (Backup JSON) ----
+
+    const val EXPORT_FORMAT = "d-iptv-start"; const val EXPORT_VERSION = 1; const val EXPORT_FILE = "d-iptv-pulpit.json"
+    const val TITLE_MAX = 40
+
+    /** Cała konfiguracja pulpitu: sekcje (ze stylem, elementami, widocznością), przypięte aplikacje, pasek nawigacji. */
+    fun exportJson(): String = JSONObject().put("format", EXPORT_FORMAT).put("v", EXPORT_VERSION)
+        .put("sections", JSONArray().apply { sections().forEach { put(sectionJson(it)) } })
+        .put("pinned", JSONArray(pinned())).put("nav", JSONArray(navOrder())).put("navHidden", JSONArray(navHidden().toList()))
+        .put("bar", JSONArray(bar())).put("barLook", barLook).put("barClock", barClock).toString(2)
+
+    /** Wczytanie kopii; false – tekst nie jest kopią pulpitu (nic nie zmienione). Nieznane rodzaje sekcji są pomijane. */
+    fun importJson(text: String): Boolean {
+        val o = runCatching { JSONObject(text.trim()) }.getOrNull() ?: return false
+        if (o.optString("format") != EXPORT_FORMAT) return false
+        val secs = o.optJSONArray("sections")?.let { runCatching { decodeArray(it) }.getOrNull() } ?: return false
+        if (secs.isEmpty()) return false
+        fun strings(key: String) = o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }
+        runCatching {
+            strings("pinned")?.let { Prefs.startPinned = it.distinct() }
+            strings("nav")?.let { Prefs.startNavOrder = it.filter { t -> t in TABS }.joinToString(",") }
+            strings("navHidden")?.let { Prefs.startNavHidden = it.filter { t -> t in TABS && t != TAB_HOME }.joinToString(",") }
+            strings("bar")?.let { Prefs.startBar = it.joinToString(",") }
+            if (o.has("barLook")) Prefs.startBarLook = o.optInt("barLook"); if (o.has("barClock")) Prefs.startBarClock = o.optBoolean("barClock", true)
+        }
+        store(secs)
+        return true
+    }
+
+    fun resetForTest() { synchronized(this) { cache = null }; bump() }
+}

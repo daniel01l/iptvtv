@@ -1,0 +1,58 @@
+package pl.iptv.tv
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.Intent
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
+import pl.iptv.tv.data.Prefs
+import pl.iptv.tv.ui.LauncherOverride
+
+/**
+ * (Po 7.40) Usługa ułatwień dostępu opcji „Zastąp bieżący launcher”: przechwytuje klawisz HOME i wykrywa okno fabrycznego
+ * ekranu głównego – w obu przypadkach otwiera pulpit aplikacji ([LauncherOverride]). Nie czyta treści okien
+ * (`canRetrieveWindowContent` = false). Przy wyłączonym przełączniku w Ustawieniach nie nasłuchuje niczego ([applyState]).
+ */
+class LauncherOverrideAccessibilityService : AccessibilityService() {
+    companion object {
+        @Volatile var instance: LauncherOverrideAccessibilityService? = null
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        runCatching { Prefs.init(this) }
+        applyState()
+        runCatching { pl.iptv.tv.ui.X25Theme.refreshLauncher(this) }
+    }
+
+    /** Nasłuch okien i filtr klawiszy tylko przy włączonej opcji – wyłączona nie kosztuje nic (klawisze nie przechodzą przez usługę). */
+    fun applyState() {
+        runCatching {
+            val info = serviceInfo ?: return
+            val on = LauncherOverride.wanted()
+            info.eventTypes = if (on) AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED else 0
+            info.flags = if (on) info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+            else info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
+            serviceInfo = info
+        }
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        runCatching { LauncherOverride.onWindow(this, event.packageName?.toString(), event.className?.toString()) }
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean =
+        runCatching { LauncherOverride.onKey(this, event) }.getOrDefault(false)
+
+    override fun onInterrupt() {}
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        instance = null
+        runCatching { pl.iptv.tv.ui.X25Theme.refreshLauncher(this) }
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() { instance = null; super.onDestroy() }
+}

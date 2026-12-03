@@ -1347,6 +1347,19 @@ class SettingsActivity : BaseActivity() {
             "ekran główny Nowoczesny (telewizja, STube, Stremio, aplikacje z urządzenia). " +
             "Wszystkie aplikacje i ustawienia systemu – w bibliotece aplikacji (kafelek „Aplikacje”, MENU → Wszystkie aplikacje).")
         if (launcherOn) row("▦ Aplikacje systemu") { SystemTools.showApps(this) }
+        // (Po 7.40) „Zastąp bieżący launcher”: HOME → pulpit przez usługę ułatwień dostępu (bez adb); tylko wydanie pełne
+        if (pl.iptv.tv.BuildConfig.FULL_EDITION) {
+            val LO = LauncherOverride
+            toggle(LO.TITLE, { Prefs.launcherOverride }) { on ->
+                LO.setEnabled(this, on)
+                if (on && !LO.serviceEnabled(this)) LO.showSetup(this)
+            }
+            val serviceOn = LO.serviceEnabled(this)
+            row(LO.STATUS_TITLE, if (serviceOn) LO.STATUS_ON else LO.STATUS_NEEDED, key = LO.STATUS_KEY) {
+                if (LO.serviceEnabled(this)) toast(LO.ALREADY_ON) else LO.showSetup(this)
+            }
+            note(LO.NOTE)
+        }
 
         header("Uprawnienia")
         row("🔐 Uprawnienia aplikacji", PermissionWizard.summary(this)) {
@@ -1415,7 +1428,9 @@ class SettingsActivity : BaseActivity() {
     override fun onResume() {
         super.onResume()
         wizard?.onResume()
-        if (wizard?.running != true && tab == 2 && ::container.isInitialized) build(keepFocus = true)
+        // karta systemowa: stan usługi „Zastąp bieżący launcher” po powrocie z systemowych Ułatwień dostępu
+        val systemTab = tab > 9 && tab != YOUTUBE_TAB && tab != STREMIO_TAB
+        if (wizard?.running != true && (tab == 2 || (systemTab && Prefs.launcherOverride)) && ::container.isInitialized) build(keepFocus = true)
     }
 
     /** Pliki w folderach aplikacji nie wymagają uprawnień. */

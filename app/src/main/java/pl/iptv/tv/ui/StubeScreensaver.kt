@@ -50,6 +50,23 @@ object StubeSaver {
     const val DRIFT_ANIM_MS = 4_000L
     const val DRIFT_X_DP = 28; const val DRIFT_Y_DP = 18
     const val TICK_MS = 500L
+    /** (Po 7.40) Odświeżanie samego wersu tekstu / napisu – częściej niż reszty ekranu (wers zmienia się w swoim czasie, nie do 0,5 s później). */
+    const val TEXT_TICK_MS = 100L
+    /** Wyprzedzenie wersu – jak w oknie „Tekst” trybu muzycznego (wers pojawia się tuż przed śpiewem). */
+    const val LYRIC_LEAD_MS = 250L
+    const val SAVER_TILE = "Wygaszacz"
+
+    /**
+     * Czas piosenki (oś tekstu) dla pozycji filmu [videoPos] – ta sama reguła co okno „Tekst” ([YtMusicStage]): wyprzedzenie
+     * [LYRIC_LEAD_MS], ręczne przesunięcie synchronizacji [delayMs] i długość fragmentów pominiętych przed tą pozycją przez
+     * SponsorBlock ([skippedBefore] z [skippedTotal] w całym filmie) – liczona tylko, gdy przybliża długość filmu [durMs] do
+     * długości tekstu [lyricLenSec] (albo któraś jest nieznana).
+     */
+    fun songPos(videoPos: Long, delayMs: Long, skippedBefore: Long, skippedTotal: Long, durMs: Long, lyricLenSec: Double): Long {
+        val len = (lyricLenSec * 1000).toLong()
+        val aware = skippedTotal > 0 && (len <= 0 || durMs <= 0 || Math.abs(durMs - skippedTotal - len) < Math.abs(durMs - len))
+        return videoPos + LYRIC_LEAD_MS - delayMs - (if (aware) skippedBefore else 0)
+    }
     /** Testy (Robolectric): bez pętli klatek i animacji przesunięcia. */
     @Volatile var testMode = false
     const val TAG = "stube_saver"; const val TAG_LYRIC = "stube_saver_lyric"; const val TAG_STYLE = "stube_saver_style"
@@ -385,6 +402,11 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         val thumb: String
         val positionMs: Long
         val durationMs: Long
+        /**
+         * (Po 7.40) Pozycja na osi tekstu piosenki (długość tekstu [lyricLenSec] s): odtwarzacz podaje ją tak samo jak okno „Tekst”
+         * ([StubeSaver.songPos] – bieżące przesunięcie synchronizacji i pominięte fragmenty); domyślnie sama pozycja z wyprzedzeniem.
+         */
+        fun lyricPositionMs(lyricLenSec: Double): Long = positionMs + StubeSaver.LYRIC_LEAD_MS
         /** Muzyka gra (także na odbiorniku Cast – wtedy bez próbek PCM, equalizer z symulacji). */
         val playing: Boolean
         /** (7.40) Napisy bieżącego filmu (WebVTT) – tekst na wygaszaczu, gdy to nie piosenka albo piosenka bez tekstu. */
@@ -417,6 +439,10 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
     private val touch = !Tutorial.isTv(a)
     private var cues: List<StubeSaver.Cue> = emptyList()
     private var delayMs = 0L
+    /** Tekst na ekranie to zsynchronizowany tekst piosenki (oś czasu z [Source.lyricPositionMs]); false – napisy / kwestie testowe. */
+    private var lyricCues = false
+    private var lyricLen = 0.0
+    private val textTick = object : Runnable { override fun run() { refreshText(); postDelayed(this, StubeSaver.TEXT_TICK_MS) } }
     private var boundId: String? = null
     private var job: Job? = null
     private var textJob: Job? = null
@@ -568,23 +594,35 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         val music = src.music; val subs = src.subtitles
         textJob?.cancel()
         textJob = owner.lifecycleScope.launch {
-            var found: List<StubeSaver.Cue> = emptyList(); var delay = 0L
+            var found: List<StubeSaver.Cue> = emptyList(); var delay = 0L; var lyrics = false; var len = 0.0
             if (music) runCatching { YtLyrics.find(title, artist, sec, id) }.getOrNull()?.takeIf { it.isSynced }?.let { r ->
-                found = StubeSaver.fromLyrics(r.synced); delay = YtLyrics.delayFor(id)
+                found = StubeSaver.fromLyrics(r.synced); delay = YtLyrics.delayFor(id); lyrics = true; len = r.duration
             }
             if (found.isEmpty()) StubeSaver.pickSubtitle(subs, runCatching { Prefs.ytSubLang }.getOrDefault(""), pl.iptv.tv.data.StubeLocale.hl)?.let { s ->
                 found = runCatching {
                     val text = pl.iptv.tv.data.StremioApi.subtitleText(s.url)
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { StubeSaver.fromSubtitles(pl.iptv.tv.data.StremioSubs.parse(text), s.auto) }
                 }.getOrDefault(emptyList())
-                delay = 0L
+                delay = 0L; lyrics = false
             }
-            if (boundId == id && StubeSaver.textOn && found.isNotEmpty()) { cues = found; delayMs = delay; layoutNow(); refresh() }
+            if (boundId == id && StubeSaver.textOn && found.isNotEmpty()) { cues = found; delayMs = delay; lyricCues = lyrics; lyricLen = len; layoutNow(); refresh() }
         }
     }
 
     /** Kwestie tekstu podane wprost (testy układu i synchronizacji – bez sieci). */
-    fun showCues(list: List<StubeSaver.Cue>, delay: Long = 0L) { textJob?.cancel(); cues = list; delayMs = delay; layoutNow(); refresh() }
+    fun showCues(list: List<StubeSaver.Cue>, delay: Long = 0L, lyrics: Boolean = false, lyricLenSec: Double = 0.0) {
+        textJob?.cancel(); cues = list; delayMs = delay; lyricCues = lyrics; lyricLen = lyricLenSec; layoutNow(); refresh()
+    }
+
+    /** Pozycja na osi bieżącego tekstu: piosenka – jak w oknie „Tekst” (źródło), napisy – pozycja filmu. */
+    fun textPosition(): Long = if (lyricCues) src.lyricPositionMs(lyricLen) else src.positionMs - delayMs
+
+    /** Sam wers / napis (co [StubeSaver.TEXT_TICK_MS]) – zmiana widoku tylko przy innej treści. */
+    fun refreshText() {
+        val line = if (StubeSaver.textOn && cues.isNotEmpty()) StubeSaver.cueAt(cues, textPosition()) else null
+        if (line != null) { if (lyricTv.text.toString() != line) lyricTv.text = line; if (lyricTv.visibility != View.VISIBLE) lyricTv.visibility = View.VISIBLE }
+        else if (lyricTv.visibility != View.INVISIBLE && lyricTv.visibility != View.GONE) lyricTv.visibility = View.INVISIBLE
+    }
 
     private fun squareOf(bm: Bitmap): Bitmap {
         val s = minOf(bm.width, bm.height)
@@ -612,9 +650,7 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         if (artistChanged) artistTv.visibility = artistVis
         progress.fraction = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f; progress.invalidate()
         if (timeTv.text.toString() != time) timeTv.text = time
-        val line = if (StubeSaver.textOn) StubeSaver.cueAt(cues, pos - delayMs) else null
-        if (line != null) { if (lyricTv.text.toString() != line) lyricTv.text = line; if (lyricTv.visibility != View.VISIBLE) lyricTv.visibility = View.VISIBLE }
-        else if (lyricTv.visibility != View.INVISIBLE && lyricTv.visibility != View.GONE) lyricTv.visibility = View.INVISIBLE
+        refreshText()
         val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
         if (clockTv.text.toString() != clock) clockTv.text = clock
         val up = android.os.SystemClock.uptimeMillis() - shownAt
@@ -640,11 +676,12 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         super.onAttachedToWindow()
         StubeAudioSpectrumAnalyzer.active = true
         removeCallbacks(tick); postDelayed(tick, StubeSaver.TICK_MS)
+        removeCallbacks(textTick); postDelayed(textTick, StubeSaver.TEXT_TICK_MS)
     }
 
     override fun onDetachedFromWindow() {
         StubeAudioSpectrumAnalyzer.active = false
-        removeCallbacks(tick); job?.cancel(); textJob?.cancel()
+        removeCallbacks(tick); removeCallbacks(textTick); job?.cancel(); textJob?.cancel()
         super.onDetachedFromWindow()
     }
 

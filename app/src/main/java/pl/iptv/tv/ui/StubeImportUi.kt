@@ -33,6 +33,8 @@ object StubeImportUi {
 
     private enum class Step { INPUT, LOADING, PREVIEW, ERROR }
     const val SAVE_LINK = "＋ Zapisz ten link w „Moje linki”"
+    /** (Po 7.40) Prywatna playlista: przycisk połączenia konta (YouTube – sesja, Spotify – logowanie) i ponowne sprawdzenie. */
+    const val CONNECT_ACCOUNT = "Połącz konto"
 
     fun show(a: AppCompatActivity, initial: String? = null): AlertDialog {
         current?.let { runCatching { it.dismiss() } }
@@ -43,7 +45,7 @@ object StubeImportUi {
         val d0 = a.resources.displayMetrics.density
         fun px(v: Int) = (v * d0).toInt()
 
-        val intro = TextView(a).apply { tag = "text2"; textSize = 16f; text = "Wklej link do playlisty (YouTube lub Spotify) albo listę „Wykonawca – Tytuł”:" }
+        val intro = TextView(a).apply { tag = "text2"; textSize = 16f; text = "Wklej link do playlisty (YouTube lub Spotify – także prywatnej, po połączeniu konta) albo listę „Wykonawca – Tytuł”:" }
         val input = EditText(a).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_VARIATION_URI
             minLines = 2; maxLines = 4; textSize = 16f; hint = "https://…"; contentDescription = "Link do playlisty"
@@ -105,7 +107,10 @@ object StubeImportUi {
             preview = p
             if (!p.ok) {
                 status.text = "✖ ${p.error ?: "Brak utworów"}"; status.setTextColor(0xFFFF6B6B.toInt()); details.text = ""
-                setStep(Step.ERROR); btn(AlertDialog.BUTTON_POSITIVE)?.requestFocus(); return
+                setStep(Step.ERROR)
+                if (p.needAccount.isNotEmpty()) { btn(AlertDialog.BUTTON_NEUTRAL)?.text = CONNECT_ACCOUNT; btn(AlertDialog.BUTTON_NEUTRAL)?.requestFocus() }
+                else btn(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
+                return
             }
             status.setTextColor(Ui.text)
             status.text = "✔ „${p.name}” – dopasowano ${p.videos.size} " + (if (p.missed.isEmpty()) "utworów" else "z ${p.videos.size + p.missed.size} utworów (pominięto ${p.missed.size})")
@@ -151,6 +156,15 @@ object StubeImportUi {
             when (step) {
                 Step.PREVIEW -> commit(false)
                 Step.LOADING -> { job?.cancel(); setStep(Step.INPUT) }
+                Step.ERROR -> {
+                    val need = preview?.needAccount.orEmpty()
+                    val again = { ok: Boolean -> if (ok && current === d) check(input.text.toString()) }
+                    when (need) {
+                        StubeImport.KIND_SPOTIFY -> SpotifyAccountUi.connect(a, again)
+                        StubeImport.KIND_YT -> YtSessionUi.connect(a, again)
+                        else -> clipboard(a)?.let { input.setText(it); input.setSelection(it.length); check(it) } ?: run { status.text = "Schowek jest pusty"; status.visibility = View.VISIBLE }
+                    }
+                }
                 else -> clipboard(a)?.let { input.setText(it); input.setSelection(it.length); check(it) } ?: run { status.text = "Schowek jest pusty"; status.visibility = View.VISIBLE }
             }
         }

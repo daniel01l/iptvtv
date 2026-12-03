@@ -42,12 +42,16 @@ object LiveBuffer {
  * ≤ [LiveBuffer.LOW_REBUFFER_MS]) podnosi próg wznowienia po przycięciu o [LiveBuffer.BOOST_MS] – odtwarzanie wznawia się
  * z większym zapasem zamiast co chwilę stawać albo kończyć się błędem. Ładowanie bez zmian (Default ładuje do maksimum).
  */
-class AdaptiveLiveLoadControl(private val delegate: DefaultLoadControl, val baseRebufferMs: Int, initialBoostMs: Int = 0) : LoadControl {
+class AdaptiveLiveLoadControl(private val delegate: DefaultLoadControl, val baseRebufferMs: Int, initialBoostMs: Int = 0,
+    /** Limit pamięci bufora przy dalszym ładowaniu archiwum (bajty). */
+    private val archiveBytes: Int = Int.MAX_VALUE) : LoadControl {
     companion object {
         const val ARCHIVE_START_MS = 2_500
         const val ARCHIVE_REBUFFER_MS = 5_000
         /** Bufor nie rośnie przez ten czas – start mimo mniejszego zapasu (koniec materiału, wolny serwer). */
         const val ARCHIVE_WAIT_MS = 4_000L
+        /** (Po 7.40) Archiwum ładuje do tego zapasu także przy małym buforze kanałów na żywo (3,5–10 s). */
+        const val ARCHIVE_MAX_BUFFER_MS = 30_000
     }
     @Volatile var boostMs = initialBoostMs; private set
     /** (7.37) Odtwarzane jest archiwum (catch-up) – progi [ARCHIVE_START_MS] / [ARCHIVE_REBUFFER_MS] zamiast progów kanału na żywo. */
@@ -104,7 +108,11 @@ class AdaptiveLiveLoadControl(private val delegate: DefaultLoadControl, val base
     override fun getAllocator(): Allocator = delegate.allocator
     override fun getBackBufferDurationUs(playerId: PlayerId): Long = delegate.getBackBufferDurationUs(playerId)
     override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean = delegate.retainBackBufferFromKeyframe(playerId)
-    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean = delegate.shouldContinueLoading(parameters)
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+        // wywołanie delegata zawsze (prowadzi własny stan ładowania); archiwum – dalej do [ARCHIVE_MAX_BUFFER_MS] w limicie pamięci
+        val d = delegate.shouldContinueLoading(parameters)
+        return d || (archive && parameters.bufferedDurationUs < ARCHIVE_MAX_BUFFER_MS * 1000L && delegate.allocator.totalBytesAllocated < archiveBytes)
+    }
     override fun shouldContinuePreloading(timeline: androidx.media3.common.Timeline, mediaPeriodId: androidx.media3.exoplayer.source.MediaSource.MediaPeriodId, bufferedDurationUs: Long): Boolean =
         delegate.shouldContinuePreloading(timeline, mediaPeriodId, bufferedDurationUs)
 }

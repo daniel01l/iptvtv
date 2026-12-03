@@ -219,11 +219,11 @@ class V79Test {
         s.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY))
         s.layout(0, 0, 960, 540); idle()
         waitFor { s.focusedListPos() == 0 }
-        // ▼▼▼ → czwarta pozycja; ◄ → ostatnia ikona (opcje); ► → z powrotem czwarta
+        // ▼▼▼ → czwarta pozycja; ◄ → ostatnia ikona (wygaszacz); ► → z powrotem czwarta
         repeat(3) { key(a, android.view.KeyEvent.KEYCODE_DPAD_DOWN) }
         waitFor { s.focusedListPos() == 3 }
         key(a, android.view.KeyEvent.KEYCODE_DPAD_LEFT)
-        assertSame(s.optionsBtn, s.findFocus())
+        assertSame(s.saverBtn, s.findFocus())
         key(a, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
         waitFor { s.focusedListPos() == 3 }
         // ▲ do pierwszej, ▲ – zakładka
@@ -239,7 +239,7 @@ class V79Test {
         repeat(3) { key(a, android.view.KeyEvent.KEYCODE_DPAD_DOWN) }
         assertSame(inText, s.findFocus())
         key(a, android.view.KeyEvent.KEYCODE_DPAD_LEFT)
-        assertSame(s.optionsBtn, s.findFocus())
+        assertSame(s.saverBtn, s.findFocus())
         // (7.14) z ikon wraca na kafelek „Tekst”, dopiero ▼ wchodzi w okno tekstu
         key(a, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
         assertSame(s.lyricsTab, s.findFocus())

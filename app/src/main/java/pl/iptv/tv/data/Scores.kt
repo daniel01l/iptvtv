@@ -1,6 +1,7 @@
 package pl.iptv.tv.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
@@ -79,7 +80,7 @@ object Scores {
         val shownScore get() = if (Prefs.scoreHideResults && state != State.PRE) "?:?" else score
     }
 
-    private fun get(url: String, headers: Map<String, String> = emptyMap()): String {
+    internal fun get(url: String, headers: Map<String, String> = emptyMap()): String {
         val rb = Request.Builder().url(url); headers.forEach { (k, v) -> rb.header(k, v) }
         return Repository.http.newCall(rb.build()).execute().use { r -> if (!r.isSuccessful) error("HTTP ${r.code}"); r.body!!.string() }
     }
@@ -110,9 +111,9 @@ object Scores {
     }
 
     /** Sezon europejski: od lipca nowy (np. listopad 2026 -> 2026). */
-    private fun currentSeason(): Int { val c = java.util.Calendar.getInstance(); return c.get(1) - if (c.get(2) < 6) 1 else 0 }
-    private fun afHeaders() = mapOf("x-apisports-key" to Prefs.apiFootballKey)
-    private fun afError(o: JSONObject) {
+    internal fun currentSeason(): Int { val c = java.util.Calendar.getInstance(); return c.get(1) - if (c.get(2) < 6) 1 else 0 }
+    internal fun afHeaders() = mapOf("x-apisports-key" to Prefs.apiFootballKey)
+    internal fun afError(o: JSONObject) {
         val e = o.opt("errors")
         val msg = when (e) { is JSONObject -> e.keys().asSequence().map { e.optString(it) }.joinToString("; "); is JSONArray -> if (e.length() > 0) e.toString() else ""; else -> "" }
         if (msg.isNotBlank()) error("API-Football: $msg")
@@ -184,40 +185,47 @@ object Scores {
     fun setLastForTest(ms: List<Match>, at: Long = System.currentTimeMillis()) { last = ms; lastAt = at; liveByChannel = buildLive(ms); liveBuiltAt = at }
     fun clearGoalsForTest() = synchronized(goalQueue) { goalQueue.clear(); announced.clear() }
 
-    private fun day(offset: Int = 0) = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(System.currentTimeMillis() + offset * 86_400_000L))
+    internal fun day(offset: Int = 0) = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(System.currentTimeMillis() + offset * 86_400_000L))
 
-    fun fetchEspn(l: League): List<Match> {
-        val o = JSONObject(get("$espnBase/${l.espn}/scoreboard?dates=${day()}"))
+    fun fetchEspn(l: League, date: String = day()): List<Match> = espnEvents(JSONObject(get("$espnBase/${l.espn}/scoreboard?dates=$date")), l)
+
+    /** Wydarzenia ESPN (tablica wyników dnia i terminarz drużyny mają ten sam kształt z drobnymi różnicami); błędne pozycje pomijane. */
+    internal fun espnEvents(o: JSONObject, l: League): List<Match> {
         val ev = o.optJSONArray("events") ?: return emptyList()
-        return (0 until ev.length()).mapNotNull { i ->
-            val e = ev.getJSONObject(i)
-            val comp = e.getJSONArray("competitions").getJSONObject(0)
-            val cs = comp.getJSONArray("competitors")
-            val teams = (0 until cs.length()).map { cs.getJSONObject(it) }
-            val h = teams.firstOrNull { it.optString("homeAway") == "home" } ?: teams.getOrNull(0) ?: return@mapNotNull null
-            val a = teams.firstOrNull { it.optString("homeAway") == "away" } ?: teams.getOrNull(1) ?: return@mapNotNull null
-            val st = e.getJSONObject("status"); val type = st.getJSONObject("type")
-            val state = when (type.optString("state")) { "in" -> State.LIVE; "post" -> State.POST; else -> State.PRE }
-            val names = mapOf(h.getJSONObject("team").getString("id") to h.getJSONObject("team").optString("shortDisplayName", h.getJSONObject("team").optString("displayName")),
-                a.getJSONObject("team").getString("id") to a.getJSONObject("team").optString("shortDisplayName", a.getJSONObject("team").optString("displayName")))
-            val det = comp.optJSONArray("details")
-            val events = if (det == null) emptyList() else (0 until det.length()).mapNotNull { k ->
-                val d = det.getJSONObject(k)
-                val kind = when { d.optBoolean("scoringPlay") -> if (d.optBoolean("ownGoal")) "⚽ (sam.)" else if (d.optBoolean("penaltyKick")) "⚽ (k.)" else "⚽"
-                    d.optBoolean("redCard") -> "🟥"; d.optBoolean("yellowCard") -> "🟨"; else -> return@mapNotNull null }
-                val who = d.optJSONArray("athletesInvolved")?.optJSONObject(0)?.optString("displayName").orEmpty()
-                "${d.optJSONObject("clock")?.optString("displayValue").orEmpty()} $kind $who (${names[d.optJSONObject("team")?.optString("id")].orEmpty()})".trim()
-            }
-            Match(e.getString("id"), l.id, l.name,
-                h.getJSONObject("team").optString("shortDisplayName", h.getJSONObject("team").optString("displayName")),
-                a.getJSONObject("team").optString("shortDisplayName", a.getJSONObject("team").optString("displayName")),
-                h.getJSONObject("team").getString("id"), a.getJSONObject("team").getString("id"),
-                h.optString("score").toIntOrNull(), a.optString("score").toIntOrNull(), state,
-                when (state) { State.LIVE -> type.optString("shortDetail").ifBlank { st.optString("displayClock") }; State.POST -> "KONIEC"; else -> "" },
-                isoTime(e.optString("date")), events,
-                h.getJSONObject("team").optString("logo"), a.getJSONObject("team").optString("logo"),
-                homeFull = h.getJSONObject("team").optString("displayName"), awayFull = a.getJSONObject("team").optString("displayName"))
+        return (0 until ev.length()).mapNotNull { i -> runCatching { espnEvent(ev.getJSONObject(i), l) }.getOrNull() }
+    }
+
+    private fun espnEvent(e: JSONObject, l: League): Match? {
+        val comp = e.getJSONArray("competitions").getJSONObject(0)
+        val cs = comp.getJSONArray("competitors")
+        val teams = (0 until cs.length()).map { cs.getJSONObject(it) }
+        val h = teams.firstOrNull { it.optString("homeAway") == "home" } ?: teams.getOrNull(0) ?: return null
+        val a = teams.firstOrNull { it.optString("homeAway") == "away" } ?: teams.getOrNull(1) ?: return null
+        // terminarz drużyny: stan meczu w „competitions”, wynik jako obiekt, logo w tablicy „logos”
+        val st = e.optJSONObject("status") ?: comp.optJSONObject("status") ?: return null
+        val type = st.getJSONObject("type")
+        val state = when (type.optString("state")) { "in" -> State.LIVE; "post" -> State.POST; else -> State.PRE }
+        fun short(c: JSONObject) = c.getJSONObject("team").let { t -> t.optString("shortDisplayName").ifBlank { t.optString("displayName") } }
+        fun logo(c: JSONObject) = c.getJSONObject("team").let { t -> t.optString("logo").ifBlank { t.optJSONArray("logos")?.optJSONObject(0)?.optString("href").orEmpty() } }
+        fun score(c: JSONObject): Int? = when (val v = c.opt("score")) {
+            is JSONObject -> v.optString("displayValue").toIntOrNull() ?: v.optDouble("value").takeIf { !it.isNaN() }?.toInt()
+            else -> c.optString("score").toIntOrNull()
         }
+        val names = mapOf(h.getJSONObject("team").getString("id") to short(h), a.getJSONObject("team").getString("id") to short(a))
+        val det = comp.optJSONArray("details")
+        val events = if (det == null) emptyList() else (0 until det.length()).mapNotNull { k ->
+            val d = det.getJSONObject(k)
+            val kind = when { d.optBoolean("scoringPlay") -> if (d.optBoolean("ownGoal")) "⚽ (sam.)" else if (d.optBoolean("penaltyKick")) "⚽ (k.)" else "⚽"
+                d.optBoolean("redCard") -> "🟥"; d.optBoolean("yellowCard") -> "🟨"; else -> return@mapNotNull null }
+            val who = d.optJSONArray("athletesInvolved")?.optJSONObject(0)?.optString("displayName").orEmpty()
+            "${d.optJSONObject("clock")?.optString("displayValue").orEmpty()} $kind $who (${names[d.optJSONObject("team")?.optString("id")].orEmpty()})".trim()
+        }
+        return Match(e.getString("id"), l.id, l.name, short(h), short(a),
+            h.getJSONObject("team").getString("id"), a.getJSONObject("team").getString("id"),
+            score(h), score(a), state,
+            when (state) { State.LIVE -> type.optString("shortDetail").ifBlank { st.optString("displayClock") }; State.POST -> "KONIEC"; else -> "" },
+            isoTime(e.optString("date")), events, logo(h), logo(a),
+            homeFull = h.getJSONObject("team").optString("displayName"), awayFull = a.getJSONObject("team").optString("displayName"))
     }
 
     /** Dart (TheSportsDB): wyniki ostatniego dnia turnieju (od finału) i najbliższy turniej. */
@@ -256,7 +264,11 @@ object Scores {
     private fun fetchAf(leagues: List<League>): List<Match> {
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val o = JSONObject(get("$afBase/fixtures?date=$date&timezone=${TimeZone.getDefault().id}", afHeaders())); afError(o)
-        val ids = leagues.associateBy { it.af }
+        return afFixtures(o, leagues.associateBy { it.af })
+    }
+
+    /** Mecze z odpowiedzi API-Football (`/fixtures`) – tylko ligi z [ids]. */
+    internal fun afFixtures(o: JSONObject, ids: Map<Int, League>): List<Match> {
         val a = o.getJSONArray("response")
         return (0 until a.length()).mapNotNull { i ->
             val r = a.getJSONObject(i)
@@ -302,7 +314,9 @@ object Scores {
             .distinct().mapNotNull { Repository.byKey(it) }.filter { !it.hidden }
 
     private fun fold(x: String): String = java.text.Normalizer.normalize(x.lowercase(Locale.ROOT).replace('ł', 'l'), java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "").replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+        .replace(RE_MARKS, "").replace(RE_OTHER, " ").replace(RE_SPACES, " ").trim()
+    // wyrażenia raz (dawniej trzy nowe Regex przy każdym wywołaniu – tysiące kanałów × mecze)
+    private val RE_MARKS = Regex("\\p{M}+"); private val RE_OTHER = Regex("[^a-z0-9 ]"); private val RE_SPACES = Regex("\\s+")
 
     // słowa wspólne dla wielu drużyn – nie rozpoznają drużyny (np. „United”: Leeds, Newcastle, Manchester)
     private val GENERIC = setOf("club", "football", "futbol", "calcio", "sport", "sports", "team", "the", "and", "fc", "cf", "sc", "ac", "afc", "ssc",
@@ -364,8 +378,10 @@ object Scores {
     fun buildLive(ms: List<Match>): Map<String, String> {
         val out = HashMap<String, String>()
         liveHidden = Prefs.scoreHideResults
+        // (Po 7.40) audycje wszystkich kanałów czytane raz na przeliczenie, nie raz na każdy mecz na żywo
+        val airs by lazy(LazyThreadSafetyMode.NONE) { airings(System.currentTimeMillis()) }
         for (m in ms) if (m.state == State.LIVE) {
-            val chs = broadcasts(m).filter { it.sure }.map { it.channel } + assignedFor(m)
+            val chs = (if (matchable(m)) match(m, airs) else emptyList()).filter { it.sure }.map { it.channel } + assignedFor(m)
             // bez spoilerów: same drużyny i minuta
             val label = if (liveHidden) "⚽ ${m.home} – ${m.away}  ${m.clock}" else "⚽ ${m.home} ${m.score} ${m.away}  ${m.clock}"
             chs.forEach { ch -> out.putIfAbsent(ch.key, label) }
@@ -381,9 +397,32 @@ object Scores {
         if (!Prefs.scoresEnabled) return null
         val now = System.currentTimeMillis()
         if (liveHidden != Prefs.scoreHideResults || (liveByChannel.isEmpty() && now - liveBuiltAt > 60_000 && last.any { it.state == State.LIVE })) {
-            liveBuiltAt = now; liveByChannel = buildLive(last)
+            liveBuiltAt = now; rebuildLive()
         }
         return liveByChannel[ch.key]
+    }
+
+    /**
+     * (Po 7.40) Przeliczenie mapy poza głównym wątkiem: [liveFor] wołają wiersze list kanałów przy rysowaniu – dawniej przy wielu
+     * meczach na żywo (np. tuż po dodaniu ligi) przeszukanie programu wszystkich kanałów dla każdego meczu blokowało interfejs na
+     * sekundy (zawieszenie, strażnik obrazu zatrzymywał Live TV). Jedno przeliczenie naraz; do jego końca – dotychczasowa mapa.
+     */
+    private val liveScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
+    private val rebuilding = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Testy: wymuszone przeliczanie w tle (null – w Robolectric od razu). */
+    @Volatile var asyncForTest: Boolean? = null
+    /** Liczba przeliczeń w tle / wywołanie po zakończeniu (testy). */
+    @Volatile var backgroundRebuilds = 0; private set
+    @Volatile var onLiveRebuilt: (() -> Unit)? = null
+    private fun rebuildLive() {
+        if (!(asyncForTest ?: (android.os.Build.FINGERPRINT != "robolectric"))) { liveByChannel = buildLive(last); return }
+        liveHidden = Prefs.scoreHideResults      // od razu – kolejne wiersze nie zlecają przeliczenia ponownie
+        if (!rebuilding.compareAndSet(false, true)) return
+        liveScope.launch {
+            try { liveByChannel = buildLive(last); liveBuiltAt = System.currentTimeMillis(); backgroundRebuilds++ }
+            catch (_: Throwable) {} finally { rebuilding.set(false) }
+            onLiveRebuilt?.invoke()
+        }
     }
 
     /** Mecz na żywo w audycji (przewodnik EPG): wynik przy programie, który właśnie trwa na kanale z meczem. */
@@ -397,19 +436,37 @@ object Scores {
     data class Broadcast(val channel: Channel, val programme: Programme, val sure: Boolean)
 
     fun broadcasts(m: Match, now: Long = System.currentTimeMillis()): List<Broadcast> {
-        if (m.league.startsWith("tsdb:")) return emptyList()
+        if (!matchable(m)) return emptyList()
+        // przed meczem: audycja w czasie rozpoczęcia; w trakcie / po: teraz
+        return match(m, airings(if (m.state == State.PRE && m.start > 0) m.start else now))
+    }
+
+    private fun matchable(m: Match) = !m.league.startsWith("tsdb:")
+
+    /** Audycja kanału w chwili t (albo zaczynająca się w ciągu 30 min) z tekstem gotowym do dopasowania drużyn. */
+    private class Airing(val channel: Channel, val programme: Programme, val text: String)
+    /** Liczba odczytów programu wszystkich kanałów (testy). */
+    @Volatile var airingScans = 0; private set
+    private fun airings(t: Long): List<Airing> {
+        airingScans++
+        val out = ArrayList<Airing>()
+        for (ch in Repository.channels) {
+            // wyszukiwanie binarne (dawniej cała ramówka kanału od początku)
+            val p = Repository.programmesIn(ch, t, t + 30 * 60_000 + 1).firstOrNull() ?: continue
+            out += Airing(ch, p, " " + fold(p.title + " " + p.subTitle + " " + p.category + " " + p.desc.take(400)) + " ")
+        }
+        return out
+    }
+
+    private fun match(m: Match, airs: List<Airing>): List<Broadcast> {
         val hk = teamKeys(m.home, m.homeFull); val ak = teamKeys(m.away, m.awayFull)
         if (hk.isEmpty() && ak.isEmpty()) return emptyList()
-        // przed meczem: audycja w czasie rozpoczęcia; w trakcie / po: teraz
-        val t = if (m.state == State.PRE && m.start > 0) m.start else now
         val out = ArrayList<Broadcast>()
-        for (ch in Repository.channels) {
-            val p = Repository.programmes(ch).firstOrNull { it.start <= t + 30 * 60_000 && it.end > t } ?: continue
-            val text = " " + fold(p.title + " " + p.subTitle + " " + p.category + " " + p.desc.take(400)) + " "
-            val h = hk.any { hit(text, it) }; val a = ak.any { hit(text, it) }
+        for (x in airs) {
+            val h = hk.any { hit(x.text, it) }; val a = ak.any { hit(x.text, it) }
             when {
-                h && a -> out += Broadcast(ch, p, true)
-                (h || a) && SPORT.containsMatchIn(text) -> out += Broadcast(ch, p, false)
+                h && a -> out += Broadcast(x.channel, x.programme, true)
+                (h || a) && SPORT.containsMatchIn(x.text) -> out += Broadcast(x.channel, x.programme, false)
             }
         }
         // pewne dopasowania najpierw, wśród nich polskie stacje przed zagranicznymi

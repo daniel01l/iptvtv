@@ -69,6 +69,8 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         fun share() {}
         // (v2) plakat / teledysk w karcie (Prefs.ytStagePoster zmieniony), wyszukiwanie i dodawanie do kolejki
         fun posterChanged() {}
+        /** (Po 7.40) Ikona wygaszacza: equalizer z tekstem od razu. */
+        fun screensaver() {}
         suspend fun search(q: String): List<pl.iptv.tv.data.YtVideo> = emptyList()
         fun addToQueue(v: pl.iptv.tv.data.YtVideo, next: Boolean) {}
     }
@@ -102,7 +104,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
     private val back = ImageView(c).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
     private val tintView = View(c)
     val playBtn: TextView; val prevBtn: TextView; val nextBtn: TextView; val shuffleBtn: TextView; val repeatBtn: TextView
-    val videoBtn: TextView; val optionsBtn: TextView
+    val videoBtn: TextView; val optionsBtn: TextView; val saverBtn: TextView
     val queueTab: TextView; val lyricsTab: TextView
     private val list = RecyclerView(c)
     private val lyricsScroll = ScrollView(c)
@@ -228,6 +230,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         repeatBtn = round(PlayerIcon.REPEAT, "Powtarzanie", 44) { val on = host.repeat(); repeatBtn.isSelected = on; setIcon(repeatBtn, if (on) PlayerIcon.REPEAT_ONE else PlayerIcon.REPEAT); tintToggle(repeatBtn) }
         videoBtn = round(PlayerIcon.VIDEO, "Teledysk (wideo)", 44) { host.toVideo() }
         optionsBtn = round(PlayerIcon.CHAPTERS, "Opcje", 44) { host.options() }
+        saverBtn = round(PlayerIcon.SAVER, pl.iptv.tv.ui.StubeSaver.SAVER_TILE, 44) { host.screensaver() }
         // (v2) Nowoczesny v2 – osobny układ (TV / poziomo: wideo + pigułki | panel tekstu; pion: wideo, tekst, kolejka)
         queueTab = pill("Następne w kolejce") { selectTab(TAB_QUEUE) }
         lyricsTab = pill("Tekst") { selectTab(TAB_LYRICS) }
@@ -237,9 +240,9 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
 
     private fun buildClassic(c: Context, bar: LinearLayout, coverSide: Int) {
         val buttons = LinearLayout(c).apply { gravity = Gravity.CENTER; orientation = LinearLayout.HORIZONTAL; clipChildren = false }
-        for (b in if (wide) listOf(shuffleBtn, prevBtn, playBtn, nextBtn, repeatBtn, videoBtn, optionsBtn) else listOf(shuffleBtn, prevBtn, playBtn, nextBtn, repeatBtn)) buttons.addView(b, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(5); marginEnd = dp(5) })
+        for (b in if (wide) listOf(shuffleBtn, prevBtn, playBtn, nextBtn, repeatBtn, videoBtn, optionsBtn, saverBtn) else listOf(shuffleBtn, prevBtn, playBtn, nextBtn, repeatBtn)) buttons.addView(b, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(5); marginEnd = dp(5) })
         val extras = LinearLayout(c).apply { gravity = Gravity.CENTER; orientation = LinearLayout.HORIZONTAL; clipChildren = false }
-        for (b in if (wide) emptyList() else listOf(videoBtn, optionsBtn)) extras.addView(b, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(5); marginEnd = dp(5) })
+        for (b in if (wide) emptyList() else listOf(videoBtn, optionsBtn, saverBtn)) extras.addView(b, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(5); marginEnd = dp(5) })
 
         buttonsRow = buttons; extrasRow = extras
         val left = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; clipChildren = false }
@@ -405,6 +408,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         stack.addView(q, LayoutParams(-1, -1))
         val pills = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false; clipToPadding = false; setPadding(dp(4), dp(4), dp(4), dp(4)) }
         for (b in listOf(videoBtn, optionsBtn, queueTab)) pills.addView(b, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) })
+        v2Round(saverBtn, false); pills.addView(saverBtn, fit(saverBtn, 40).apply { marginEnd = dp(10) })      // wygaszacz – okrągła ikona za pigułkami
         pills.addView(View(c), LinearLayout.LayoutParams(0, 1, 1f))
         for (b in listOf(shuffleBtn, repeatBtn)) pills.addView(b, fit(b, 40).apply { marginStart = dp(8) })
         buttonsRow = pills
@@ -571,6 +575,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         val pills = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; clipChildren = false; clipToPadding = false; setPadding(dp(2), dp(4), dp(2), dp(4)) }
         // (v2, pion) wszystkie przyciski jako okrągłe ikony jednej wielkości – mieszczą się w rzędzie (kolejka nie ucieka poza ekran)
         for (b in listOf(videoBtn, optionsBtn)) { b.contentDescription = b.text; b.text = ""; b.compoundDrawablePadding = 0; v2Round(b, false); pills.addView(b, fit(b, 38).apply { marginEnd = dp(8) }) }
+        v2Round(saverBtn, false); pills.addView(saverBtn, fit(saverBtn, 38).apply { marginEnd = dp(8) })
         for (b in listOf(shuffleBtn, repeatBtn)) pills.addView(b, fit(b, 38).apply { marginEnd = dp(8) })
         extrasRow = pills
         // (v2) kolejka – okrągła ikona w rzędzie przycisków (bez karty „Następne w kolejce” na dole ekranu); lista w miejscu tekstu
@@ -943,7 +948,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
             // (7.16) tryb ręcznej synchronizacji tekstu: ◄ ► przesuwają tekst o 0,25 s (tekst wcześniej / później)
             f === lyricsScroll && syncMode && (left || right) -> return act { nudgeLyrics(if (right) 250 else -250) }
             pos >= 0 -> return when {
-                left && wide -> act { listMemory = pos; optionsBtn.requestFocus() }
+                left && wide -> act { listMemory = pos; saverBtn.requestFocus() }
                 right -> act { removeAt(pos) }
                 left -> true
                 up && pos == 0 -> act { listMemory = 0; currentPill().requestFocus() }
@@ -951,14 +956,14 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
                 else -> act { if (pos < items.size - 1) focusListPos(pos + 1) }
             }
             f === lyricsScroll -> return when {
-                left && wide -> act { optionsBtn.requestFocus() }
+                left && wide -> act { saverBtn.requestFocus() }
                 left || right -> true
                 up && lyricsScroll.scrollY <= 0 -> act { currentPill().requestFocus() }
                 else -> act { holdScrollUntil = android.os.SystemClock.uptimeMillis() + 4000; lyricsScroll.smoothScrollBy(0, (if (up) -1 else 1) * maxOf(dp(80), lyricsScroll.height / 3)) }
             }
             f === queueTab || f === lyricsTab -> return when {
                 left && f === lyricsTab -> act { queueTab.requestFocus() }
-                left -> if (wide) act { optionsBtn.requestFocus() } else true
+                left -> if (wide) act { saverBtn.requestFocus() } else true
                 right -> if (f === queueTab) act { lyricsTab.requestFocus() } else true
                 up -> if (wide) true else act { optionsBtn.requestFocus() }
                 else -> act { descendIntoContent() }
@@ -968,8 +973,8 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         val bottomRow = if (wide) buttonsRow else extrasRow
         val inBottom = bottomRow != null && f.parent === bottomRow
         return when {
-            wide && right && f === optionsBtn -> act { enterContent() }
-            !wide && right && f === optionsBtn -> true
+            wide && right && f === saverBtn -> act { enterContent() }
+            !wide && right && f === saverBtn -> true
             left && f === shuffleBtn && wide -> true
             left && !wide && f === videoBtn -> true
             up && f === timeBar -> true
@@ -1082,7 +1087,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
     private fun updateLyricLine(force: Boolean = false) {
         if (lyricLines.isEmpty()) return
         val vpos = host.player?.currentPosition ?: 0L
-        val pos = vpos + 250 - lyricDelayMs - skipped(vpos)   // lekkie wyprzedzenie – wiersz podświetla się tuż przed śpiewem
+        val pos = vpos + pl.iptv.tv.ui.StubeSaver.LYRIC_LEAD_MS - lyricDelayMs - skipped(vpos)   // lekkie wyprzedzenie – wiersz podświetla się tuż przed śpiewem
         var i = -1
         for (k in lyricTimes.indices) { if (lyricTimes[k] <= pos) i = k else break }
         if (i == lyricIdx && !force) return

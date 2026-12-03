@@ -16,8 +16,11 @@ import pl.iptv.tv.data.StubeLinks
  */
 object StubeLinksUi {
     const val TITLE = "Dodaj link YouTube"
-    const val HINT = "youtube.com/@kanał, playlist?list=PL… albo watch?v=…&list=RD…"
+    const val HINT = "youtube.com/@kanał, playlist?list=PL… (także prywatna) albo watch?v=…&list=RD…"
     const val BAD_LINK = "To nie jest adres kanału, playlisty ani składanki YouTube"
+    const val PRIVATE_TITLE = "Prywatna playlista"
+    const val PRIVATE_TEXT = "Ta lista jest prywatna albo dostępna tylko po zalogowaniu. Połącz konto YouTube, które ma do niej dostęp (właściciel listy albo osoba, której ją udostępniono) – STube wczyta ją przez połączoną sesję."
+    const val PRIVATE_CONNECT = "Połącz konto"
 
     /** Okno dodawania / propozycji na ekranie (jedno naraz). */
     @Volatile var shown = false; private set
@@ -49,8 +52,22 @@ object StubeLinksUi {
         (a as? LifecycleOwner)?.lifecycleScope?.launch {
             runCatching { StubeLinks.add(p) }
                 .onSuccess { l -> toast(a, "✔ Zapisano w „Moje linki”: ${l.title} (${l.kindLabel})"); if (!a.isFinishing) onAdded() }
-                .onFailure { e -> if (e is kotlinx.coroutines.CancellationException) throw e; toast(a, "Nie udało się dodać linku: ${e.message ?: "błąd sieci"}") }
+                .onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    // (Po 7.40) prywatna playlista bez połączonej sesji (albo sesja wygasła): propozycja połączenia konta i ponowienie
+                    val needSession = p.kind != StubeLinks.KIND_CHANNEL && (e as? pl.iptv.tv.data.YtException)?.http == 401
+                    if (needSession && !a.isFinishing) askSession(a, p, onAdded)
+                    else toast(a, "Nie udało się dodać linku: ${e.message ?: "błąd sieci"}")
+                }
         }
+    }
+
+    private fun askSession(a: Activity, p: StubeLinks.Parsed, onAdded: () -> Unit) {
+        shown = true
+        Ui.dialog(a).setTitle(PRIVATE_TITLE).setMessage(PRIVATE_TEXT)
+            .setPositiveButton(PRIVATE_CONNECT) { _, _ -> shown = false; YtSessionUi.connect(a) { ok -> if (ok && !a.isFinishing) store(a, p, onAdded) } }
+            .setNegativeButton("Anuluj") { _, _ -> shown = false }
+            .setOnCancelListener { shown = false }.show()
     }
 
     /** Adres przesłany z telefonu: pytanie o zapis w „Moje linki” (bez okna, gdy to źródło już jest zapisane – tylko informacja). */

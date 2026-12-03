@@ -157,10 +157,21 @@ open class BaseActivity : AppCompatActivity() {
         /** (7.39) Ekran na wierzchu i to, czy wstrzymuje telewizję (STube, Stremio, pulpit) – odtwarzacz Live TV decyduje o grze w tle. */
         @Volatile var topScreen: java.lang.ref.WeakReference<BaseActivity>? = null
         @Volatile var topPausesLiveTv = false
+        /** (Po 7.40) Ekran otwarty z pulpitu – tło motywu zamiast Live TV ([themeBackdropOnly]). */
+        const val EXTRA_THEME_BACKDROP = "theme_backdrop"
     }
 
     /** Ekran aplikacji, przy którym telewizja na żywo nie gra (STube, Stremio) – nie obciąża słabszych urządzeń. */
-    protected open val pausesLiveTv = false
+    protected open val pausesLiveTv: Boolean get() = themeBackdropOnly
+
+    /**
+     * (Po 7.40) Ekran menu otwarty z pulpitu (wyszukiwarka, przypomnienia, Program TV, Edytor, aplikacje…) albo z takiego ekranu:
+     * w tle tło motywu zamiast obrazu kanału – telewizja zostaje wstrzymana jak na pulpicie (dawniej taki ekran wznawiał kanał
+     * i pokazywał go przyciemnionego pod spodem). Znacznik [EXTRA_THEME_BACKDROP] dopisuje [startActivity]; lista kanałów
+     * i odtwarzacze go nie stosują.
+     */
+    val themeBackdropOnly: Boolean
+        get() = !isPlayerScreen && this !is MainActivity && intent?.getBooleanExtra(EXTRA_THEME_BACKDROP, false) == true
 
     /** Wersja zabezpieczona: bez aktywacji każdy ekran ustępuje ekranowi blokady. */
     private fun gateActivation() {
@@ -319,6 +330,9 @@ open class BaseActivity : AppCompatActivity() {
     }
 
     override fun startActivity(intent: Intent?, options: Bundle?) {
+        // (Po 7.40) ekrany tej aplikacji otwierane z pulpitu (i dalej z nich) – bez Live TV w tle
+        if (intent != null && (SettingsActivity.isDashboard(this) || themeBackdropOnly) && intent.component?.packageName == packageName)
+            intent.putExtra(EXTRA_THEME_BACKDROP, true)
         super.startActivity(intent, options); Ui.openTransition(this)
     }
 

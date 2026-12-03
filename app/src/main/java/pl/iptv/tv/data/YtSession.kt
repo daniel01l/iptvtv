@@ -280,6 +280,108 @@ object YtSession {
         }.getOrDefault(emptyList())
     }
 
+    // ---------------- prywatne playlisty (Po 7.40) ----------------
+
+    const val PRIVATE_NEEDS_SESSION = "Lista jest prywatna albo niedostępna – połącz konto YouTube (Sesja), które ma do niej dostęp"
+    const val PRIVATE_NO_ACCESS = "Połączone konto YouTube nie ma dostępu do tej listy (prywatna innego konta albo usunięta)"
+    /** Listy konta dostępne tylko po zalogowaniu: „Do obejrzenia” i „Polubione”. */
+    val ACCOUNT_LISTS = setOf("WL", "LL")
+
+    /** Nazwa playlisty z odpowiedzi `browse` (kilka formatów nagłówka); pusta – nieznana. */
+    fun playlistTitle(json: JSONObject): String {
+        json.optJSONObject("metadata")?.optJSONObject("playlistMetadataRenderer")?.optString("title")?.takeIf { it.isNotBlank() }?.let { return it }
+        val h = json.optJSONObject("header")
+        text(h?.optJSONObject("playlistHeaderRenderer")?.optJSONObject("title")).takeIf { it.isNotBlank() }?.let { return it }
+        h?.optJSONObject("pageHeaderRenderer")?.optString("pageTitle")?.takeIf { it.isNotBlank() }?.let { return it }
+        return json.optJSONObject("microformat")?.optJSONObject("microformatDataRenderer")?.optString("title").orEmpty()
+    }
+
+    /** Token następnej strony listy filmów playlisty – także zagnieżdżony w `commandExecutorCommand` (nowszy format). */
+    fun playlistToken(json: JSONObject): String? {
+        fun inside(n: Any?): String? {
+            when (n) {
+                is JSONArray -> for (i in 0 until n.length()) inside(n.opt(i))?.let { return it }
+                is JSONObject -> {
+                    n.optJSONObject("continuationCommand")?.optString("token")?.takeIf { it.isNotBlank() }?.let { return it }
+                    val it = n.keys(); while (it.hasNext()) inside(n.opt(it.next()))?.let { t -> return t }
+                }
+            }
+            return null
+        }
+        fun walk(n: Any?): String? {
+            when (n) {
+                is JSONArray -> for (i in 0 until n.length()) walk(n.opt(i))?.let { return it }
+                is JSONObject -> {
+                    val it = n.keys()
+                    while (it.hasNext()) { val k = it.next(); val v = n.opt(k); (if (k == "continuationItemRenderer") inside(v) else walk(v))?.let { t -> return t } }
+                }
+            }
+            return null
+        }
+        return walk(json)
+    }
+
+    /** Filmy playlisty w kolejności listy (same pozycje listy – bez propozycji z boku strony). */
+    fun playlistVideos(json: JSONObject): List<YtVideo> {
+        val out = LinkedHashMap<String, YtVideo>()
+        fun walk(n: Any?) {
+            when (n) {
+                is JSONArray -> for (i in 0 until n.length()) walk(n.opt(i))
+                is JSONObject -> {
+                    val it = n.keys()
+                    while (it.hasNext()) {
+                        val k = it.next(); val v = n.opt(k)
+                        if (k == "playlistVideoRenderer" && v is JSONObject) video(v)?.let { x -> out.putIfAbsent(x.id, x) } else walk(v)
+                    }
+                }
+            }
+        }
+        walk(json)
+        return if (out.isNotEmpty()) out.values.toList() else parse(json).videos
+    }
+
+    /**
+     * Playlista [id] czytana jako zalogowane konto (połączona sesja): prywatne listy tego konta, listy udostępnione mu przez
+     * właściciela oraz „Do obejrzenia” (WL) / „Polubione” (LL). Wszystkie strony do [max] filmów. Bez sesji → [SessionExpired];
+     * konto bez dostępu → [YtException] z [PRIVATE_NO_ACCESS].
+     */
+    suspend fun playlist(id: String, max: Int = StubeImport.MAX_ITEMS): Pair<String, List<YtVideo>> = withContext(Dispatchers.IO) {
+        if (!connected) throw SessionExpired(PRIVATE_NEEDS_SESSION)
+        fun call(body: JSONObject): JSONObject {
+            body.put("context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", CLIENT_VERSION)
+                .put("hl", StubeLocale.hl).put("gl", StubeLocale.gl)))
+            val req = Request.Builder().url("$base/youtubei/v1/browse?prettyPrint=false")
+                .header("Cookie", cookie).header("Authorization", authHeader(sapisid))
+                .header("X-Origin", ORIGIN).header("Origin", ORIGIN).header("Referer", "$ORIGIN/")
+                .header("X-Goog-AuthUser", "0").header("X-Youtube-Client-Name", "1").header("X-Youtube-Client-Version", CLIENT_VERSION)
+                .header("User-Agent", USER_AGENT).header("Accept-Language", StubeLocale.acceptLanguage)
+                .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            return try {
+                client.newCall(req).execute().use { r ->
+                    if (r.code == 401 || r.code == 403) { expired = true; throw SessionExpired() }
+                    if (!r.isSuccessful) throw YtException(if (r.code == 404 || r.code == 400) PRIVATE_NO_ACCESS else "YouTube: HTTP ${r.code}", r.code)
+                    JSONObject(r.body?.string().orEmpty())
+                }
+            } catch (e: YtException) { throw e } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { throw YtException("Brak połączenia z YouTube (${e.javaClass.simpleName})") }
+        }
+        val first = call(JSONObject().put("browseId", "VL$id"))
+        if (loggedOut(first)) { expired = true; throw SessionExpired() }
+        expired = false
+        val title = playlistTitle(first)
+        val out = LinkedHashMap<String, YtVideo>()
+        playlistVideos(first).forEach { out.putIfAbsent(it.id, it) }
+        var token = playlistToken(first); var pages = 0
+        while (token != null && out.size < max && pages++ < 40) {
+            val next = runCatching { call(JSONObject().put("continuation", token)) }.getOrNull() ?: break
+            val before = out.size
+            playlistVideos(next).forEach { out.putIfAbsent(it.id, it) }
+            token = playlistToken(next).takeIf { out.size > before }
+        }
+        if (out.isEmpty() && title.isBlank()) throw YtException(PRIVATE_NO_ACCESS, 404)
+        title to out.values.take(max)
+    }
+
     /** „1:02:03” / „12:34” → ISO 8601; inny tekst – pusty. */
     fun clockToIso(s: String): String {
         val m = CLOCK.find(s.trim()) ?: return ""

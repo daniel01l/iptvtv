@@ -101,14 +101,17 @@ class V727ModernV2HomeTest {
         load(LIVE_M3U)
         val a = home()
         assertTrue(ModernV2.active)
-        assertEquals(ModernHomeActivity.HERO_PLAY, a.focusedKey)
+        waitFor { a.focusedKey?.startsWith("r:") == true }
+        assertTrue(a.focusedKey, a.focusedKey!!.startsWith("r:"))      // (Po 7.40) Start = pulpit launchera: pierwsza sekcja
         assertFalse(a.vodTabShown)
         assertFalse(ModernHomeActivity.V2_VOD in a.v2RowIdsNow)
         // ▲ z hero – górny pasek (pierwsza zakładka „Telewizja”), ▼ – z powrotem „Oglądaj”
         key(a, KeyEvent.KEYCODE_DPAD_UP)
-        assertEquals(ModernHomeActivity.TOP_LIVE, a.focusedKey)
+        assertTrue(a.focusedKey, a.focusedKey!!.startsWith("h:"))      // pasek stanu
+        key(a, KeyEvent.KEYCODE_DPAD_UP)
+        assertTrue(a.focusedKey, a.focusedKey!!.startsWith(ModernHomeActivity.TOP_PREFIX))
         key(a, KeyEvent.KEYCODE_DPAD_DOWN)
-        assertEquals(ModernHomeActivity.HERO_PLAY, a.focusedKey)
+        assertTrue(a.focusedKey, a.focusedKey!!.startsWith("h:"))
         // nowa lista z filmami i serialami – pigułka „VOD” i rząd „VOD z Twojej listy” od razu
         load(VOD_M3U)
         waitFor { a.vodTabShown }
@@ -117,8 +120,7 @@ class V727ModernV2HomeTest {
         waitFor { ModernHomeActivity.TOP_VOD in a.attachedKeys }
         assertTrue("pigułka VOD w kompozycji: comps=${a.contentComps}", ModernHomeActivity.TOP_VOD in a.attachedKeys)
         // kursor na „VOD”, lista bez VOD – pigułka znika, kursor przechodzi na „Stremio” (nie ginie)
-        key(a, KeyEvent.KEYCODE_DPAD_UP)
-        repeat(3) { key(a, KeyEvent.KEYCODE_DPAD_RIGHT) }
+        a.requestFocusKey(ModernHomeActivity.TOP_VOD); waitFor { a.focusedKey == ModernHomeActivity.TOP_VOD }
         assertEquals(ModernHomeActivity.TOP_VOD, a.focusedKey)
         load(LIVE_M3U)
         waitFor { !a.vodTabShown && a.focusedKey == ModernHomeActivity.TOP_STREMIO }
@@ -140,13 +142,10 @@ class V727ModernV2HomeTest {
         val slides = a.heroSlideKeys
         assertEquals("sm:tt1", slides.first()); assertTrue(slides.size <= ModernHomeActivity.HERO_SLIDES); assertTrue("sm:tt100" in slides)
         assertEquals(0, a.heroIndexNow)
-        key(a, KeyEvent.KEYCODE_DPAD_RIGHT)
-        assertEquals(ModernHomeActivity.HERO_INFO, a.focusedKey)
-        key(a, KeyEvent.KEYCODE_DPAD_RIGHT)
+        // (Po 7.40) Start nie ma banera – slajdy zostają w zakładkach; krok slajdu ze stanu
+        a.heroStep(1)
         assertEquals(1, a.heroIndexNow)
-        assertEquals(ModernHomeActivity.HERO_INFO, a.focusedKey)
-        key(a, KeyEvent.KEYCODE_DPAD_LEFT)
-        key(a, KeyEvent.KEYCODE_DPAD_LEFT)
+        a.heroStep(-1)
         assertEquals(0, a.heroIndexNow)
         a.heroStep(-1)
         assertEquals(slides.size - 1, a.heroIndexNow)

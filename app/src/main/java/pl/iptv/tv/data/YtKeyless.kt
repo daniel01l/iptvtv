@@ -137,8 +137,18 @@ object YtKeyless {
     }
 
     /** Playlista YouTube [id] (przesyłanie linków): nazwa i utwory; błąd → [YtException]. */
+    /**
+     * Playlista [id]. (Po 7.40) Lista prywatna / tylko dla zalogowanych (ekstraktor bez konta jej nie widzi albo zwraca pustą)
+     * oraz listy konta WL / LL – przez połączoną sesję ([YtSession.playlist]); bez sesji – komunikat, że trzeba połączyć konto.
+     */
     suspend fun playlist(id: String): Pair<String, List<YtVideo>> = withContext(Dispatchers.IO) {
-        try { source.playlist(id) } catch (e: Exception) { throw YtException(YtStreams.message(e)) }
+        val real = source === NewPipeSource
+        if (real && id in YtSession.ACCOUNT_LISTS) return@withContext YtSession.playlist(id).let { (n, v) -> n.ifBlank { if (id == "WL") "Do obejrzenia" else "Polubione filmy" } to v }
+        var failure: Exception? = null
+        val open = try { source.playlist(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { failure = e; "" to emptyList() }
+        if (open.second.isNotEmpty() || !real || id.startsWith("RD")) { failure?.let { throw YtException(YtStreams.message(it)) }; return@withContext open }
+        if (!YtSession.connected) throw YtException(YtSession.PRIVATE_NEEDS_SESSION, 401)
+        YtSession.playlist(id).let { (n, v) -> n.ifBlank { open.first } to v }
     }
 
     private val playlistCache = HashMap<String, Pair<Long, Pair<String, List<YtVideo>>>>()

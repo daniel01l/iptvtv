@@ -122,6 +122,7 @@ class YtPlayerActivity : AppCompatActivity() {
     private lateinit var optionsScroll: TileScrollView
     /** (7.40) „Opcje wideo” – jedno okno z jakością, prędkością, ścieżką dźwięku, napisami i korektorem ([videoOptions]). */
     private lateinit var optionsBtn: TextView
+    lateinit var saverBtn: TextView; private set
     private lateinit var chaptersBtn: TextView
     private lateinit var queueBtn: TextView
     /** (7.39) „Więcej z kanału” – filmy twórcy od najnowszych (nie przy piosenkach). */
@@ -290,6 +291,8 @@ class YtPlayerActivity : AppCompatActivity() {
         // (7.5) telefon: sam dźwięk – obraz odpięty (bez dekodowania), słuchanie przy wyłączonym / zablokowanym ekranie
         audioOnlyBtn = barButton(PlayerIcon.AUDIO_ONLY, "Tylko dźwięk") { toggleAudioOnly() }.apply { visibility = if (Tutorial.isTv(this@YtPlayerActivity)) View.GONE else View.VISIBLE }
         musicBtn = barButton(PlayerIcon.MUSIC, "Widok muzyczny") { setMusicView(true) }.apply { visibility = View.GONE }
+        // (Po 7.40) kafelek wygaszacza: equalizer z tekstem / napisami od razu (bez czekania na bezczynność)
+        saverBtn = barButton(PlayerIcon.SAVER, StubeSaver.SAVER_TILE) { showAmbient() }
         // (7.40) rząd kafelków: miękkie wygaszanie przy granicy, łagodne przewijanie za zaznaczonym kafelkiem ([TileScrollView])
         optionsScroll = TileScrollView(this).apply { addView(optionsBar) }
         stage.onOptions = { open -> if (!stageShown) playerView.controllerShowTimeoutMs = if (open) 0 else 4000 }   // pasek nie chowa się pod oknem opcji
@@ -865,6 +868,7 @@ class YtPlayerActivity : AppCompatActivity() {
     /** Widok muzyczny już był na ekranie w tym oknie – zostaje dla kolejnych utworów (autoodtwarzanie, kolejka, poprzedni), także gdy tytuł nie ma znaczników muzyki. */
     private var stageSticky = false
     val stageShown get() = ::stage.isInitialized && stage.visibility == View.VISIBLE
+    val stageForTest get() = stage
 
     private fun stageArtist() = (current?.channel?.ifBlank { null } ?: video.channel).removeSuffix("- Topic").trim()
     private fun stageThumb() = video.thumb.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
@@ -934,6 +938,7 @@ class YtPlayerActivity : AppCompatActivity() {
         }
         override fun toVideo() = setMusicView(false)
         override fun options() = optionsMenu()
+        override fun screensaver() = showAmbient()
         // (v2) tryb muzyczny w pionie: wstecz, Cast, wyciszenie, ♡ (Do obejrzenia później), udostępnij
         override fun back() = onBackPressedDispatcher.onBackPressed()
         override fun cast() = castClick()
@@ -1425,7 +1430,7 @@ class YtPlayerActivity : AppCompatActivity() {
                 Prefs.sbEnabled = !Prefs.sbEnabled
                 toast("SponsorBlock " + if (Prefs.sbEnabled) "włączony (od następnego filmu)" else "wyłączony (od następnego filmu)")
             })
-            add(YtMusicStage.Opt(PlayerIcon.INFO, "Wygaszacz teraz") { showAmbient() })
+            add(YtMusicStage.Opt(PlayerIcon.SAVER, "Wygaszacz teraz") { showAmbient() })
             add(YtMusicStage.Opt(PlayerIcon.INFO, StubeSaver.STYLE_TITLE, StubeSaver.style.label) { saverStyleMenu() })
             // systemowe udostępnianie linku YouTube (z bieżącą pozycją)
             if (videoId.isNotBlank()) add(YtMusicStage.Opt(PlayerIcon.SHARE, ShareLinks.TITLE) { ShareLinks.share(this@YtPlayerActivity, titleView.text.toString(), ShareLinks.youtube(videoId, YtEngine.player?.currentPosition ?: 0)) })
@@ -1544,6 +1549,11 @@ class YtPlayerActivity : AppCompatActivity() {
         override val playing get() = player?.isPlaying == true || CastHub.casting
         override val subtitles get() = current?.subtitles.orEmpty()
         override val music get() = isMusic
+        // ta sama oś czasu co okno „Tekst”: bieżące przesunięcie synchronizacji (także zmienione przed chwilą) i fragmenty pominięte przez SponsorBlock
+        override fun lyricPositionMs(lyricLenSec: Double): Long {
+            val pos = positionMs
+            return StubeSaver.songPos(pos, YtLyrics.delayFor(videoId), stageHost.skippedBefore(pos), stageHost.skippedBefore(Long.MAX_VALUE), durationMs, lyricLenSec)
+        }
     }
 
     /**
@@ -1770,6 +1780,7 @@ class YtPlayerActivity : AppCompatActivity() {
         add("music", PlayerIcon.MUSIC, V2_MUSIC) { Prefs.ytStagePoster = true; setMusicView(true) }
         if (!Tutorial.isTv(this)) add("audio", PlayerIcon.AUDIO_ONLY, "Tylko dźwięk") { toggleAudioOnly() }
         add("autoplay", PlayerIcon.AUTOPLAY, "Autoodtwarzanie") { toggleAutoplay() }
+        add("saver", PlayerIcon.SAVER, StubeSaver.SAVER_TILE) { showAmbient() }
         refreshPortraitActions()
         return android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipChildren = false; clipToPadding = false; addView(row) }
     }
@@ -1789,7 +1800,7 @@ class YtPlayerActivity : AppCompatActivity() {
         // autoodtwarzanie – sama ikona (stan w zaznaczeniu i opisie): wszystkie pigułki mieszczą się w panelu bez przewijania i ucinania
         fun iconOnly(b: TextView, desc: String) { b.text = ""; b.compoundDrawablePadding = 0; b.setPadding(Ui.dp(12), Ui.dp(9), Ui.dp(12), Ui.dp(9)); b.contentDescription = desc }
         iconOnly(autoplayBtn, autoplayLabel()); autoplayBtn.isActivated = Prefs.ytAutoplay
-        iconOnly(musicBtn, V2_MUSIC)
+        iconOnly(musicBtn, V2_MUSIC); iconOnly(saverBtn, StubeSaver.SAVER_TILE)
         for (b in listOf(pipBtn, audioOnlyBtn)) if (b.text.isNotEmpty()) iconOnly(b, b.text.toString())
     }
 

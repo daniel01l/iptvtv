@@ -17,6 +17,7 @@ object StubeSettingsUi {
     const val TITLE = "Ustawienia STube"
     const val ALL = "Wszystkie ustawienia YouTube…"
     const val SESSION = "Konto YouTube (Sesja) – Dla Ciebie i Subskrypcje"
+    const val SPOTIFY_NOTE = "Spotify: potrzebne tylko do prywatnych playlist w „＋ Dodaj playlistę” (publiczne działają bez konta). Oficjalne logowanie Spotify, sam odczyt playlist; wymaga własnego Client ID."
     const val SESSION_NOTE = "Sesja: logowanie na stronie Google w oknie aplikacji – ciasteczka zapisane tylko na tym urządzeniu (szyfrowane). " +
         "Daje spersonalizowaną stronę główną, składanki „Mix” i subskrypcje bez klucza API."
 
@@ -31,6 +32,10 @@ object StubeSettingsUi {
             add(StremioSettingsUi.Item.Action("session_out", YtSession.DISCONNECT) { a, refresh -> YtSessionUi.disconnect(a) { refresh() } })
         } else add(StremioSettingsUi.Item.Action("session", YtSession.CONNECT, { YtSessionUi.state() }) { a, refresh -> YtSessionUi.connect(a) { refresh() } })
         add(StremioSettingsUi.Item.Note(SESSION_NOTE))
+        // (Po 7.40) konto Spotify – prywatne playlisty w „＋ Dodaj playlistę”
+        if (pl.iptv.tv.data.SpotifyAccount.connected) add(StremioSettingsUi.Item.Action("spotify_out", pl.iptv.tv.data.SpotifyAccount.DISCONNECT, { SpotifyAccountUi.state() }) { a, refresh -> SpotifyAccountUi.disconnect(a) { refresh() } })
+        else add(StremioSettingsUi.Item.Action("spotify", pl.iptv.tv.data.SpotifyAccount.CONNECT, { SpotifyAccountUi.state() }) { a, refresh -> SpotifyAccountUi.connect(a) { refresh() } })
+        add(StremioSettingsUi.Item.Note(SPOTIFY_NOTE))
         // (7.39) logowanie kodem Google (OAuth) usunięte – starsze, zapisane logowanie można tylko wylogować
         if (YouTubeTokens.loggedIn) add(StremioSettingsUi.Item.Action("oauth", "Wyloguj starsze logowanie kodem Google", { "✔ " + YouTubeTokens.accountName.ifBlank { "zalogowano" } }) { a, refresh ->
             (a as? AppCompatActivity)?.let { act -> YouTubeAccountUi.logout(act) { refresh() } }

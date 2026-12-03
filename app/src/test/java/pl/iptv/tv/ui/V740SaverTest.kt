@@ -36,6 +36,50 @@ class V740SaverTest {
     @Before fun setup() { Prefs.init(ctx); An.resetForTest(); StubeSaver.testMode = true; Prefs.ytSaverStyle = 0; Prefs.ytSaverText = true }
     @After fun tearDown() { An.resetForTest(); StubeSaver.testMode = false; Prefs.ytSaverStyle = 0; Prefs.ytSaverText = true }
 
+    /** (Po 7.40) Oś czasu tekstu jak w oknie „Tekst”: wyprzedzenie, ręczne przesunięcie, fragmenty pominięte przez SponsorBlock. */
+    @Test fun songPositionMatchesLyricsWindowRule() {
+        val lead = StubeSaver.LYRIC_LEAD_MS
+        assertEquals(60_000 + lead, StubeSaver.songPos(60_000, 0, 0, 0, 200_000, 200.0))
+        assertEquals(60_000 + lead - 1_500, StubeSaver.songPos(60_000, 1_500, 0, 0, 200_000, 200.0))            // tekst opóźniony ręcznie
+        assertEquals(60_000 + lead + 750, StubeSaver.songPos(60_000, -750, 0, 0, 200_000, 200.0))
+        // teledysk 230 s ze wstępem 30 s pominiętym przez SponsorBlock, tekst z płyty 200 s – pozycja filmu pomniejszona o wstęp
+        assertEquals(60_000 + lead - 30_000, StubeSaver.songPos(60_000, 0, 30_000, 30_000, 230_000, 200.0))
+        // pominięty fragment nie należy do różnicy długości (film i tekst równe) – bez korekty
+        assertEquals(60_000 + lead, StubeSaver.songPos(60_000, 0, 30_000, 30_000, 200_000, 200.0))
+        // długość tekstu nieznana – korekta stosowana
+        assertEquals(60_000 + lead - 30_000, StubeSaver.songPos(60_000, 0, 30_000, 30_000, 230_000, 0.0))
+    }
+
+    /** Wygaszacz pokazuje ten sam wers co okno „Tekst”: pozycja z osi tekstu źródła, wers zmienia się w szybkim zegarze tekstu. */
+    @Test fun screensaverLyricFollowsSourceLyricAxisAndFastTextTick() {
+        val a = Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
+        var pos = 40_000L; var delay = 0L; var asked = -1.0
+        val src = object : StubeScreensaver.Source {
+            override val videoId = "vid2"; override val title = "Utwór"; override val artist = "Wykonawca"; override val thumb = ""
+            override val positionMs get() = pos; override val durationMs = 230_000L; override val playing = true
+            override val music = false
+            // film ze wstępem 30 s pominiętym przez SponsorBlock
+            override fun lyricPositionMs(lyricLenSec: Double): Long { asked = lyricLenSec; return StubeSaver.songPos(pos, delay, 30_000, 30_000, durationMs, lyricLenSec) }
+        }
+        val s = StubeScreensaver(a, src) { }
+        a.setContentView(s); idle()
+        val cues = StubeSaver.fromLyrics(listOf(YtLyrics.Line(5_000, "Wstęp"), YtLyrics.Line(10_000, "Pierwszy"), YtLyrics.Line(12_000, "Drugi"), YtLyrics.Line(41_000, "Daleko")))
+        s.showCues(cues, lyrics = true, lyricLenSec = 200.0)
+        assertEquals(200.0, asked, 0.0)
+        assertEquals(40_000 + StubeSaver.LYRIC_LEAD_MS - 30_000, s.textPosition())
+        assertEquals("Pierwszy", s.lyricShown)                 // pozycja filmu 40 s = 10,25 s piosenki (nie „Drugi” / „Daleko”)
+        // wers zmienia się z wyprzedzeniem, bez czekania na pełne odświeżenie ekranu
+        pos = 41_800; s.refreshText()
+        assertEquals("Drugi", s.lyricShown)
+        // przesunięcie synchronizacji zmienione w oknie „Tekst” działa od razu (bez ponownego wczytania tekstu)
+        delay = 2_000; s.refreshText()
+        assertEquals("Pierwszy", s.lyricShown)
+        // napisy filmu (nie tekst piosenki) – pozycja filmu bez korekt
+        s.showCues(listOf(StubeSaver.Cue(39_000, 43_000, "Napis")), delay = 0)
+        assertEquals(41_800, s.textPosition()); assertEquals("Napis", s.lyricShown)
+        assertTrue(StubeSaver.TEXT_TICK_MS <= 100)
+    }
+
     @Test fun lyricCuesLastUntilNextLineAndGapsAreEmpty() {
         val cues = StubeSaver.fromLyrics(listOf(YtLyrics.Line(1000, "Raz"), YtLyrics.Line(3000, "Dwa"), YtLyrics.Line(5000, ""), YtLyrics.Line(9000, "Trzy")))
         assertEquals(listOf(StubeSaver.Cue(1000, 3000, "Raz"), StubeSaver.Cue(3000, 5000, "Dwa"), StubeSaver.Cue(9000, 9000 + StubeSaver.LYRIC_HOLD_MS, "Trzy")), cues)

@@ -69,7 +69,7 @@ object StubeImport {
     class Link(val kind: String, val id: String, val url: String)
 
     private val URL = Regex("""https?://[^\s<>"']+""")
-    private val YT_LIST = Regex("""[?&]list=([A-Za-z0-9_-]{10,})""")
+    private val YT_LIST = Regex("""[?&]list=(WL|LL|[A-Za-z0-9_-]{10,})(?![A-Za-z0-9_-])""")
     private val SPOTIFY = Regex("""open\.spotify\.com/(?:intl-[a-z]+/)?(playlist|album|track)/([A-Za-z0-9]{10,})""")
 
     /** Pierwszy adres z wklejonego tekstu (udostępnianie z aplikacji dodaje opis przed linkiem). */
@@ -105,7 +105,9 @@ object StubeImport {
     // ---------- pobranie i dopasowanie ----------
 
     /** Wynik podglądu: dopasowane utwory ([videos]), pominięte pozycje ([missed] – opisy) albo [error] (brak dostępu / pusta lista). */
-    class Preview(val name: String, val source: String, val kind: String, val videos: List<YtVideo>, val missed: List<String>, val error: String? = null) {
+    class Preview(val name: String, val source: String, val kind: String, val videos: List<YtVideo>, val missed: List<String>, val error: String? = null,
+                  /** (Po 7.40) Lista prywatna – do odczytu trzeba połączyć konto: [KIND_YT] (sesja YouTube) albo [KIND_SPOTIFY]; puste – nie dotyczy. */
+                  val needAccount: String = "") {
         val ok get() = error == null && videos.isNotEmpty()
     }
 
@@ -128,8 +130,13 @@ object StubeImport {
                     else Preview(name.ifBlank { "Playlista YouTube" }, link.url, KIND_YT, clean, emptyList())
                 }
                 link?.kind == KIND_SPOTIFY -> {
-                    val (name, tracks) = spotifyTracks(link)
-                    if (tracks.isEmpty()) Preview(name, link.url, KIND_SPOTIFY, emptyList(), emptyList(), "Nie udało się odczytać listy ze Spotify (playlista prywatna albo brak dostępu)")
+                    // publiczna – strona osadzana (bez konta); prywatna / niedostępna – przez połączone konto Spotify (Web API)
+                    var (name, tracks) = runCatching { spotifyTracks(link) }.getOrElse { e -> if (SpotifyAccount.connected || e.message.orEmpty().startsWith("Spotify odpowiedział")) "" to emptyList() else throw e }
+                    if (tracks.isEmpty() && !link.id.startsWith("track/") && SpotifyAccount.connected) SpotifyAccount.tracks(link.id).let { name = it.first; tracks = it.second }
+                    if (tracks.isEmpty()) {
+                        val need = !SpotifyAccount.connected && !link.id.startsWith("track/")
+                        Preview(name, link.url, KIND_SPOTIFY, emptyList(), emptyList(), if (need) SpotifyAccount.NEEDS_ACCOUNT else "Nie udało się odczytać listy ze Spotify (pusta albo brak dostępu)", if (need) KIND_SPOTIFY else "")
+                    }
                     else match(name.ifBlank { "Playlista Spotify" }, link.url, KIND_SPOTIFY, tracks.take(MAX_ITEMS), onProgress)
                 }
                 link == null && urlIn(text) != null -> Preview("", text, "", emptyList(), emptyList(), "To nie jest link do playlisty YouTube ani Spotify")
@@ -138,7 +145,9 @@ object StubeImport {
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) {
-            Preview("", text, link?.kind.orEmpty(), emptyList(), emptyList(), "Brak dostępu do listy: ${e.message ?: "błąd sieci"}")
+            // 401: lista prywatna, a konto niepołączone / połączenie wygasło – okno proponuje połączenie konta
+            val need = if ((e as? YtException)?.http == 401) link?.kind.orEmpty() else ""
+            Preview("", text, link?.kind.orEmpty(), emptyList(), emptyList(), if (need.isNotEmpty()) e.message.orEmpty() else "Brak dostępu do listy: ${e.message ?: "błąd sieci"}", need)
         }
     }
 

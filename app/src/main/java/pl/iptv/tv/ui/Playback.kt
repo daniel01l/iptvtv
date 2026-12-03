@@ -173,6 +173,7 @@ object Playback {
     private val recovery = object : androidx.media3.common.Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) { isPlayingNow = playing }
         override fun onRenderedFirstFrame() {
+            coldReady()
             val s = stats ?: return
             if (s.firstFrameMs < 0) {
                 s.firstFrameMs = android.os.SystemClock.uptimeMillis() - s.startedAt
@@ -236,7 +237,7 @@ object Playback {
             }
             lastState = s
             dropWatch.onState(s, android.os.SystemClock.uptimeMillis())
-            if (s == androidx.media3.common.Player.STATE_READY) { retries = 0; reachedReady = true }
+            if (s == androidx.media3.common.Player.STATE_READY) { retries = 0; reachedReady = true; coldReady() }
             // początek buforowania liczony tylko przy przejściu do niego (READY→BUFFERING→BUFFERING nie zeruje licznika)
             if (s == androidx.media3.common.Player.STATE_BUFFERING) { if (bufferingSince == 0L) bufferingSince = android.os.SystemClock.uptimeMillis() }
             else bufferingSince = 0
@@ -396,6 +397,7 @@ object Playback {
 
     private fun releasePlayer() {
         main.removeCallbacks(retry); main.removeCallbacks(watchdog); main.removeCallbacks(startCheck); main.removeCallbacks(startRetry)
+        main.removeCallbacks(coldWatch); main.removeCallbacks(zapStall)
         val p = player
         target?.let { if (it.player === p) it.player = null }   // widok nie trzyma zwolnionego odtwarzacza
         if (p != null) {
@@ -927,6 +929,7 @@ object Playback {
         }
         val start = if (P.lowLatency) minOf(800, LIVE_START_BUFFER_MS) else LIVE_START_BUFFER_MS
         var rebuffer = LIVE_REBUFFER_MS
+        var archiveBytes = Int.MAX_VALUE
         val load = if (profile?.buffer == 1) {
             // (7.5) profil kanału „duży bufor” (ręczne dopasowanie zacinającego się kanału): więcej zapasu przed startem i po przycięciu
             rebuffer = BIG_REBUFFER_MS
@@ -953,14 +956,19 @@ object Playback {
                 .setTargetBufferBytes(liveBufferBytes(total)).setPrioritizeTimeOverSizeThresholds(!isLowRam(total)).build()
         }
         else {
+            // (Po 7.40) bufor dedykowany Live TV: mały i stały (3,5–10 s zamiast 30–60 s) – mniej pamięci i pracy po kilkunastu
+            // minutach oglądania i wielu zmianach kanału, bez bufora wstecznego; archiwum ładuje dalej do
+            // [AdaptiveLiveLoadControl.ARCHIVE_MAX_BUFFER_MS] (ten sam odtwarzacz)
             val total = totalMemBytes(c)
-            DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 60_000, start, LIVE_REBUFFER_MS)
+            archiveBytes = liveBufferBytes(total)
+            DefaultLoadControl.Builder().setBufferDurationsMs(LIVE_MIN_BUFFER_MS, LIVE_MAX_BUFFER_MS, start, LIVE_REBUFFER_MS)
                 .setTargetBufferBytes(liveBufferBytes(total))
+                .setBackBuffer(0, false)
                 .setPrioritizeTimeOverSizeThresholds(!isLowRam(total)).build()
         }
         val probe = looper != null
         // (7.17) adaptacja w trakcie sesji: częste przycięcia przy niskim progu → większy zapas wznowienia (bez błędu i bez restartu)
-        val adaptive = AdaptiveLiveLoadControl(load, rebuffer, if (probe) 0 else sessionRebufferBoostMs)
+        val adaptive = AdaptiveLiveLoadControl(load, rebuffer, if (probe) 0 else sessionRebufferBoostMs, archiveBytes)
         if (!probe) liveLoad = adaptive
         return ExoPlayer.Builder(c.applicationContext, renderers)
             .setTrackSelector(selector)
@@ -1055,7 +1063,10 @@ object Playback {
      * ([LIVE_REBUFFER_MS]) i jego automatyczne podnoszenie ([AdaptiveLiveLoadControl]) – bez zmian.
      */
     const val LIVE_START_BUFFER_MS = 500
-    const val LIVE_REBUFFER_MS = 2_000
+    const val LIVE_REBUFFER_MS = 1_200
+    /** (Po 7.40) Bufor kanału na żywo w ustawieniu automatycznym: ładowanie wznawiane poniżej minimum, wstrzymywane na maksimum. */
+    const val LIVE_MIN_BUFFER_MS = 3_500
+    const val LIVE_MAX_BUFFER_MS = 10_000
     /** Urządzenie „2 GB” (z zapasem na pamięć zarezerwowaną przez system – raportowane ~1,8–2,0 GB). */
     const val LOW_RAM_BYTES = 2_600L * 1024 * 1024
     /** Limit bufora strumienia w pamięci: urządzenia do ~2 GB RAM / pozostałe. */
@@ -1097,7 +1108,7 @@ object Playback {
             .connectTimeout(STREAM_CONNECT_S, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(STREAM_READ_S, java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
-            // (7.17) pula dla IPTV: do 5 bezczynnych połączeń przez 30 s (segmenty HLS na tym samym połączeniu, martwe szybko zamykane)
+            // (Po 7.40) pula dla IPTV: do [STREAM_POOL_IDLE] bezczynnych połączeń przez [STREAM_POOL_KEEP_S] s
             .connectionPool(okhttp3.ConnectionPool(STREAM_POOL_IDLE, STREAM_POOL_KEEP_S, java.util.concurrent.TimeUnit.SECONDS))
             .dispatcher(okhttp3.Dispatcher())        // własny – strumień nie dzieli kolejki z EPG, logo i aktualizacjami
             .retryOnConnectionFailure(true)
@@ -1124,8 +1135,13 @@ object Playback {
     val RETRY_CODES = setOf(403, 429, 502, 503, 504)
     const val RETRY_DELAY_MS = 400L
     const val RETRY_MAX = 2
-    const val STREAM_POOL_IDLE = 5
-    const val STREAM_POOL_KEEP_S = 30L
+    /**
+     * (Po 7.40) Krótka pula: bezczynne połączenie porzuconego kanału znika u dostawcy po 5 s (limit połączeń konta), a martwe
+     * połączenia nie czekają w puli na następny kanał. 2, nie 1 – lista HLS i segmenty bywają na różnych hostach (przy 1 każde
+     * odświeżenie listy wyrzucałoby połączenie segmentów i odwrotnie).
+     */
+    const val STREAM_POOL_IDLE = 2
+    const val STREAM_POOL_KEEP_S = 5L
     /**
      * Limit nawiązania połączenia z jednym adresem serwera. Serwery IPTV mają wiele adresów (DNS z rotacją), a część z nich
      * bywa martwa – połączenie wisi. Przy 12 s każde trafienie na taki adres zatrzymywało strumień na 12 s (zamrożony obraz,
@@ -1210,11 +1226,13 @@ object Playback {
      */
     fun prepareSwitch() {
         if (player == null || url == null || preClosed) return
-        main.removeCallbacks(startRetry); main.removeCallbacks(startCheck); main.removeCallbacks(retry)
+        main.removeCallbacks(startRetry); main.removeCallbacks(startCheck); main.removeCallbacks(retry); main.removeCallbacks(zapStall)
         calls?.close(); preClosed = true
     }
 
     fun play(c: Context, ch: Channel, streamUrl: String, force: Boolean = false, mime: String? = null): Boolean {
+        // (Po 7.40) strażnik pierwszej klatki zimnego startu: uzbrojony przez ekran albo trwający dla tego adresu (ponowny start wewnętrzny)
+        val cold = coldArmed || (coldUrl != null && coldUrl == streamUrl); coldArmed = false
         EngineController.stopBackground()      // (7.40) nigdy dwa strumienie naraz: LibVLC grający w tle pod menu ustępuje
         // inny kanał niż dobierany w tle – dobór przerwany (odtwarzacz testowy zwolniony)
         ChannelEngineOptimizer.cancelUnless(streamUrl)
@@ -1304,7 +1322,138 @@ object Playback {
         startedAt = android.os.SystemClock.uptimeMillis()
         main.removeCallbacks(startCheck)
         if (streamUrl == ch.url) main.postDelayed(startCheck, START_CHECK_MS)
+        main.removeCallbacks(zapStall); zapStallDone = false; zapBuffered = -1
+        if (streamUrl == ch.url) main.postDelayed(zapStall, ZAP_STALL_SAMPLE_MS)
+        main.removeCallbacks(coldWatch); coldUrl = null
+        if (cold && streamUrl == ch.url && ColdStartGate.kicksLeft > 0) {
+            coldUrl = streamUrl; coldReadyAt = 0; coldProgressAt = 0; coldFrames = -1
+            main.postDelayed(coldWatch, ColdStartGate.WATCH_TICK_MS)
+        }
         return true
+    }
+
+    // ---------- (Po 7.40) strażnik buforowania po zmianie kanału ----------
+
+    /** Kanał po zmianie tkwi w buforowaniu tyle bez wzrostu zapasu – jeden miękki restart połączenia. */
+    const val ZAP_STALL_MS = 4_000L
+    /** Chwila pierwszego pomiaru zapasu (porównanie w [ZAP_STALL_MS]). */
+    const val ZAP_STALL_SAMPLE_MS = 2_500L
+    /** Zapas urósł o tyle między pomiarami – strumień wolny, ale żywy (bez restartu). */
+    const val ZAP_STALL_GROWTH_MS = 300L
+    private var zapStallDone = false
+    private var zapBuffered = -1L
+    /** Miękkie restarty strażnika buforowania w tym procesie (testy, diagnostyka). */
+    @Volatile var zapStallResets = 0; private set
+
+    /** Czy zresetować połączenie: dane przyszły, a zapas między pomiarami nie urósł (czysta reguła – testy). */
+    fun zapStallDue(hasData: Boolean, bufferedBeforeMs: Long, bufferedNowMs: Long, errorHandling: Boolean, done: Boolean): Boolean =
+        hasData && !errorHandling && !done && bufferedBeforeMs >= 0 && bufferedNowMs - bufferedBeforeMs < ZAP_STALL_GROWTH_MS
+
+    /**
+     * Kanał na żywo, który po zmianie dostał dane (format znany), ale nie wychodzi ze STATE_BUFFERING: po [ZAP_STALL_MS] bez
+     * wzrostu zapasu – JEDEN miękki restart ([coldSoftRestart]: `stop()` → przerwanie połączeń → `prepare()` tego samego
+     * źródła). Uzupełnia [startRetry] (brak jakichkolwiek danych – 2,5 s) i ogólny strażnik ([STALL_MS] 12 s – dawniej taki
+     * kanał czekał aż do niego). Wolny, ale ładujący się strumień (zapas rośnie) i trwająca obsługa błędu nie są przerywane.
+     */
+    private val zapStall = object : Runnable {
+        override fun run() {
+            val p = player ?: return; val u = url ?: return
+            if (reachedReady || !p.playWhenReady || p.playerError != null || u != lastChannel?.url) return
+            if (p.playbackState != androidx.media3.common.Player.STATE_BUFFERING) return
+            val elapsed = android.os.SystemClock.uptimeMillis() - startedAt
+            if (elapsed < ZAP_STALL_MS) { zapBuffered = p.totalBufferedDuration; main.postDelayed(this, ZAP_STALL_MS - elapsed); return }
+            if (!zapStallDue(dataSeen, zapBuffered, p.totalBufferedDuration, retries > 0 || hadError || loadFailed, zapStallDone)) return
+            zapStallDone = true; zapStallResets++
+            android.util.Log.w(TAG, "buforowanie stoi ${elapsed / 1000} s po zmianie kanału (zapas ${p.totalBufferedDuration} ms) – miękki restart połączenia • ${diagnostics()}")
+            coldSoftRestart(p, freshSurface = false)
+        }
+    }
+
+    // ---------- (Po 7.40) zimny start: strażnik pierwszej klatki ----------
+
+    /** Najbliższe [play] (kanał z akcji startowej, po [ColdStartGate.await]) dostaje strażnika pierwszej klatki. */
+    @Volatile private var coldArmed = false
+    /** Adres pilnowanego startu (null – strażnik nie działa). */
+    private var coldUrl: String? = null
+    private var coldReadyAt = 0L
+    private var coldProgressAt = 0L
+    private var coldFrames = -1
+    /** Miękkie restarty strumienia wykonane przez strażnika pierwszej klatki (testy, diagnostyka). */
+    @Volatile var coldRestarts = 0; private set
+    val coldWatching: Boolean get() = coldUrl != null
+    /** Bez gotowości odtwarzacza przez ten czas strażnik kończy (brak danych to sprawa [startRetry] / zwykłych ponowień). */
+    const val COLD_GIVE_UP_MS = 15_000L
+
+    fun armColdStart() { coldArmed = true }
+
+    /** Gotowość (STATE_READY) albo pierwsza klatka pilnowanego startu – początek okna obserwacji. */
+    private fun coldReady() {
+        if (coldUrl == null || coldReadyAt != 0L) return
+        val now = android.os.SystemClock.uptimeMillis()
+        coldReadyAt = now; coldProgressAt = now
+        coldFrames = player?.videoDecoderCounters?.renderedOutputBufferCount ?: -1
+    }
+
+    /**
+     * Zimny start boxa: dekoder potrafi pokazać pierwszą klatkę i stanąć (dźwięk gra) – powierzchnia / tryb HDMI jeszcze się
+     * ustalały. Przez [ColdStartGate.FIRST_FRAME_WINDOW_MS] od gotowości sprawdzany jest licznik wyświetlonych klatek; gdy stoi
+     * [ColdStartGate.FIRST_FRAME_STALL_MS] przy trwającym odtwarzaniu – miękki restart tego samego źródła ([coldSoftRestart]),
+     * najwyżej [ColdStartGate.MAX_KICKS] razy na uruchomienie aplikacji. Działa przed ogólnym strażnikiem zamrożenia (3 s →
+     * tryb zgodności zapisywany dla kanału), więc chwilowe zacięcie rozruchu nie zostawia kanałowi trwałego profilu.
+     * Nie ocenia: kanałów bez obrazu (radio), tunelowania (klatki poza licznikiem), obrazu < [FREEZE_MIN_FPS] kl/s, ekranu
+     * bez widocznej powierzchni.
+     */
+    private val coldWatch = object : Runnable {
+        override fun run() {
+            val p = player; val u = coldUrl
+            if (p == null || u == null || u != url) { coldUrl = null; return }
+            val now = android.os.SystemClock.uptimeMillis()
+            if (coldReadyAt == 0L) {
+                if (now - startedAt < COLD_GIVE_UP_MS) main.postDelayed(this, ColdStartGate.WATCH_TICK_MS) else coldUrl = null
+                return
+            }
+            val tunneling = (p.trackSelector as? androidx.media3.exoplayer.trackselection.DefaultTrackSelector)?.parameters?.tunnelingEnabled == true
+            val fps = p.videoFormat?.frameRate ?: -1f
+            if (tunneling || !p.currentTracks.isTypeSelected(androidx.media3.common.C.TRACK_TYPE_VIDEO) || (fps > 0f && fps < FREEZE_MIN_FPS)) { coldUrl = null; return }
+            val view = target
+            val judge = p.isPlaying && canJudgeFreeze(view != null && view.player === p, view?.isAttachedToWindow == true, view?.isShown == true)
+            val frames = p.videoDecoderCounters?.renderedOutputBufferCount ?: -1
+            val moved = frames != coldFrames
+            if (!judge || moved) { coldFrames = frames; coldProgressAt = now }
+            if (ColdStartGate.stalled(now, coldProgressAt)) {
+                if (!ColdStartGate.takeKick()) { coldUrl = null; return }
+                coldRestarts++
+                android.util.Log.w(TAG, "zimny start: obraz stoi ${now - coldProgressAt} ms po pierwszej klatce – miękki restart strumienia " +
+                    "(próba ${ColdStartGate.kicks} z ${ColdStartGate.MAX_KICKS}) • ${diagnostics()}")
+                coldSoftRestart(p, freshSurface = ColdStartGate.kicks >= ColdStartGate.MAX_KICKS)
+                return
+            }
+            val since = now - coldReadyAt
+            if ((since >= ColdStartGate.FIRST_FRAME_WINDOW_MS && judge && moved) || since >= COLD_GIVE_UP_MS) {
+                android.util.Log.i(TAG, "zimny start: obraz płynie ($frames klatek po $since ms)")
+                coldUrl = null; return
+            }
+            main.postDelayed(this, ColdStartGate.WATCH_TICK_MS)
+        }
+    }
+
+    /**
+     * Miękki restart: `stop()` (dekodery zwolnione, źródło zostaje) → połączenia tej próby przerwane (dostawcy z limitem
+     * jednego połączenia) → `prepare()` tego samego źródła na tym samym odtwarzaczu – bez zmiany kanału i profilu silnika.
+     * [freshSurface] (ostatnia próba) – dodatkowo powierzchnia obrazu podpięta od nowa.
+     */
+    private fun coldSoftRestart(p: ExoPlayer, freshSurface: Boolean) {
+        main.removeCallbacks(startRetry); main.removeCallbacks(retry); main.removeCallbacks(startCheck)
+        p.stop(); calls?.cancelActive()
+        lastState = androidx.media3.common.Player.STATE_IDLE
+        reachedReady = false; bufferingSince = 0; stuck = 0; lastFrames = -1; lastPos = -1
+        coldReadyAt = 0; coldProgressAt = 0; coldFrames = -1
+        dropWatch.reset()
+        startedAt = android.os.SystemClock.uptimeMillis()
+        if (freshSurface) target?.let { v -> if (v.player === p) { v.player = null; v.player = p } }
+        p.prepare(); p.playWhenReady = true
+        if (url == lastChannel?.url) main.postDelayed(startCheck, START_CHECK_MS)
+        main.removeCallbacks(coldWatch); main.postDelayed(coldWatch, ColdStartGate.WATCH_TICK_MS)
     }
 
     /** Pierwsze klatki kanału na żywo powinny pojawić się w tym czasie; potem – dobór silnika ([ChannelEngineOptimizer]). */
@@ -1406,6 +1555,7 @@ object Playback {
      */
     fun holdForProbe() {
         main.removeCallbacks(retry); main.removeCallbacks(startCheck); main.removeCallbacks(startRetry)
+        main.removeCallbacks(coldWatch); coldUrl = null; main.removeCallbacks(zapStall)
         player?.stop(); calls?.cancelActive()
         bufferingSince = 0; stuck = 0
     }
@@ -1512,6 +1662,7 @@ object Playback {
         trial = null; noIntervention.clear()
         sessionRebufferBoostMs = 0; liveLoad = null                                         // (7.17) adaptacja bufora – od nowa
         url = null; channelKey = null; target = null; lastMime = null
+        coldUrl = null; coldArmed = false
         appliedKey = null; announcePending = false; main.removeCallbacks(announceFallback)
     }
 }

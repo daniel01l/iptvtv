@@ -59,9 +59,9 @@ object V2TopModuleBar {
             typeface = Ui.typeface(android.graphics.Typeface.BOLD)
         }
         bar.addView(clock, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Ui.dp(14) })
-        val p = Ui.dp(if (compact) 30 else 34)
+        val p = Ui.dp(if (compact) 32 else 40)       // (Po 7.40) zdjęcie profilu – większe koło
         bar.addView(ImageView(a).apply {
-            tag = PROFILE_TAG; contentDescription = PROFILE_LABEL; setImageDrawable(ProfileDrawable())
+            tag = PROFILE_TAG; contentDescription = PROFILE_LABEL; setImageDrawable(Avatars.drawable(a))
             isFocusable = false; isClickable = true; setOnClickListener { onProfile() }
         }, LinearLayout.LayoutParams(p, p))
         // zegar: odświeżany tylko, gdy belka jest przypięta do okna

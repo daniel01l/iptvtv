@@ -51,7 +51,9 @@ class MainActivity : BaseActivity() {
         @Volatile var startActionRan = false; private set
         private var instances = 0
         /** Lista kanałów istnieje (pod pulpitem / odtwarzaczem). */
-        val alive: Boolean get() = instances > 0
+        val alive: Boolean get() = aliveForTest ?: (instances > 0)
+        /** Testy: stan niezależny od ekranów pozostawionych przez inne klasy. */
+        var aliveForTest: Boolean? = null
         /**
          * (7.40) Akcje startowe otwierające własny ekran: na czas wczytania listy ekran zasłania osłona startu (bez mignięcia
          * listy kanałów), a te z [DEFER_DASHBOARD] nie przechodzą przez pulpit (dawniej pulpit budował się i pobierał treści
@@ -69,7 +71,6 @@ class MainActivity : BaseActivity() {
         /** Urządzenie tuż po włączeniu nie ma jeszcze sieci: kanał startowy czeka na nią najwyżej tyle (potem startuje mimo to). */
         const val NET_WAIT_MS = 20_000L
         const val NET_WAIT_TEXT = "Oczekiwanie na sieć…"
-        const val START_TEXT = "Uruchamianie…"
         const val START_COVER_TAG = "start_cover"
         /** Osłona startu: treść (logo, napis) dopiero po tej chwili – szybki start jej nie pokazuje; twardy limit widoczności. */
         const val COVER_CONTENT_MS = 450L
@@ -536,20 +537,15 @@ class MainActivity : BaseActivity() {
     private var startCover: View? = null
     /** Własna kolejka osłony i czekania na sieć: `handler` ekranu jest czyszczony w onPause (czyli w chwili otwarcia kanału). */
     private val startHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var coverText: TextView? = null
     private val coverEnabled: Boolean get() = coverForTest ?: (android.os.Build.FINGERPRINT != "robolectric")
     /** Osłona startu widoczna (testy). */
     val startCoverShown: Boolean get() = startCover != null
 
     /** Tło motywu na cały ekran na czas wczytania listy przed akcją startową; treść pokazuje się dopiero przy dłuższym starcie. */
-    private fun showStartCover(text: String = START_TEXT) {
-        coverText?.let { it.text = text }
+    private fun showStartCover() {
         if (!coverEnabled || startCover != null) return
-        val box = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER; alpha = 0f }
-        box.addView(android.widget.ImageView(this).apply { runCatching { setImageDrawable(packageManager.getApplicationIcon(packageName)) } },
-            android.widget.LinearLayout.LayoutParams(Ui.dp(56), Ui.dp(56)))
-        val tv = TextView(this).apply { this.text = text; textSize = 15f; setTextColor(Ui.text2); gravity = android.view.Gravity.CENTER; setPadding(0, Ui.dp(14), 0, 0) }
-        box.addView(tv); coverText = tv
+        // (Po 7.40) samo animowane logo (bez napisów) – wariant wg motywu: Nowoczesny v2 / Nowoczesny
+        val box = pl.iptv.tv.ui.theme.StartLogoView(this).apply { alpha = 0f }
         val cover = android.widget.FrameLayout(this).apply {
             tag = START_COVER_TAG; background = Ui.bgDrawable(); isClickable = true; isFocusable = false
             addView(box, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER))
@@ -562,7 +558,7 @@ class MainActivity : BaseActivity() {
 
     private fun hideStartCover(delayMs: Long) {
         val v = startCover ?: return
-        startCover = null; coverText = null
+        startCover = null
         val remove = Runnable { (v.parent as? ViewGroup)?.removeView(v) }
         if (delayMs <= 0) remove.run() else startHandler.postDelayed(remove, delayMs)
     }
@@ -597,12 +593,12 @@ class MainActivity : BaseActivity() {
      * sam. Dowolne naciśnięcie pilota w tym czasie rezygnuje z automatycznego startu (zostaje lista kanałów).
      */
     private fun playAtStart(ch: Channel) {
-        if (online() || !(coverEnabled || onlineForTest != null)) { play(ch); return }
-        showStartCover(NET_WAIT_TEXT); status.text = NET_WAIT_TEXT
+        if (online() || !(coverEnabled || onlineForTest != null)) { play(ch, auto = true); return }
+        showStartCover(); status.text = NET_WAIT_TEXT
         val go = Runnable {
             if (netWait == null) return@Runnable
             endNetWait(); status.text = ""
-            if (!isFinishing && !isDestroyed) { netWaits++; play(ch); hideStartCover(COVER_OUT_MS) }
+            if (!isFinishing && !isDestroyed) { netWaits++; play(ch, auto = true); hideStartCover(COVER_OUT_MS) }
         }
         val cb = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) { startHandler.post(go) }
@@ -643,7 +639,7 @@ class MainActivity : BaseActivity() {
             when (p.screen) {
                 "MainActivity" -> launched = false
                 "ModernHomeActivity" -> if (X25Theme.dashboardOn) X25Theme.openDashboard(this) else launched = false
-                "PlayerActivity" -> launched = Repository.byKey(Prefs.lastChannel)?.takeIf { !it.hidden }?.let { play(it) } != null
+                "PlayerActivity" -> launched = Repository.byKey(Prefs.lastChannel)?.takeIf { !it.hidden }?.let { play(it, auto = true) } != null
                 "YtPlayerActivity" -> {
                     val id = x.getString(YtPlayerActivity.EXTRA_ID).orEmpty()
                     if (!full) launched = false
@@ -1213,9 +1209,11 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    private fun play(ch: Channel, p: Programme? = null) {
+    private fun play(ch: Channel, p: Programme? = null, auto: Boolean = false) {
         Prefs.lastChannel = ch.key
         startActivity(Intent(this, PlayerActivity::class.java).apply {
+            // (Po 7.40) kanał z akcji startowej – pierwszy start przez bramkę gotowości i ze strażnikiem pierwszej klatki ([ColdStartGate])
+            if (auto) putExtra(PlayerActivity.EXTRA_AUTO_START, true)
             putExtra(PlayerActivity.EXTRA_CHANNEL, ch.key)
             putExtra(PlayerActivity.EXTRA_GROUP, if (searching) Repository.ALL else groupAdapter.selected)
             if (p != null) { putExtra(PlayerActivity.EXTRA_START, p.start); putExtra(PlayerActivity.EXTRA_END, p.end) }

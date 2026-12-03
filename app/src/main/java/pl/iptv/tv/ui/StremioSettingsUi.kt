@@ -77,7 +77,41 @@ object StremioSettingsUi {
     private fun toast(a: Activity, s: String) = I18n.makeToast(a, s, Toast.LENGTH_SHORT).show()
 
     /** Pozycje w kolejności wyświetlania; [host] – ekran, z którego otwarto (menedżer wtyczek nie pokazuje odnośnika do siebie). */
+    /** (Po 7.40) Konto Stremio w oknie ustawień otwartym z pulpitu („Profil i opcje”). */
+    const val ACCOUNT_HEADER = "Konto"; const val ACCOUNT_TITLE = "Konto Stremio"
+    const val ACCOUNT_NONE = "niezalogowane – OK otwiera logowanie"
+    const val ACCOUNT_SYNC_ON = "Synchronizacja historii: włączona"; const val ACCOUNT_SYNC_OFF = "Synchronizacja historii: wyłączona"
+    const val ACCOUNT_LOGOUT = "Wyloguj"
+    /** Ostatnio pokazane pozycje okna konta (testy). */
+    var accountActions: List<String> = emptyList(); private set
+
+    /** Niezalogowany – ekran Stremio z logowaniem (kod QR / e-mail); zalogowany – okno konta: synchronizacja, wylogowanie. */
+    fun account(a: Activity, refresh: () -> Unit) {
+        if (!pl.iptv.tv.data.StremioAccount.loggedIn) { accountActions = emptyList(); a.startActivity(Intent(a, StremioActivity::class.java)); return }
+        val scope = (a as? LifecycleOwner)?.lifecycleScope
+        val entries = listOf<Pair<String, () -> Unit>>(
+            (if (Prefs.stremioSync == 1) ACCOUNT_SYNC_ON else ACCOUNT_SYNC_OFF) to {
+                Prefs.stremioSync = if (Prefs.stremioSync == 1) 0 else 1
+                if (Prefs.stremioSync == 1) scope?.launch { runCatching { pl.iptv.tv.data.StremioStore.syncLibrary() } }
+                refresh()
+            },
+            ACCOUNT_LOGOUT to {
+                scope?.launch {
+                    runCatching { pl.iptv.tv.data.StremioApi.logout(pl.iptv.tv.data.StremioAccount.authKey) }
+                    pl.iptv.tv.data.StremioAccount.clear(); pl.iptv.tv.data.StremioStore.forgetAccount(); Prefs.stremioGuest = false
+                    refresh()
+                }
+                Unit
+            })
+        accountActions = entries.map { it.first }
+        Dialogs.menu(a, "$ACCOUNT_TITLE – ${pl.iptv.tv.data.StremioAccount.email}", entries)
+    }
+
     fun items(host: Activity? = null): List<Item> = buildList {
+        if (host is ModernHomeActivity) {
+            add(Item.Header(ACCOUNT_HEADER))
+            add(Item.Action("account", ACCOUNT_TITLE, { if (pl.iptv.tv.data.StremioAccount.loggedIn) pl.iptv.tv.data.StremioAccount.email else ACCOUNT_NONE }) { a, refresh -> account(a, refresh) })
+        }
         add(Item.Header("Odtwarzacz"))
         add(Item.Choice("engine", ENGINE_TITLE, ENGINE_LABELS, ENGINE_NOTES, { Prefs.stremioPlayerKind.coerceIn(ENGINE_LABELS.indices) }) { Prefs.stremioPlayerKind = it })
         val P = StremioPlayerActivity

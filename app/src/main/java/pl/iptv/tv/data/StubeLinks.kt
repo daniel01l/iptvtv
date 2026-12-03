@@ -6,7 +6,8 @@ import org.json.JSONObject
 /**
  * (7.39) STube → „Dla Ciebie” → „Moje linki”: zapisane ręcznie (pole + wklejenie ze schowka) albo przesłane z telefonu adresy
  * YouTube – kanały (`youtube.com/@nazwa`, `/channel/UC…`, `/c/…`, `/user/…`), playlisty (`playlist?list=PL…`) i składanki „Mix”
- * (`watch?v=…&list=RD…`, `playlist?list=RD…`). Bez logowania: tytuł, miniatura i filmy przez ekstraktor STube ([YtKeyless]).
+ * (`watch?v=…&list=RD…`, `playlist?list=RD…`). (Po 7.40) Playlisty prywatne i listy konta „Do obejrzenia” (`list=WL`) / „Polubione”
+ * (`list=LL`) – przez połączoną sesję YouTube ([YtSession.playlist]). Bez logowania: tytuł, miniatura i filmy przez ekstraktor STube ([YtKeyless]).
  * Lista w ustawieniach ([Prefs.stubeLinks] – JSON, najnowsze pierwsze, do [MAX]); filmy źródła w pamięci [YtKeyless] (10 min).
  */
 object StubeLinks {
@@ -29,7 +30,7 @@ object StubeLinks {
     /** Rozpoznany adres (przed pobraniem tytułu). */
     data class Parsed(val kind: String, val ref: String, val video: String = "")
 
-    private val LIST = Regex("""[?&]list=([A-Za-z0-9_-]{10,})""")
+    private val LIST = Regex("""[?&]list=(WL|LL|[A-Za-z0-9_-]{10,})(?![A-Za-z0-9_-])""")
     private val VIDEO = Regex("""(?:[?&]v=|youtu\.be/)([A-Za-z0-9_-]{11})""")
     private val CHANNEL = Regex("""(?:https?://)?(?:www\.|m\.|music\.)?youtube\.com/(@[^/?#\s]+|channel/UC[A-Za-z0-9_-]{10,}|c/[^/?#\s]+|user/[^/?#\s]+)""", RegexOption.IGNORE_CASE)
 

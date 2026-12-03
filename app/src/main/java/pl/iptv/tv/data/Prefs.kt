@@ -342,6 +342,26 @@ object Prefs {
     var startAction: Int get() = int("start_action", 1); set(v) = putInt("start_action", v)
     var startChannel: String get() = str("start_channel"); set(v) = put("start_channel", v)
     var bootStart: Boolean get() = bool("boot_start", false); set(v) = putBool("boot_start", v)
+    /** (Po 7.40) „Zastąp bieżący launcher” – HOME otwiera pulpit przez usługę ułatwień dostępu (LauncherOverride). */
+    var launcherOverride: Boolean get() = bool("launcher_override", false); set(v) = putBool("launcher_override", v)
+    /** (Po 7.40) Zdjęcie profilu ([pl.iptv.tv.ui.theme.Avatars]); puste – domyślne dla motywu. */
+    var profileAvatar: String get() = sp.getString("profile_avatar", "") ?: ""; set(v) = sp.edit().putString("profile_avatar", v).apply()
+    /** (Po 7.40) Pulpit Start: układ sekcji ([StartLayout], JSON; puste – domyślny), przypięte aplikacje (składniki, kolejność rzędu). */
+    var startLayout: String get() = str("start_layout"); set(v) = put("start_layout", v)
+    /** (Tryb Edycji Pulpitu) Kolejność i ukryte zakładki paska nawigacji pulpitu – identyfikatory po przecinku ([StartLayout.TABS]). */
+    var startNavOrder: String get() = str("start_nav_order"); set(v) = put("start_nav_order", v)
+    var startNavHidden: String get() = str("start_nav_hidden"); set(v) = put("start_nav_hidden", v)
+    var startPinned: List<String> get() = list("start_pinned"); set(v) = putList("start_pinned", v)
+    /** (Po 7.40) Kalendarz pulpitu ([StartCalendar]): zapisane wydarzenia (JSON), ukryte automatyczne, automatyczne mecze obserwowanych. */
+    var startCalendar: String get() = str("start_calendar", "[]"); set(v) = put("start_calendar", v)
+    var startCalendarHidden: List<String> get() = list("start_calendar_hidden"); set(v) = putList("start_calendar_hidden", v)
+    var startCalendarAuto: Boolean get() = bool("start_calendar_auto", true); set(v) = putBool("start_calendar_auto", v)
+    /** (Po 7.40) Górny pasek pulpitu Start: pigułki w kolejności (puste – domyślne), wygląd (0 – ikona i tekst, 1 – same ikony, 2 – duże), zegar. */
+    var startBar: String get() = str("start_bar"); set(v) = put("start_bar", v)
+    var startBarLook: Int get() = int("start_bar_look", 0); set(v) = putInt("start_bar_look", v)
+    var startBarClock: Boolean get() = bool("start_bar_clock", true); set(v) = putBool("start_bar_clock", v)
+    /** (Po 7.40) Pulpit Start: filtr siatki „Wszystkie aplikacje” (0 – wszystkie, 1 – wideo i TV, 2 – narzędzia i system, 3 – gry). */
+    var startAppFilter: Int get() = int("start_app_filter", 0); set(v) = putInt("start_app_filter", v)
     /** Rozruch urządzenia, w którym ekran główny (tryb launchera) wykonał już akcję startową. */
     var homeBootId: String get() = str("home_boot_id"); set(v) = sp.edit().putString("home_boot_id", v).commit().let { }
 

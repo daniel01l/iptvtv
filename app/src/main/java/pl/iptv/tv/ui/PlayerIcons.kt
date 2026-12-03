@@ -46,8 +46,14 @@ class PlayerIcon(private val kind: String, private val tint: ColorStateList = Co
         const val CAST = "cast"; const val CAST_ON = "cast_on"
         // (v2) STube – tryb muzyczny w pionie: wstecz, udostępnij, wyciszenie
         const val BACK = "back"; const val SHARE = "share"; const val MUTE = "mute"
+        // (Po 7.40) pulpit Start – menu aplikacji i sekcji: strzałki przesuwania, kosz, przypięcie, siatka, suwaki
+        const val UP = "up"; const val DOWN = "down"; const val LEFT = "left"; const val RIGHT = "right"; const val TRASH = "trash"
+        const val PIN = "pin"; const val UNPIN = "unpin"; const val GRID = "grid"; const val TUNE = "tune"; const val POWER = "power"; const val SLEEP = "sleep"
+        // (Po 7.40) wygaszacz STube z equalizerem: ekran ze słupkami
+        const val SAVER = "saver"
         val ALL = listOf(SPEED, QUALITY, AUDIO, CC, EQ, CHAPTERS, QUEUE, PIP, AUTOPLAY, NEXT, DELAY, STYLE, ASPECT, INFO, RELATED,
-            PLAY, PAUSE, PREV, REW, FWD, AUDIO_ONLY, SHUFFLE, REPEAT, REPEAT_ONE, LYRICS, VIDEO, MUSIC, STOP, SEARCH, HOME, PHONE, REFRESH, CLOSE, USER, NEWS, TRENDING, SPORT, KIDS, HEADLINES, GAMES, PLUG, CINEMA, CHECK, STAR, TVSET, FILM, EYE, PLUS, EDIT, MIC, BOOKMARK_ADD, BOOKMARK_ADDED, ROTATE, CAST, CAST_ON, BACK, SHARE, MUTE, SETTINGS)
+            PLAY, PAUSE, PREV, REW, FWD, AUDIO_ONLY, SHUFFLE, REPEAT, REPEAT_ONE, LYRICS, VIDEO, MUSIC, STOP, SEARCH, HOME, PHONE, REFRESH, CLOSE, USER, NEWS, TRENDING, SPORT, KIDS, HEADLINES, GAMES, PLUG, CINEMA, CHECK, STAR, TVSET, FILM, EYE, PLUS, EDIT, MIC, BOOKMARK_ADD, BOOKMARK_ADDED, ROTATE, CAST, CAST_ON, BACK, SHARE, MUTE, SETTINGS,
+            UP, DOWN, LEFT, RIGHT, TRASH, PIN, UNPIN, GRID, TUNE, POWER, SLEEP, SAVER)
     }
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
@@ -92,6 +98,22 @@ class PlayerIcon(private val kind: String, private val tint: ColorStateList = Co
             DELAY -> { c.drawCircle(x(0.5f), y(0.54f), s * 0.38f, p); line(0.5f, 0.54f, 0.5f, 0.32f); line(0.5f, 0.54f, 0.66f, 0.62f); line(0.4f, 0.06f, 0.6f, 0.06f) }
             STYLE -> { f.textSize = s * 0.62f; f.isFakeBoldText = false; f.textAlign = Paint.Align.CENTER; c.drawText("Aa", x(0.5f), y(0.74f), f) }
             BACK -> { line(0.64f, 0.16f, 0.32f, 0.5f); line(0.32f, 0.5f, 0.64f, 0.84f) }
+            UP -> { line(0.5f, 0.84f, 0.5f, 0.18f); line(0.22f, 0.46f, 0.5f, 0.18f); line(0.78f, 0.46f, 0.5f, 0.18f) }
+            DOWN -> { line(0.5f, 0.16f, 0.5f, 0.82f); line(0.22f, 0.54f, 0.5f, 0.82f); line(0.78f, 0.54f, 0.5f, 0.82f) }
+            LEFT -> { line(0.84f, 0.5f, 0.18f, 0.5f); line(0.46f, 0.22f, 0.18f, 0.5f); line(0.46f, 0.78f, 0.18f, 0.5f) }
+            RIGHT -> { line(0.16f, 0.5f, 0.82f, 0.5f); line(0.54f, 0.22f, 0.82f, 0.5f); line(0.54f, 0.78f, 0.82f, 0.5f) }
+            TRASH -> { line(0.16f, 0.26f, 0.84f, 0.26f); line(0.4f, 0.14f, 0.6f, 0.14f); line(0.26f, 0.26f, 0.32f, 0.86f); line(0.74f, 0.26f, 0.68f, 0.86f)
+                line(0.32f, 0.86f, 0.68f, 0.86f); line(0.42f, 0.42f, 0.44f, 0.7f); line(0.58f, 0.42f, 0.56f, 0.7f) }
+            PIN, UNPIN -> { path.reset(); path.moveTo(x(0.34f), y(0.12f)); path.lineTo(x(0.66f), y(0.12f)); path.lineTo(x(0.62f), y(0.44f)); path.lineTo(x(0.78f), y(0.6f))
+                path.lineTo(x(0.22f), y(0.6f)); path.lineTo(x(0.38f), y(0.44f)); path.close(); c.drawPath(path, p); line(0.5f, 0.6f, 0.5f, 0.9f)
+                if (kind == UNPIN) line(0.14f, 0.14f, 0.86f, 0.86f) }
+            POWER -> { r.set(x(0.16f), y(0.2f), x(0.84f), y(0.88f)); c.drawArc(r, -55f, 290f, false, p); line(0.5f, 0.1f, 0.5f, 0.48f) }
+            SLEEP -> { path.reset(); r.set(x(0.14f), y(0.14f), x(0.86f), y(0.86f)); path.addArc(r, 50f, 260f)
+                r.set(x(0.38f), y(0.02f), x(0.98f), y(0.62f)); path.arcTo(r, 196f, -212f, false); c.drawPath(path, p) }
+            SAVER -> { rect(0.1f, 0.14f, 0.9f, 0.74f, 0.06f); line(0.34f, 0.9f, 0.66f, 0.9f)
+                line(0.3f, 0.6f, 0.3f, 0.46f); line(0.43f, 0.6f, 0.43f, 0.3f); line(0.57f, 0.6f, 0.57f, 0.4f); line(0.7f, 0.6f, 0.7f, 0.34f) }
+            GRID -> { rect(0.14f, 0.14f, 0.44f, 0.44f, 0.05f); rect(0.56f, 0.14f, 0.86f, 0.44f, 0.05f); rect(0.14f, 0.56f, 0.44f, 0.86f, 0.05f); rect(0.56f, 0.56f, 0.86f, 0.86f, 0.05f) }
+            TUNE -> { for (i in 0..2) { val yy = 0.24f + i * 0.26f; line(0.12f, yy, 0.88f, yy); c.drawCircle(x(if (i == 1) 0.34f else 0.64f), y(yy), s * 0.085f, f) } }
             SHARE -> { c.drawCircle(x(0.74f), y(0.2f), s * 0.11f, f); c.drawCircle(x(0.26f), y(0.5f), s * 0.11f, f); c.drawCircle(x(0.74f), y(0.8f), s * 0.11f, f)
                 line(0.26f, 0.5f, 0.74f, 0.2f); line(0.26f, 0.5f, 0.74f, 0.8f) }
             MUTE -> { tri(0.08f, 0.38f, 0.56f, 0.12f, 0.56f, 0.88f); tri(0.08f, 0.62f, 0.08f, 0.38f, 0.56f, 0.88f); line(0.7f, 0.36f, 0.94f, 0.64f); line(0.94f, 0.36f, 0.7f, 0.64f) }

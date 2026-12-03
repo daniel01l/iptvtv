@@ -1,0 +1,537 @@
+package pl.iptv.tv.ui
+
+import android.content.Intent
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import pl.iptv.tv.data.Channel
+import pl.iptv.tv.data.Prefs
+import pl.iptv.tv.data.Programme
+import pl.iptv.tv.data.Repository
+import pl.iptv.tv.data.ScoreData
+import pl.iptv.tv.data.Scores
+import pl.iptv.tv.data.StartCalendar
+import pl.iptv.tv.data.StartLayout
+import pl.iptv.tv.data.StartLayout.Section
+import pl.iptv.tv.data.StremioLibrary
+import pl.iptv.tv.data.StremioMetaPreview
+import pl.iptv.tv.data.StremioStore
+import pl.iptv.tv.data.StremioTmdb
+import pl.iptv.tv.data.StremioTop10
+import pl.iptv.tv.data.StubeHistory
+import pl.iptv.tv.data.StubeLinks
+import pl.iptv.tv.data.StubeMixes
+import pl.iptv.tv.data.X25Action
+import pl.iptv.tv.data.YtKeyless
+import pl.iptv.tv.data.YtSession
+import pl.iptv.tv.data.YtVideo
+import pl.iptv.tv.ui.ModernHomeActivity.Kind
+import pl.iptv.tv.ui.ModernHomeActivity.Tile
+
+/**
+ * (Po 7.40) Treść sekcji pulpitu Start dodanych w „Dostosuj ekran Start”. Sekcje nie mają własnych danych: kanały, EPG,
+ * historia i konta pochodzą z tych samych repozytoriów co zakładki Telewizja / STube / Stremio ([Repository],
+ * [StubeHistory], [YtSession], [StremioStore], [StremioTop10], [StremioLibrary]) – ulubione, postęp oglądania i subskrypcje
+ * są więc te same w całej aplikacji. Dane sieciowe korzystają z pamięci tych repozytoriów (powrót na pulpit nie pobiera
+ * od nowa); poprzednia zawartość rzędu zostaje na ekranie do chwili wczytania nowej (bez migania i gubienia fokusu).
+ */
+internal class StartContent(private val a: ModernHomeActivity) {
+
+    @Immutable sealed class Item { abstract val key: String }
+    /** Zwykły kafelek pulpitu ([ModernHomeActivity.Card]); [rank] – numer Top 10, [badge] – odznaka na plakacie. */
+    @Immutable class TileItem(val tile: Tile, val rank: Int = 0, val badge: String = "") : Item() { override val key get() = tile.key }
+    /** „Co teraz leci”: bieżąca audycja z postępem i następną pozycją. */
+    @Immutable class NowItem(override val key: String, val channel: Channel, val logo: String, val title: String, val start: Long, val end: Long,
+                             val live: Boolean, val next: String) : Item()
+    /** „Program TV”: kanał i najbliższe audycje ([lines]: godzina, tytuł; pierwsza – trwająca). */
+    @Immutable class GuideItem(override val key: String, val channel: Channel, val logo: String, val lines: List<Pair<String, String>>, val hasCurrent: Boolean) : Item()
+    /** Transmisja sportowa: trwająca ([live]) albo nadchodząca ([whenLabel]). */
+    @Immutable class SportItem(override val key: String, val channel: Channel, val logo: String, val title: String, val desc: String,
+                               val start: Long, val end: Long, val live: Boolean, val whenLabel: String, val programme: Programme) : Item()
+    /** Mecz z wyników: [label] – minuta / „KONIEC” / termin, [league] – nazwa rozgrywek. */
+    @Immutable class MatchItem(override val key: String, val match: Scores.Match, val label: String, val league: String) : Item()
+    /** Tabela ligi (jeden blok na całą szerokość); [followed] – obserwowane drużyny (wyróżnione). */
+    @Immutable class TableItem(override val key: String, val league: Scores.League, val rows: List<ScoreData.StandRow>, val followed: Set<String>) : Item()
+    /** Wydarzenie kalendarza na liście („agenda”). */
+    @Immutable class EventItem(override val key: String, val event: StartCalendar.Event, val whenLabel: String) : Item()
+    /** Kalendarz w siatce: wydarzenia zakresu widoku [view] (dni liczy ekran). */
+    @Immutable class CalItem(override val key: String, val view: String, val events: List<StartCalendar.Event>) : Item()
+
+    /** [sig] – skrót treści: rząd o tej samej treści nie jest podmieniany (bez przerysowania i ponownego wczytywania obrazów). */
+    @Immutable class Row(val items: List<Item>, val sig: String = "")
+
+    private fun sigOf(items: List<Item>) = items.joinToString("\u0001") { x ->
+        when (x) {
+            is TileItem -> x.tile.let { t -> "${t.key}\u0002${t.title}\u0002${t.sub}\u0002${t.image}\u0002${t.progStart}\u0002${(t.fraction * 100).toInt()}\u0002${x.rank}\u0002${x.badge}" }
+            is NowItem -> "${x.key}\u0002${x.title}\u0002${x.start}\u0002${x.next}"
+            is GuideItem -> x.key + "\u0002" + x.lines.joinToString("\u0002") { it.first + it.second }
+            is SportItem -> "${x.key}\u0002${x.title}\u0002${x.live}\u0002${x.whenLabel}"
+            is MatchItem -> "${x.key}\u0002${x.match.shownScore}\u0002${x.label}\u0002${x.match.state}"
+            is TableItem -> x.key + "\u0002" + x.rows.joinToString("\u0002") { "${it.teamId}:${it.rank}:${it.points}:${it.played}" } + x.followed.joinToString(",")
+            is EventItem -> "${x.key}\u0002${x.event.title}\u0002${x.whenLabel}"
+            is CalItem -> x.view + "\u0002" + x.events.joinToString("\u0002") { it.id + it.start + it.title } + "\u0002" + StartCalendar.dayKey(StartCalendar.dateOf(System.currentTimeMillis()))
+        }
+    }
+
+    /** Wczytane rzędy wg identyfikatora sekcji (stan Compose – zmiana przerysowuje tylko dany rząd). */
+    val rows = mutableStateMapOf<String, Row>()
+    private val jobs = HashMap<String, Job>()
+    private var wanted: List<Section> = emptyList()
+    /** Liczba przeładowań (testy). */
+    var reloads = 0; private set
+
+    private fun start(s: Section) {
+        jobs.remove(s.id)?.cancel()
+        jobs[s.id] = a.lifecycleScope.launch {
+            val r = runCatching { load(s) }.onFailure { if (it !is kotlinx.coroutines.CancellationException) android.util.Log.w("StartContent", "sekcja ${s.type}", it) }
+                .getOrNull() ?: return@launch
+            val sig = sigOf(r); if (rows[s.id]?.sig != sig) rows[s.id] = Row(r, sig)
+        }
+    }
+
+    /** Przeładowanie sekcji treści [sections] (launcherowe pomijane); usunięte sekcje znikają ze stanu. */
+    fun refresh(sections: List<Section>) {
+        wanted = sections.filter { it.type !in LAUNCHER }
+        rows.keys.toList().forEach { id -> if (wanted.none { it.id == id }) rows.remove(id) }
+        jobs.keys.toList().forEach { id -> if (wanted.none { it.id == id }) jobs.remove(id)?.cancel() }
+        if (wanted.isEmpty()) return
+        reloads++
+        wanted.forEach { start(it) }
+    }
+
+    /** Ponowne wczytanie tylko sekcji rodzajów [types] (wyniki na żywo, kalendarz po zmianie) – reszta pulpitu bez zmian. */
+    fun reloadTypes(types: Set<String>) { wanted.filter { it.type in types }.forEach { start(it) } }
+    fun hasTypes(types: Set<String>) = wanted.any { it.type in types }
+
+    fun cancel() { jobs.values.forEach { it.cancel() }; jobs.clear() }
+
+    // ---------------- wspólne ----------------
+
+    private fun plain(key: String, title: String, sub: String, image: String, kind: Kind, fraction: Float = -1f, run: () -> Unit) =
+        Tile(key, title, sub, image, kind, ModernHomeActivity.Feature(key, title, play = run, info = run), fraction, run = run)
+
+    /** Pusty rząd: jeden kafelek z wyjaśnieniem i akcją (rząd nigdy nie jest pusty – nagłówek ma do czego należeć). */
+    private fun hint(s: Section, icon: String, title: String, desc: String, run: () -> Unit): List<Item> =
+        listOf(TileItem(a.actionTile("hint:" + s.id, icon, title, desc, run)))
+
+    private fun logoOf(c: Channel) = c.logo.ifBlank { c.epgIcon ?: "" }
+    private fun open(type: String, arg: String = "", label: String = ""): () -> Unit = { X25Actions.run(a, X25Action(type, arg, label)) }
+
+    private fun channels(arg: String, limit: Int = CHANNEL_MAX): List<Channel> = when {
+        arg == StartLayout.SRC_FAV || arg.isBlank() -> Repository.favorites()
+        arg == StartLayout.SRC_RECENT -> Repository.recent(limit)
+        arg.startsWith(StartLayout.SRC_KEYS) -> StartLayout.keysOf(arg).mapNotNull { Repository.byKey(it) }
+        else -> Repository.channelsFor(arg)
+    }.asSequence().filter { !it.hidden }.take(limit).toList()
+
+    private fun noChannels(s: Section) = hint(s, X25Action.LIVE,
+        if (s.arg == StartLayout.SRC_FAV || s.arg.isBlank()) "Brak ulubionych kanałów" else "Brak kanałów",
+        if (Repository.channels.isEmpty()) "Dodaj listę kanałów w Ustawieniach." else "Dodaj kanały do ulubionych w menu kanału (★) albo zmień źródło sekcji.", open(X25Action.LIVE))
+
+    private suspend fun load(s: Section): List<Item> = when (s.type) {
+        StartLayout.CHANNELS -> channels(s.arg).map { TileItem(a.channelTile(s.id, it)) }.ifEmpty { noChannels(s) }
+        StartLayout.NOW -> nowItems(s)
+        StartLayout.GUIDE -> guideItems(s)
+        StartLayout.SPORT -> sportItems(s, null)
+        StartLayout.SPORT_LIVE -> sportItems(s, true)
+        StartLayout.SPORT_NEXT -> sportItems(s, false)
+        StartLayout.SC_RESULTS -> scoreItems(s)
+        StartLayout.SC_ROUND -> roundItems(s)
+        StartLayout.SC_TEAM -> teamItems(s, s.arg)
+        StartLayout.SC_TABLE -> tableItems(s)
+        StartLayout.CALENDAR -> calendarItems(s)
+        StartLayout.TOP10 -> top10(s)
+        StartLayout.STUBE -> stube(s)
+        StartLayout.ST_CONTINUE -> StremioStore.progress(40).filter { !it.finished }.map { TileItem(a.titleTile(it)) }
+            .ifEmpty { hint(s, X25Action.STREMIO, "Nic do kontynuowania", "Rozpoczęte filmy i seriale ze Stremio pojawią się tutaj.", open(X25Action.STREMIO)) }
+        StartLayout.ST_LIBRARY -> library(s)
+        StartLayout.CINEMA -> a.loadCinema().map { m -> TileItem(posterTile(s.id, m), badge = StremioUi.IN_CINEMAS_BADGE) }
+            .ifEmpty { hint(s, X25Action.STREMIO, "Brak repertuaru", "Dodaj klucz TMDB albo włącz wtyczkę z katalogiem filmów.", open(X25Action.STREMIO)) }
+        StartLayout.MACROS -> macros(s)
+        else -> emptyList()
+    }
+
+    // ---------------- telewizja ----------------
+
+    private fun nowItems(s: Section): List<Item> {
+        val now = System.currentTimeMillis()
+        val out = ArrayList<Item>()
+        for (c in channels(s.arg, CHANNEL_MAX * 2)) {
+            val p = runCatching { Repository.current(c, now) }.getOrNull() ?: continue
+            val n = runCatching { Repository.next(c, now) }.getOrNull()
+            a.noteEpgChange(p.end)
+            out += NowItem("now:" + c.key, c, logoOf(c), p.fullTitle.ifBlank { c.name }, p.start, p.end, pl.iptv.tv.data.isActualLiveBroadcast(p),
+                n?.let { NEXT_PREFIX + Fmt.time(it.start) + "  " + it.title }.orEmpty())
+            if (out.size >= CHANNEL_MAX) break
+        }
+        return out.ifEmpty { if (channels(s.arg, 1).isEmpty()) noChannels(s) else
+            hint(s, X25Action.GUIDE, "Brak programu TV", "Kanały tej sekcji nie mają programu – sprawdź adres EPG w Ustawieniach.", open(X25Action.GUIDE)) }
+    }
+
+    private fun guideItems(s: Section): List<Item> {
+        val now = System.currentTimeMillis()
+        val out = ArrayList<Item>()
+        for (c in channels(s.arg, GUIDE_MAX * 2)) {
+            val list = runCatching { Repository.programmesIn(c, now, now + GUIDE_WINDOW_MS) }.getOrDefault(emptyList()).take(GUIDE_LINES)
+            if (list.isEmpty()) continue
+            list.firstOrNull()?.let { a.noteEpgChange(it.end) }
+            out += GuideItem("guide:" + c.key, c, logoOf(c), list.map { Fmt.time(it.start) to it.title }, list.first().start <= now)
+            if (out.size >= GUIDE_MAX) break
+        }
+        return out.ifEmpty { if (channels(s.arg, 1).isEmpty()) noChannels(s) else
+            hint(s, X25Action.GUIDE, "Brak programu TV", "Kanały tej sekcji nie mają programu – sprawdź adres EPG w Ustawieniach.", open(X25Action.GUIDE)) }
+    }
+
+    /**
+     * Transmisje sportowe z EPG, okno [SPORT_WINDOW_MS]. [live]: true – tylko trwające, false – tylko nadchodzące, null – obie
+     * grupy (dawna wspólna sekcja). Kanały: źródło sekcji ([Section.arg]) – puste = automatycznie (kanały sportowe i ulubione),
+     * inaczej ulubione / grupa / wybrane kanały (wtedy każdy wskazany kanał jest traktowany jak sportowy).
+     */
+    private suspend fun sportItems(s: Section, live: Boolean?): List<Item> {
+        val now = System.currentTimeMillis()
+        val only = if (s.arg.isBlank()) null else channels(s.arg, SPORT_CHANNELS)
+        val found = withContext(Dispatchers.Default) { sportScan(Repository.channels, Repository.favorites(), now, only) }
+            .filter { (_, p) -> live == null || (p.start <= now) == live }
+        // następna zmiana rzędu: koniec trwającej albo początek nadchodzącej transmisji
+        found.minOfOrNull { (_, p) -> if (p.start > now) p.start else p.end }?.let { a.noteEpgChange(it) }
+        return found.map { (c, p) ->
+            val on = p.start <= now
+            SportItem("sport:" + c.key + ":" + p.start, c, logoOf(c), p.fullTitle, p.desc, p.start, p.end, on, if (on) LIVE_LABEL else whenLabel(p.start, now), p)
+        }.ifEmpty<List<Item>, List<Item>> {
+            if (only != null && only.isEmpty()) noChannels(s)
+            else hint(s, X25Action.EPG_SEARCH, when (live) { true -> "Brak transmisji na żywo"; false -> "Brak nadchodzących transmisji"; else -> "Brak transmisji sportowych" },
+                if (only != null) "Wybrane kanały nie mają teraz wydarzeń sportowych w programie TV – zmień kanały sekcji." else "W programie TV najbliższych godzin nie ma wydarzeń sportowych.",
+                open(X25Action.EPG_SEARCH))
+        }
+    }
+
+    // ---------------- wyniki ----------------
+
+    private fun openScoreSettings(): () -> Unit = { a.startActivity(SettingsActivity.intentFrom(a).putExtra("tab", SCORES_TAB)) }
+    private fun pickLeague(s: Section) = hint(s, PlayerIcon.SPORT, "Wybierz ligę", "Wskaż rozgrywki w „Konfiguruj źródło”.") { StartCustomizeUi.configure(a, s) }
+    private fun noData(s: Section, l: Scores.League?) = hint(s, PlayerIcon.SPORT, "Brak danych", when {
+        l != null && !ScoreData.supports(l) -> "Te rozgrywki wymagają klucza API-Football (Ustawienia → Wyniki i pogoda)."
+        else -> "Nie udało się pobrać danych – spróbuj później."
+    }, openScoreSettings())
+
+    private fun matchItems(sectionId: String, list: List<Scores.Match>, now: Long): List<Item> =
+        list.distinctBy { it.id }.take(MATCH_MAX).map { m -> MatchItem("m:$sectionId:${m.id}", m, matchLabel(m, now), StartCalendar.leagueLabel(m.leagueName)) }
+
+    private fun order(l: List<Scores.Match>) = l.sortedWith(compareBy<Scores.Match>({ when (it.state) { Scores.State.LIVE -> 0; Scores.State.PRE -> 1; else -> 2 } },
+        { if (it.state == Scores.State.POST) -it.start else it.start }))
+
+    /** Wyniki: obserwowane (jak pasek wyników w odtwarzaczu), wybrana liga (dziś + ostatnie) albo drużyna. */
+    private suspend fun scoreItems(s: Section): List<Item> {
+        val now = System.currentTimeMillis()
+        if (s.arg.startsWith(StartLayout.SC_TEAM_PREFIX)) return teamItems(s, s.arg.removePrefix(StartLayout.SC_TEAM_PREFIX))
+        if (s.arg.startsWith(StartLayout.SC_LEAGUE)) {
+            val l = Scores.league(s.arg.removePrefix(StartLayout.SC_LEAGUE)) ?: return pickLeague(s)
+            if (!ScoreData.supports(l)) return noData(s, l)
+            val today = runCatching { ScoreData.today(l) }.getOrDefault(emptyList())
+            val recent = runCatching { ScoreData.recent(l) }.getOrDefault(emptyList())
+            val next = if (today.isEmpty()) runCatching { ScoreData.upcoming(l) }.getOrDefault(emptyList()).take(6) else emptyList()
+            return matchItems(s.id, order(today) + next + recent.filter { r -> today.none { it.id == r.id } }, now).ifEmpty { noData(s, l) }
+        }
+        if (Scores.follows.isEmpty()) return hint(s, PlayerIcon.SPORT, "Brak obserwowanych", "Dodaj ligi lub drużyny w Ustawienia → Wyniki i pogoda albo wskaż ligę w źródle sekcji.", openScoreSettings())
+        val list = if (Scores.last.isEmpty() || now - Scores.lastAt > SCORES_STALE_MS || Scores.due(now)) runCatching { Scores.fetch() }.getOrDefault(Scores.last) else Scores.last
+        return matchItems(s.id, list, now).ifEmpty { hint(s, PlayerIcon.SPORT, "Dziś bez meczów", "Obserwowane ligi i drużyny nie grają dzisiaj – terminarz pokaże sekcja „Nadchodząca kolejka”.", openScoreSettings()) }
+    }
+
+    private suspend fun roundItems(s: Section): List<Item> {
+        val l = Scores.league(s.arg) ?: return pickLeague(s)
+        if (!ScoreData.supports(l)) return noData(s, l)
+        val list = runCatching { ScoreData.upcoming(l) }.getOrNull() ?: return noData(s, l)
+        return matchItems(s.id, list, System.currentTimeMillis()).ifEmpty { hint(s, PlayerIcon.SPORT, "Brak zaplanowanych meczów", "W najbliższych dniach ta liga nie gra.", openScoreSettings()) }
+    }
+
+    private suspend fun teamItems(s: Section, arg: String): List<Item> {
+        val t = ScoreData.teamOf(arg) ?: return hint(s, PlayerIcon.SPORT, "Wybierz drużynę", "Wskaż drużynę w „Konfiguruj źródło”.") { StartCustomizeUi.configure(a, s) }
+        if (!ScoreData.supports(t.league)) return noData(s, t.league)
+        val list = runCatching { ScoreData.team(t.league, t.teamId) }.getOrNull() ?: return noData(s, t.league)
+        return matchItems(s.id, list, System.currentTimeMillis()).ifEmpty { noData(s, t.league) }
+    }
+
+    private suspend fun tableItems(s: Section): List<Item> {
+        val l = Scores.league(s.arg) ?: return pickLeague(s)
+        if (!ScoreData.supports(l)) return noData(s, l)
+        val rows = runCatching { ScoreData.standings(l) }.getOrNull().orEmpty()
+        if (rows.isEmpty()) return noData(s, l)
+        return listOf(TableItem("table:" + s.id, l, rows, Scores.follows.filter { it.league == l.id }.mapNotNull { it.team }.toSet()))
+    }
+
+    // ---------------- kalendarz ----------------
+
+    private suspend fun calendarItems(s: Section): List<Item> {
+        val now = System.currentTimeMillis()
+        val view = s.arg.ifBlank { StartCalendar.VIEW_WEEK }
+        val today = StartCalendar.dateOf(now)
+        if (view == StartCalendar.VIEW_AGENDA) {
+            val events = StartCalendar.events(now - 2 * 3_600_000L, now + AGENDA_DAYS * 86_400_000L).take(AGENDA_MAX)
+            return listOf<Item>(TileItem(a.actionTile("cal:add:" + s.id, PlayerIcon.PLUS, "Dodaj do kalendarza", "Transmisja z programu TV, mecz albo własna notatka") {
+                StartCalendarUi.day(a, today) })) + events.map { e -> EventItem("ev:" + s.id + ":" + e.id, e, dayLabel(e.start, now)) }
+        }
+        val days = StartCalendar.days(view, today)
+        val events = StartCalendar.events(StartCalendar.startOf(days.first()), StartCalendar.startOf(days.last().plusDays(1)))
+        // rząd zmienia się o północy (nowy „dzisiejszy” dzień)
+        a.noteEpgChange(StartCalendar.startOf(today.plusDays(1)))
+        return listOf(CalItem("cal:" + s.id, view, events))
+    }
+
+    // ---------------- Stremio / TMDB ----------------
+
+    private fun posterTile(sectionId: String, m: StremioMetaPreview, sub: String = ""): Tile =
+        plain("$sectionId:${m.id}", m.name.ifBlank { "Stremio" }, sub.ifBlank { m.releaseInfo.ifBlank { if (m.type == "series") "Serial" else "Film" } }, m.poster, Kind.POSTER) { a.openMeta(m) }
+
+    private fun specOf(arg: String): StremioTop10.RowSpec? {
+        val key = arg.substringBefore('/'); val type = arg.substringAfter('/', "movie")
+        val p = StremioTop10.PLATFORMS.firstOrNull { it.key == key } ?: return null
+        return StremioTop10.RowSpec(p, if (type == "series") "series" else "movie")
+    }
+
+    private suspend fun top10(s: Section): List<Item> {
+        val key = { TmdbKeyUi.show(a) { a.startScreen.reload() } }
+        if (!StremioTmdb.available) return hint(s, ModernIcons.INFO, "Top 10 wymaga klucza TMDB", "Dodaj bezpłatny klucz TMDB – ranking platform pojawi się tutaj.", key)
+        val spec = specOf(s.arg) ?: return hint(s, X25Icons.EDIT, "Wybierz platformę", "Wskaż platformę w „Konfiguruj źródło”.") { StartCustomizeUi.configure(a, s) }
+        StremioTop10.init(a)
+        fun items(l: List<StremioMetaPreview>) = l.take(StremioTop10.SIZE).mapIndexed { i, m -> TileItem(posterTile(s.id, m), rank = i + 1) }
+        val cached = withContext(Dispatchers.IO) { StremioTop10.cached(spec)?.items.orEmpty() }
+        // zapis od razu na ekran, nieaktualny odświeżany w tle
+        if (cached.isNotEmpty()) rows[s.id] = Row(items(cached))
+        val fresh = if (cached.isEmpty() || StremioTop10.isStale(spec)) runCatching { StremioTop10.refresh(spec) }.getOrNull().orEmpty() else cached
+        return items(fresh.ifEmpty { cached }).ifEmpty { hint(s, X25Action.STREMIO, "Ranking chwilowo niedostępny", "Nie udało się pobrać listy – spróbuj później.", open(X25Action.STREMIO)) }
+    }
+
+    /** Biblioteka „Do obejrzenia”; seriale z odcinkiem wydanym w ostatnich [NEW_EPISODE_DAYS] dniach i nieobejrzanym – odznaka i pierwszeństwo. */
+    private suspend fun library(s: Section): List<Item> {
+        val all = withContext(Dispatchers.IO) { StremioLibrary.all() }.take(LIBRARY_MAX)
+        if (all.isEmpty()) return hint(s, X25Action.STREMIO, "Biblioteka jest pusta", "Dodaj tytuły przyciskiem „Do obejrzenia” w szczegółach Stremio.", open(X25Action.STREMIO))
+        if (rows[s.id] == null) rows[s.id] = Row(all.map { TileItem(posterTile(s.id, it)) })
+        val gate = Semaphore(3)
+        val fresh = HashMap<String, String>()
+        kotlinx.coroutines.coroutineScope {
+            all.filter { it.type == "series" && it.id.startsWith("tt") }.take(NEW_EPISODE_CHECKS).forEach { m ->
+                launch { gate.withPermit { newEpisode(m)?.let { synchronized(fresh) { fresh[m.id] = it } } } }
+            }
+        }
+        return all.sortedByDescending { it.id in fresh }.map { m ->
+            val label = fresh[m.id]
+            if (label != null) TileItem(posterTile(s.id, m, label), badge = NEW_EPISODE_BADGE) else TileItem(posterTile(s.id, m))
+        }
+    }
+
+    private suspend fun newEpisode(m: StremioMetaPreview): String? {
+        val meta = runCatching { StremioMetas.get("series", m.id) }.getOrNull() ?: return null
+        val now = System.currentTimeMillis(); val from = now - NEW_EPISODE_DAYS * 86_400_000L
+        val recent = meta.videos.filter { v -> releasedMs(v.released).let { it in from..now } }
+        if (recent.isEmpty()) return null
+        val watched = runCatching { StremioStore.watchedIds(m.id) }.getOrDefault(emptySet())
+        val v = recent.filter { it.id !in watched }.maxByOrNull { releasedMs(it.released) } ?: return null
+        return if (v.season > 0 || v.episode > 0) "S${v.season}E${v.episode}" else v.title
+    }
+
+    // ---------------- STube ----------------
+
+    private fun videoTile(sectionId: String, v: YtVideo) = plain("$sectionId:${v.id}", v.title.ifBlank { "Film" }, v.channel, v.thumb, Kind.WIDE) { X25Actions.playVideo(a, v) }
+
+    /** „Na czasie” – to samo źródło i pamięć co rząd STube: API z kluczem, inaczej lista bez klucza (YouTube nie ma już strony trendów). */
+    private suspend fun trending(): List<YtVideo> {
+        if (pl.iptv.tv.data.YouTubeRepository.publicAvailable) runCatching { pl.iptv.tv.data.YouTubeRepository.cachedTrending(null, null).videos }.getOrNull()
+            ?.takeIf { it.isNotEmpty() }?.let { return it }
+        return runCatching { YtKeyless.kiosk(YtKeyless.PODCASTS) }.getOrDefault(emptyList()).ifEmpty { runCatching { YtKeyless.kiosk(YtKeyless.MUSIC) }.getOrDefault(emptyList()) }
+    }
+
+    private suspend fun stube(s: Section): List<Item> {
+        val openStube = open(X25Action.STUBE)
+        fun connect() = hint(s, X25Action.STUBE, "Połącz sesję YouTube", "Rekomendacje i subskrypcje pojawią się po połączeniu konta w STube.", openStube)
+        return when (s.arg) {
+            StartLayout.YT_SUBS -> if (!YtSession.connected) connect() else runCatching { YtSession.subscriptions().videos }.getOrDefault(emptyList())
+                .take(VIDEO_MAX).map { TileItem(videoTile(s.id, it)) }.ifEmpty { connect() }
+            StartLayout.YT_TRENDING -> trending().take(VIDEO_MAX).map { TileItem(videoTile(s.id, it)) }
+                .ifEmpty { hint(s, X25Action.STUBE, "Na czasie – brak danych", "Nie udało się pobrać listy – otwórz STube.", openStube) }
+            StartLayout.YT_MIXES -> {
+                val hist = runCatching { StubeHistory.watched(100) }.getOrDefault(emptyList())
+                withContext(Dispatchers.Default) { runCatching { StubeMixes.build(hist) }.getOrDefault(emptyList()) }.take(VIDEO_MAX).map { m ->
+                    TileItem(plain("${s.id}:${m.id}", m.title, m.subtitle, m.thumb, Kind.WIDE, run = open(X25Action.MIX, m.id, m.title)))
+                }.ifEmpty { hint(s, X25Action.MIX, "Brak składanek", "Miksy powstają z historii oglądania w STube.", openStube) }
+            }
+            StartLayout.YT_LINKS -> StubeLinks.all().map { l ->
+                TileItem(plain("${s.id}:${l.id}", l.title, if (l.kind == "channel") "Kanał" else "Playlista", l.thumb, Kind.WIDE,
+                    run = open(X25Action.STUBE_PLAYLIST, STubeScreen.PL_LINK + l.id, l.title)))
+            }.ifEmpty { hint(s, X25Action.PLAYLISTS, "Brak zapisanych linków", "Dodaj link kanału lub playlisty w STube → Dla Ciebie → Moje linki.", openStube) }
+            else -> if (!YtSession.connected) connect() else runCatching { YtSession.home().videos }.getOrDefault(emptyList())
+                .take(VIDEO_MAX).map { TileItem(videoTile(s.id, it)) }.ifEmpty { connect() }
+        }
+    }
+
+    // ---------------- szybkie akcje ----------------
+
+    private suspend fun macros(s: Section): List<Item> {
+        val out = ArrayList<Tile>()
+        Repository.byKey(Prefs.lastChannel)?.takeIf { !it.hidden }?.let { c ->
+            out += a.actionTile("m:last", X25Action.LIVE, "Ostatni kanał", c.name) { X25Actions.playChannel(a, c) } }
+        StartLayout.keysOf(s.arg).mapNotNull { Repository.byKey(it) }.filter { !it.hidden }.forEach { c ->
+            out += a.actionTile("m:ch:" + c.key, X25Action.CHANNEL, c.name, "Włącz kanał") { X25Actions.playChannel(a, c) } }
+        out += a.actionTile("m:fav", X25Action.FAVORITES, "Ulubione kanały", "Odtwarzanie ulubionych po kolei", open(X25Action.FAVORITES))
+        out += a.actionTile("m:music", ModernIcons.PLAYLIST, "Tryb muzyczny STube", "Muzyka z widokiem okładki i tekstem") {
+            Prefs.ytMusicView = true; X25Actions.run(a, X25Action(X25Action.STUBE_ROW, STubeScreen.ROW_MUSIC)) }
+        runCatching { StubeHistory.watched(1) }.getOrDefault(emptyList()).firstOrNull()?.let { v ->
+            out += a.actionTile("m:video", X25Action.STUBE, "Ostatnie wideo", v.title.ifBlank { "STube" }) { X25Actions.playVideo(a, v.toVideo()) } }
+        runCatching { StremioStore.progress(5) }.getOrDefault(emptyList()).firstOrNull { !it.finished }?.let { t ->
+            out += a.actionTile("m:resume", X25Action.STREMIO, "Wznów film / serial", listOf(t.name, t.videoLabel).filter { it.isNotBlank() }.joinToString(" · ")) {
+                a.startActivity(StremioPlayerActivity.resumeIntent(a, t)) } }
+        out += a.actionTile("m:guide", X25Action.GUIDE, "Program TV", "Przewodnik po programie", open(X25Action.GUIDE))
+        return out.map { TileItem(it) }
+    }
+
+    // ---------------- akcje kafelków specjalnych ----------------
+
+    fun play(c: Channel) = X25Actions.playChannel(a, c)
+    fun guide(c: Channel) = a.startActivity(Intent(a, GuideActivity::class.java).putExtra(GuideActivity.EXTRA_CHANNEL, c.key))
+
+    /** Transmisja: trwająca – od razu kanał; nadchodząca – okno z akcjami (kanał, program, kalendarz, przypomnienie). */
+    fun openSport(i: SportItem) { if (i.live) play(i.channel) else sportMenu(i) }
+
+    fun sportMenu(i: SportItem) {
+        val ev = StartCalendar.tvEvent(i.channel, i.programme)
+        val items = ArrayList<CardSheet.Action>()
+        items += CardSheet.Action("Włącz kanał", PlayerIcon.PLAY, i.channel.name) { play(i.channel) }
+        items += CardSheet.Action("Program TV", PlayerIcon.CHAPTERS) { guide(i.channel) }
+        items += if (StartCalendar.has(ev.id)) CardSheet.Action(StartCalendarUi.REMOVE, PlayerIcon.TRASH) { StartCalendar.remove(ev.id) }
+            else CardSheet.Action(StartCalendarUi.ADD, PlayerIcon.PLUS, i.whenLabel) { StartCalendar.add(ev); X25Actions.toast(a, StartCalendarUi.ADDED) }
+        if (!i.live) items += CardSheet.Action("Ustaw przypomnienie", PlayerIcon.CHECK) { StartCalendarUi.remind(a, i.channel, i.programme) }
+        CardSheet.actions(a, i.title, items, subtitle = listOf(i.whenLabel + " – " + Fmt.time(i.end), i.channel.name).joinToString("  ·  "))
+    }
+
+    companion object {
+        /** Sekcje bez wczytywanej treści (aplikacje, skróty i widżety systemu) – rysuje je sam pulpit. */
+        val LAUNCHER = setOf(StartLayout.FAV, StartLayout.APPS, StartLayout.SYSTEM, StartLayout.APP_GROUP, StartLayout.SHORTCUTS)
+        const val CHANNEL_MAX = 24; const val GUIDE_MAX = 12; const val GUIDE_LINES = 4; const val VIDEO_MAX = 24; const val LIBRARY_MAX = 40
+        const val GUIDE_WINDOW_MS = 8 * 3_600_000L
+        const val SPORT_WINDOW_MS = 12 * 3_600_000L; const val SPORT_MAX = 24; const val SPORT_CHANNELS = 250
+        const val NEW_EPISODE_DAYS = 21; const val NEW_EPISODE_CHECKS = 12
+        const val MATCH_MAX = 30; const val SCORES_STALE_MS = 60_000L; const val SCORES_TAB = 8; const val AGENDA_DAYS = 30L; const val AGENDA_MAX = 40
+        /** Sekcje odświeżane same: wyniki (częściej przy meczach na żywo) i kalendarz. */
+        val LIVE_SCORE_TYPES = setOf(StartLayout.SC_RESULTS)
+        const val SCORE_LIVE_MS = 30_000L; const val SCORE_IDLE_MS = 5 * 60_000L
+        const val NEXT_PREFIX = "Następnie "; const val LIVE_LABEL = "NA ŻYWO"; const val NEW_EPISODE_BADGE = "NOWY ODCINEK"
+
+        private val SPORT_CHANNEL = Regex("sport|eleven|eurosport|viaplay|dazn|golf|fight|extreme|motowizja|nba|nfl|laliga|tenis|tennis|\\bf1\\b", RegexOption.IGNORE_CASE)
+        private val SPORT_WORD = Regex("mecz|liga |ligi |puchar|mistrzostw|grand prix|turniej|wyścig|skoki|siatk|koszyk|piłka|tenis|boks|gala |mma|ufc|ksw|żużel|formuł|" +
+            "ekstraklas|bundeslig|premier league|serie a|laliga|nba|nhl|atp|wta|kolarstw|lekkoatlet|biathlon|hokej|rugby|golf|snooker|dart", RegexOption.IGNORE_CASE)
+        private val SPORT_SKIP = Regex("magazyn|studio|powtórka|skrót|retransmisja|film|serial", RegexOption.IGNORE_CASE)
+
+        /** Tytuł sekcji na pulpicie i w panelu edycji: własny nagłówek z Trybu Edycji ([Section.title]) albo nazwa rodzaju ze źródłem. */
+        fun titleOf(s: Section): String {
+            if (s.title.isNotBlank()) return s.title
+            fun src(arg: String) = when {
+                arg == StartLayout.SRC_FAV || arg.isBlank() -> "Ulubione"
+                arg == StartLayout.SRC_RECENT -> "Ostatnio oglądane"
+                arg.startsWith(StartLayout.SRC_KEYS) -> "Wybrane kanały"
+                else -> Ui.stripIcon(arg)
+            }
+            return when (s.type) {
+                StartLayout.FAV -> "Ulubione aplikacje"
+                StartLayout.APPS -> "Wszystkie aplikacje"
+                StartLayout.SYSTEM -> "Pamięć i ustawienia systemowe"
+                StartLayout.APP_GROUP -> "Grupa aplikacji"
+                StartLayout.SHORTCUTS -> "Skróty systemowe"
+                StartLayout.CHANNELS -> "Kanały TV – " + src(s.arg)
+                StartLayout.NOW -> "Teraz w TV – " + src(s.arg)
+                StartLayout.GUIDE -> "Program TV – " + src(s.arg)
+                StartLayout.SPORT -> "Sport na żywo i nadchodzące"
+                StartLayout.SPORT_LIVE -> "Sport na żywo" + sportSrc(s.arg)
+                StartLayout.SPORT_NEXT -> "Sport – nadchodzące" + sportSrc(s.arg)
+                StartLayout.SC_RESULTS -> when {
+                    s.arg.startsWith(StartLayout.SC_LEAGUE) -> "Wyniki – " + leagueName(s.arg.removePrefix(StartLayout.SC_LEAGUE))
+                    s.arg.startsWith(StartLayout.SC_TEAM_PREFIX) -> "Wyniki – " + (ScoreData.teamOf(s.arg.removePrefix(StartLayout.SC_TEAM_PREFIX))?.name ?: "drużyna")
+                    else -> "Wyniki – obserwowane"
+                }
+                StartLayout.SC_TABLE -> "Tabela – " + leagueName(s.arg)
+                StartLayout.SC_ROUND -> "Nadchodząca kolejka – " + leagueName(s.arg)
+                StartLayout.SC_TEAM -> "Terminarz – " + (ScoreData.teamOf(s.arg)?.name ?: "drużyna")
+                StartLayout.CALENDAR -> "Kalendarz"
+                StartLayout.TOP10 -> s.arg.substringBefore('/').let { k -> StremioTop10.PLATFORMS.firstOrNull { it.key == k } }
+                    ?.let { "Top 10 ${if (s.arg.endsWith("/series")) "Seriale" else "Filmy"} – ${it.name}" } ?: "Top 10"
+                StartLayout.STUBE -> "STube – " + (StartLayout.YT_SOURCES.firstOrNull { it.first == s.arg }?.second ?: "Dla Ciebie")
+                StartLayout.ST_CONTINUE -> "Stremio – Kontynuuj oglądanie"
+                StartLayout.ST_LIBRARY -> "Stremio – Moja biblioteka"
+                StartLayout.CINEMA -> "Obecnie w kinach"
+                StartLayout.MACROS -> "Szybkie akcje"
+                else -> s.type
+            }
+        }
+
+        private fun leagueName(id: String) = Scores.league(id)?.let { StartCalendar.leagueLabel(it.name) } ?: "liga"
+        private fun sportSrc(arg: String) = when {
+            arg.isBlank() -> ""
+            arg == StartLayout.SRC_FAV -> " – Ulubione"
+            arg == StartLayout.SRC_RECENT -> " – Ostatnio oglądane"
+            arg.startsWith(StartLayout.SRC_KEYS) -> " – Wybrane kanały"
+            else -> " – " + Ui.stripIcon(arg)
+        }
+
+        /** Etykieta meczu: minuta (na żywo), „KONIEC” (z datą, gdy nie dziś) albo termin. */
+        fun matchLabel(m: Scores.Match, now: Long): String = when (m.state) {
+            Scores.State.LIVE -> m.clock.ifBlank { LIVE_LABEL }
+            Scores.State.POST -> if (m.start > 0 && StartCalendar.dateOf(m.start) != StartCalendar.dateOf(now)) "KONIEC · " + shortDate(m.start) else "KONIEC"
+            else -> if (m.start > 0) dayLabel(m.start, now) else "–"
+        }
+
+        fun shortDate(ms: Long): String = StartCalendar.dateOf(ms).let { "${it.dayOfMonth}.${it.monthValue.toString().padStart(2, '0')}" }
+        val WEEKDAYS = listOf("pon.", "wt.", "śr.", "czw.", "pt.", "sob.", "niedz.")
+
+        /** „20:45” (dziś), „jutro 18:00”, dalej „sob. 6.12 18:00”. */
+        fun dayLabel(start: Long, now: Long): String {
+            val d0 = StartCalendar.dateOf(now); val d1 = StartCalendar.dateOf(start)
+            return when {
+                d1 == d0 -> Fmt.time(start)
+                d1 == d0.plusDays(1) -> "jutro " + Fmt.time(start)
+                else -> WEEKDAYS[d1.dayOfWeek.value - 1] + " " + shortDate(start) + " " + Fmt.time(start)
+            }
+        }
+
+        /** Wybór transmisji sportowych z programu TV (czysta funkcja – wątek tła). Pary (kanał, audycja), bez powtórzeń wydarzenia. */
+        fun sportScan(channels: List<Channel>, favorites: List<Channel>, now: Long, only: List<Channel>? = null): List<Pair<Channel, Programme>> {
+            val favKeys = favorites.mapTo(HashSet()) { it.key }
+            // [only] – kanały wskazane przez użytkownika w źródle sekcji (każdy liczony jak sportowy)
+            val pool = only ?: (favorites + channels.asSequence().filter { !it.hidden && SPORT_CHANNEL.containsMatchIn(it.name + " " + it.group) }.take(SPORT_CHANNELS))
+                .distinctBy { it.key }
+            val out = ArrayList<Pair<Channel, Programme>>()
+            for (c in pool) {
+                val sportChannel = only != null || SPORT_CHANNEL.containsMatchIn(c.name + " " + c.group)
+                for (p in runCatching { Repository.programmesIn(c, now, now + SPORT_WINDOW_MS) }.getOrDefault(emptyList())) {
+                    val text = p.title + " " + p.subTitle
+                    val sportCat = p.category.contains("sport", ignoreCase = true)
+                    val word = SPORT_WORD.containsMatchIn(text)
+                    val ok = when {
+                        p.live && (sportChannel || sportCat || word) -> true
+                        SPORT_SKIP.containsMatchIn(text) -> false
+                        sportChannel -> word || (sportCat && pl.iptv.tv.data.isActualLiveBroadcast(p))
+                        else -> sportCat && word
+                    }
+                    if (ok) out += c to p
+                }
+            }
+            fun norm(t: String) = t.lowercase().filter { it.isLetterOrDigit() }.take(28)
+            return out.sortedWith(compareBy<Pair<Channel, Programme>>({ it.second.start > now }, { it.second.start }, { it.first.key !in favKeys }))
+                .distinctBy { norm(it.second.title) + "/" + it.second.start / 600_000L }.take(SPORT_MAX)
+        }
+
+        /** „20:45” dla dzisiejszych, „jutro 18:00” dla jutrzejszych. */
+        fun whenLabel(start: Long, now: Long): String {
+            val z = java.time.ZoneId.systemDefault()
+            val d0 = java.time.Instant.ofEpochMilli(now).atZone(z).toLocalDate(); val d1 = java.time.Instant.ofEpochMilli(start).atZone(z).toLocalDate()
+            return (if (d1.isAfter(d0)) "jutro " else "") + Fmt.time(start)
+        }
+
+        fun releasedMs(s: String): Long = if (s.isBlank()) 0L else runCatching { java.time.Instant.parse(s).toEpochMilli() }.getOrElse {
+            runCatching { java.time.LocalDate.parse(s.take(10)).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrDefault(0L)
+        }
+    }
+}

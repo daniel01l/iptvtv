@@ -71,6 +71,8 @@ class PlayerActivity : BaseActivity() {
         const val EXTRA_GROUP = "group"
         const val EXTRA_START = "start"
         const val EXTRA_END = "end"
+        /** (Po 7.40) Kanał uruchomiony akcją startową (zimny start aplikacji / launchera) – pierwszy start przez [ColdStartGate]. */
+        const val EXTRA_AUTO_START = "auto_start"
         private const val RECENT_AFTER_MS = 60_000L
         /** (7.3) Motyw Nowoczesny: kanał w „Ostatnio oglądanych” już po 10 s oglądania. */
         const val RECENT_AFTER_MODERN_MS = 10_000L
@@ -481,7 +483,10 @@ class PlayerActivity : BaseActivity() {
         // (7.28+) najpierw strumień (setMediaSource + prepare), potem układ paska / HUD motywu i wyszukiwanie Cast –
         // start kanału nie czeka na budowę nakładek v1 / v2
         super.onStart(); initPlayer()
-        playCurrent()
+        // (Po 7.40) kanał z akcji startowej: najpierw bramka gotowości (sieć potwierdzona, powierzchnia obrazu w oknie), potem start
+        // ze strażnikiem pierwszej klatki – raz na intencję (powrót z menu startuje już zwyczajnie)
+        if (intent.getBooleanExtra(EXTRA_AUTO_START, false) && !isCatchup) { intent.removeExtra(EXTRA_AUTO_START); coldStart() }
+        else playCurrent()
         applyInfoBarPosition()
         CastHub.attach(this, CastHub.Kind.LIVE, castLocal)       // (7.25) wyszukiwanie urządzeń w pobliżu
         // pierwszy kanał na żywo: instrukcja obsługi (raz)
@@ -491,7 +496,10 @@ class PlayerActivity : BaseActivity() {
     override fun onResume() {
         super.onResume()
         // ekran w pełni widoczny – obraz zawsze z powrotem na tę powierzchnię
-        playerView.post { if (player != null) { ensureSurfaceType(); Playback.reattach(playerView); if (isCatchup) playerView.showController() } }
+        // (Po 7.40) zimny start: powierzchnia podpięta przed chwilą w onStart – bez ponownego odpinania i podpinania (to samo
+        // zerowało wyjście obrazu dekodera tuż po pierwszym prepare(); na części boxów kończyło się zamrożoną pierwszą klatką)
+        val keepSurface = coldResume; coldResume = false
+        playerView.post { if (player != null) { ensureSurfaceType(); if (keepSurface) Playback.attach(playerView) else Playback.reattach(playerView); if (isCatchup) playerView.showController() } }
         handler.removeCallbacks(scoresTick); handler.postDelayed(scoresTick, 2000)
         showGoals(pl.iptv.tv.data.Scores.takeGoals())          // gole wykryte, gdy odtwarzacz był w tle (menu, przewodnik)
         updateAutoPip()
@@ -499,6 +507,7 @@ class PlayerActivity : BaseActivity() {
 
     override fun onStop() {
         super.onStop()
+        coldGate?.cancel(); coldGate = null; coldPending = false; coldResume = false      // (Po 7.40) bramka startu nie przeżywa schowania ekranu
         handler.removeCallbacksAndMessages(null)
         resetGoalBox()                   // (7.32) bez zawieszonego powiadomienia o golu po powrocie
         recentScheduled = false
@@ -916,11 +925,33 @@ class PlayerActivity : BaseActivity() {
         }
     }
 
+    /** (Po 7.40) Trwająca bramka zimnego startu; [coldPending] – najbliższy start kanału uzbraja strażnika pierwszej klatki. */
+    private var coldGate: ColdStartGate.Wait? = null
+    private var coldPending = false
+    private var coldResume = false
+    /** Starty kanału przez bramkę zimnego startu (testy, diagnostyka). */
+    var coldStarts = 0; private set
+
+    /**
+     * (Po 7.40) Pierwszy kanał po uruchomieniu aplikacji: start dopiero po [ColdStartGate.await] (sieć potwierdzona, powierzchnia
+     * obrazu w oknie z niezerowym rozmiarem – dla LibVLC powierzchni pilnuje sam silnik, bo jego widok powstaje przy starcie).
+     * Zmiana kanału pilotem w trakcie czekania anuluje bramkę ([playCurrent]).
+     */
+    private fun coldStart() {
+        coldStarts++; coldResume = true
+        val vlc = list.getOrNull(pos)?.let { playbackConfig(it).kind == PlayerKind.LIBVLC } == true
+        var fired = false
+        val w = ColdStartGate.await(this, surface = { vlc || ColdStartGate.surfaceReady(playerView.videoSurfaceView) },
+            alive = { !isFinishing && !isDestroyed }) { fired = true; coldGate = null; coldPending = true; playCurrent() }
+        if (!fired) coldGate = w
+    }
+
     /** Pozycja ostatnio odtworzonego kanału – do cofnięcia, gdy PIN nie zostanie podany. */
     private var lastOkPos = -1
 
     private fun playCurrent(keepRetries: Boolean = false) {
         val p = player ?: return
+        coldGate?.cancel(); coldGate = null
         if (pl.iptv.tv.data.Parental.needsPin(list[pos])) {
             p.pause()
             ParentalUi.require(this, "🔒 ${list[pos].name} – podaj PIN", onCancel = {
@@ -934,6 +965,8 @@ class PlayerActivity : BaseActivity() {
             retries = 0
             handler.removeCallbacks(addRecent); recentScheduled = false
         }
+        // (Po 7.40) start z bramki zimnego startu – strażnik pierwszej klatki silnika (raz; archiwum bez niego)
+        val cold = coldPending && !isCatchup; coldPending = false
         val ch = list[pos]
         Prefs.lastChannel = ch.key
         errorTv.visibility = View.GONE
@@ -953,6 +986,7 @@ class PlayerActivity : BaseActivity() {
         if (eff.kind == PlayerKind.CAST) { engines.switchTo(PlayerKind.CAST); CastHub.switchMedia(liveMedia(ch, url)); return }
         if (eff.kind == PlayerKind.LIBVLC) {
             engines.switchTo(PlayerKind.LIBVLC)          // Media3 zwolniony synchronicznie przed LibVLC
+            if (cold) engines.vlc?.armColdStart()
             engines.vlc?.start(ch, url, eff)
             if (!eff.afr) AutoFrameRate.restore(this, null)
             showOverlay(); return
@@ -971,6 +1005,7 @@ class PlayerActivity : BaseActivity() {
             engines.switchTo(PlayerKind.MEDIA3); Playback.removeListener(listener); initPlayer()
             ensureSurfaceType(); Playback.reattach(playerView)
         }
+        if (cold) Playback.armColdStart()
         val started = Playback.play(this, ch, url, force = keepRetries)
         // (7.29+) AFR kanału: ten sam strumień gra dalej – tryb od razu; nowy strumień bez AFR – powrót do trybu domyślnego
         // (z kanału 50 Hz), nowy z AFR – tryb po odczycie klatek (onTracksChanged)
@@ -1004,7 +1039,7 @@ class PlayerActivity : BaseActivity() {
         // uruchamiane, a połączenie właśnie porzucanego kanału jest zamykane od razu ([Playback.prepareSwitch])
         val now = android.os.SystemClock.uptimeMillis(); val burst = now - lastZapAt < ZAP_BURST_MS; lastZapAt = now
         if (!burst) { zapStart.run(); return }
-        if (engines.current == PlayerKind.MEDIA3) Playback.prepareSwitch()
+        engines.prepareSwitch()          // (Po 7.40) oba silniki: połączenie porzucanego kanału zamknięte od razu
         handler.postDelayed(zapStart, Prefs.zapDelayMs.coerceIn(100, 2000).toLong())   // (7.17) opcja dla każdego urządzenia
     }
 

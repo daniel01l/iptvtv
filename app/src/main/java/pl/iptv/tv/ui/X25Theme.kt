@@ -22,7 +22,10 @@ object X25Theme {
     /** Testy: wymuszony tryb launchera (null – stan z systemu). */
     @Volatile var launcherForTest: Boolean? = null
     fun refreshLauncher(c: Context) {
-        launcherHome = launcherForTest ?: runCatching { SystemTools.isLauncherEnabled(c) && SystemTools.isDefaultHome(c) }.getOrDefault(false)
+        // (Po 7.40) także „Zastąp bieżący launcher” (usługa ułatwień dostępu włączona) – HOME i tak prowadzi na pulpit
+        launcherHome = launcherForTest ?: runCatching {
+            (SystemTools.isLauncherEnabled(c) && SystemTools.isDefaultHome(c)) || LauncherOverride.active(c)
+        }.getOrDefault(false)
     }
 
     /** Motyw właśnie włączony (lista kanałów otwiera wtedy ekran główny przy powrocie z Ustawień). */

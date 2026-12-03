@@ -724,8 +724,16 @@ fun Modifier.v2PillTab(focused: Boolean, active: Boolean, radius: Dp, lowPerf: B
     val r = CornerRadius(radius.toPx()); val sw = 1.dp.toPx()
     val rest = CColor(ObsidianGlass.PILL_REST); val border = CColor(ObsidianGlass.PILL_BORDER)
     val stroke = Stroke(sw); val inset = Offset(sw / 2, sw / 2); val inner = Size(size.width - sw, size.height - sw)
-    onDrawBehind { if (!focused && !active) { drawRoundRect(rest, cornerRadius = r); drawRoundRect(border, inset, inner, r, style = stroke) } }
-}.glassFocusGlow(focused || active, radius, lowPerf)
+    // (Po 7.40) aktywna pigułka bez kursora: wypełnienie i cienka ramka, ale BEZ poświaty i ramki fokusu – dawniej wyglądała
+    // dokładnie jak zaznaczona (wrażenie dwóch kursorów na ekranie)
+    val activeFill = ObsidianGlass.Tokens.FocusTint; val activeRing = ObsidianGlass.Tokens.FocusRing.copy(alpha = 0.55f)
+    onDrawBehind {
+        if (focused) return@onDrawBehind
+        drawRoundRect(rest, cornerRadius = r)
+        if (active) { drawRoundRect(activeFill, cornerRadius = r); drawRoundRect(activeRing, inset, inner, r, style = stroke) }
+        else drawRoundRect(border, inset, inner, r, style = stroke)
+    }
+}.glassFocusGlow(focused, radius, lowPerf)
 
 /**
  * (v2, ujednolicenie) `V2GlowPillButton` w Compose: [primary] – gradient `#2F80ED` → `#38BDF8` z poświatą (fokus – biała ramka),
