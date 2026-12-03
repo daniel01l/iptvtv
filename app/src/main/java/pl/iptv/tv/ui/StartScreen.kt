@@ -639,6 +639,8 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                     // sekcja treści ma miejsce od razu (szkielet do wczytania) – rząd doładowany wyżej nie przesuwa listy pod kursorem
                     val row = content.rows[s.id]
                     val block = row?.items?.singleOrNull()
+                    // (Po 7.43) sekcja z zakładkami: nagłówek + pigułki źródeł jako osobna, stała pozycja listy (kursor zostaje przy zmianie treści)
+                    if (StartLayout.tabsOf(s).isNotEmpty()) entries += Entry(s.id + "/tabs", "tabs", s.id) { TabsHead(s, start) }
                     if (row == null) entries += Entry(s.id, "skeleton", s.id) { Skeleton(s, start) }
                     else if (block is StartContent.TableItem) {
                         // tabela: nagłówek + wiersze jako osobne pozycje listy (jedna kolumna albo dwie na szerokim ekranie)
@@ -700,8 +702,10 @@ internal class StartScreen(private val a: ModernHomeActivity) {
      * przytrzymanie – Tryb Edycji na tej sekcji; sekcja edytowana w panelu ma plakietkę [EDIT_BADGE].
      */
     @Composable
-    private fun Header(s: Section, start: Dp, extra: String = "") {
+    private fun Header(s: Section, start: Dp, extra: String = "", inTabs: Boolean = false) {
         val c = LocalModern.current
+        // sekcja z zakładkami: nagłówek rysuje pozycja zakładek ([TabsHead]) – pozostałe miejsca go pomijają
+        if (!inTabs && StartLayout.tabsOf(s).isNotEmpty()) { Spacer(Modifier.height(2.dp)); return }
         // (7.42) wygląd nagłówka z Trybu Edycji: rozmiar, kolor znacznika, ukrycie (edytowana sekcja zawsze pokazuje nagłówek)
         val hd = s.style.head; val dot = s.style.dot
         if (hd == StartLayout.HEAD_HIDDEN && editing != s.id && extra.isEmpty()) { Spacer(Modifier.height(if (d.compact) 4.dp else 8.dp)); return }
@@ -850,6 +854,39 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                     maxLines = if (lk.pill) 1 else 2, overflow = TextOverflow.Ellipsis)
             }
             if (lk.labels && !lk.pill) BasicText(" ", Modifier.padding(top = 6.dp), style = ModernType.small.copy(fontSize = if (d.compact) 10.sp else 12.sp), maxLines = 1)
+        }
+    }
+
+    /** (Po 7.43) Nagłówek sekcji z zakładkami: pigułki źródeł (kolejność z Trybu Edycji); OK / dotknięcie – treść sekcji z tej zakładki. */
+    @Composable
+    private fun TabsHead(s: Section, start: Dp) {
+        val tabs = StartLayout.tabsOf(s)
+        a.rememberRow("r:${s.id}|tb", "r:${s.id}|tb:${tabs.indexOf(s.arg).coerceAtLeast(0)}")
+        Column(Modifier.fillMaxWidth().raiseOnFocus()) {
+            Header(s, start, inTabs = true)
+            Row(Modifier.padding(start = (start + ROW_PAD - halo).coerceAtLeast(0.dp)).horizontalScroll(rememberScrollState()).padding(horizontal = halo, vertical = 8.dp)
+                .then(with(a) { Modifier.rowEntry("r:${s.id}|tb") }).focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                tabs.forEachIndexed { i, arg -> key(arg) { TabPill(s, i, arg) } }
+            }
+        }
+    }
+
+    @Composable
+    private fun TabPill(s: Section, index: Int, arg: String) {
+        val c = LocalModern.current
+        val focused = remember { mutableStateOf(false) }
+        val active = s.arg == arg
+        val h = if (d.compact) 30.dp else 34.dp
+        Box(with(a) {
+            Modifier.height(h).zIndex(if (focused.value) 1f else 0f)
+                .item("r:${s.id}|tb:$index", h / 2, 1.03f, focused, frame = false, toRail = index == 0, onClick = { a.rememberRow("r:${s.id}|tb", "r:${s.id}|tb:$index"); StartLayout.selectSectionTab(s.id, arg) })
+        }
+            .then(if (isV2) Modifier.v2PillTab(focused.value, active, h / 2, c.lowPerf)
+                else Modifier.clip(RoundedCornerShape(h / 2)).background(when { focused.value -> c.accent; active -> Color.White.copy(alpha = 0.2f); else -> Color.White.copy(alpha = 0.07f) }))
+            .padding(horizontal = if (d.compact) 12.dp else 16.dp), contentAlignment = Alignment.Center) {
+            BasicText(I18n.ts(StartContent.tabLabel(s, arg)), style = ModernType.button.copy(fontSize = if (d.compact) 12.sp else 13.sp, letterSpacing = 0.sp,
+                color = if (focused.value || active) Color.White else c.text.copy(alpha = 0.82f)), maxLines = 1, softWrap = false)
         }
     }
 

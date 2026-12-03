@@ -168,6 +168,10 @@ object Prefs {
     /** STube: kod parowania telefonu (4 cyfry) i zgoda na sterowanie z telefonu. */
     var stubePin: String get() = str("stube_pin"); set(v) = put("stube_pin", v)
     /** (Po 7.42) STube jako ekran aplikacji YouTube (kod z telewizora): włączone / zapisany ekran {s, t, e, d}. */
+    /** (Po 7.43) Filmy „tylko dla wspierających” na listach STube (domyślnie ukryte – bez wsparcia kanału i tak się nie odtworzą). */
+    var ytMembersVideos: Boolean get() = bool("yt_members", false); set(v) = putBool("yt_members", v)
+    /** (Po 7.43) Telewizor sparowany kodem z telefonu ([YtLoungeRemote]): {s, t, n, d}. */
+    var ytRemoteTv: String get() = str("yt_remote_tv", ""); set(v) = put("yt_remote_tv", v)
     var ytLoungeOn: Boolean get() = bool("yt_lounge", false); set(v) = putBool("yt_lounge", v)
     var ytLoungeState: String get() = str("yt_lounge_state"); set(v) = put("yt_lounge_state", v)
     /** (7.15) Odbiór linków „wyślij na telewizor” z telefonu (NSD + /api/cast). */

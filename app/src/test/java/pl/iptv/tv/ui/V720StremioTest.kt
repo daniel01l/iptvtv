@@ -149,9 +149,9 @@ class V720StremioTest {
         assertEquals(View.VISIBLE, p.partsBtn.visibility)
         val bar = p.partsBtn.parent as android.view.ViewGroup          // pasek ikon funkcji (położenie bez zmian)
         val visible = (0 until bar.childCount).map { bar.getChildAt(it) }.filter { it.visibility == View.VISIBLE }.map { it.contentDescription.toString() }
-        assertEquals(listOf("Inne części", "Ścieżka dźwięku", "Napisy"), visible.take(3))
+        assertEquals(listOf("Inne źródła", "Inne części", "Ścieżka dźwięku", "Napisy"), visible.take(4))     // (Po 7.43) „Inne źródła” pierwsze
         assertTrue(visible.indexOf("Opóźnienie napisów") > visible.indexOf("Napisy"))
-        assertSame(p.partsBtn, p.firstIcon())
+        assertSame(p.sourcesBtn, p.firstIcon())
         // obejrzana część (postęp ≥ progu) – „Obejrzano”, rozpoczęta – pasek postępu
         StremioStore.saveProgress(StremioProgress("ttshrek2", "movie", "Shrek 2", positionMs = 95_000, durationMs = 100_000, updatedAt = 1))
         StremioStore.saveProgress(StremioProgress("ttshrek3", "movie", "Shrek Trzeci", positionMs = 30_000, durationMs = 100_000, updatedAt = 2))
@@ -167,7 +167,7 @@ class V720StremioTest {
         val c2 = player("ttsolo", "Samotny film"); val p2 = c2.get()
         waitFor { synchronized(tmdbCalls) { tmdbCalls.any { it.startsWith("/tmdb/movie/900") } } }; idle(800)
         assertEquals(View.GONE, p2.partsBtn.visibility)
-        assertEquals("Ścieżka dźwięku", p2.firstIcon()!!.contentDescription)
+        assertEquals("Inne źródła", p2.firstIcon()!!.contentDescription)
         p2.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP)); idle()
         assertSame(p2.firstIcon(), p2.window.decorView.findFocus())
         c2.pause().stop().destroy(); Unit

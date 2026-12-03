@@ -152,7 +152,110 @@ object YtLyrics {
         } finally { lock.unlock(); if (locks.size > 64) locks.clear() }
     }
 
-    private fun stamp(l: Line) = "[%d:%02d.%02d]%s".format(l.ms / 60000, (l.ms % 60000) / 1000, (l.ms % 1000) / 10, l.text)
+    // ---------------- (Po 7.43) inne wersje tekstu ----------------
+
+    /** Propozycja tekstu do ręcznego wyboru („Wczytaj inny tekst”): źródło, opis utworu i sam tekst. */
+    class Candidate(val source: String, val title: String, val artist: String, val result: Result) {
+        val key get() = source + "|" + result.plain.take(160).hashCode() + "|" + result.synced.size
+    }
+    const val MAX_CANDIDATES = 24
+
+    /** KuGou (publiczna wyszukiwarka tekstów bez klucza): teksty z znacznikami czasu. Wyłączone razem z [fallbackBase]. */
+    var kugouBase = "https://lyrics.kugou.com"
+    private fun kugou(artist: String, track: String, durationSec: Long, limit: Int): List<Candidate> = runCatching {
+        if (kugouBase.isBlank() || track.isBlank()) return emptyList()
+        val s = "$kugouBase/search".toHttpUrl().newBuilder().addQueryParameter("ver", "1").addQueryParameter("man", "yes").addQueryParameter("client", "pc")
+            .addQueryParameter("keyword", "$artist $track".trim()).addQueryParameter("duration", (durationSec * 1000).toString()).addQueryParameter("hash", "").build()
+        val arr = JSONObject(neteaseGet(s) ?: return emptyList()).optJSONArray("candidates") ?: return emptyList()
+        val out = ArrayList<Candidate>()
+        for (i in 0 until arr.length()) {
+            if (out.size >= limit) break
+            val o = arr.optJSONObject(i) ?: continue
+            // automatyczny wybór (limit 1): tytuł musi pasować do szukanego – wyszukiwarka zwraca też luźne trafienia
+            val song = o.optString("song"); val singer = o.optString("singer")
+            if (limit == 1 && !(song.lowercase().contains(track.lowercase().take(14)) || track.lowercase().contains(song.lowercase().take(14)))) continue
+            val d = "$kugouBase/download".toHttpUrl().newBuilder().addQueryParameter("ver", "1").addQueryParameter("client", "pc").addQueryParameter("id", o.optString("id"))
+                .addQueryParameter("accesskey", o.optString("accesskey")).addQueryParameter("fmt", "lrc").addQueryParameter("charset", "utf8").build()
+            val b64 = JSONObject(neteaseGet(d) ?: continue).optString("content")
+            val lrc = runCatching { String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8) }.getOrNull() ?: continue
+            val lines = parseSynced(lrc).filter { it.text.isNotBlank() && !CREDIT.containsMatchIn(it.text) }
+            if (lines.size >= 4) out += Candidate("KuGou", song, singer, Result(lines.joinToString("\n") { it.text }, lines, o.optLong("duration") / 1000.0))
+        }
+        out
+    }.getOrDefault(emptyList())
+
+    /** Wiersze z opisem autorów w tekstach z baz („Lyrics by：…”, „作词 : …”). */
+    private val CREDIT = Regex("^(\\S{1,6}\\s?[:：]|(Lyrics|Composed|Written|Produced|Arranged)\\s+by\\s*[:：])", RegexOption.IGNORE_CASE)
+
+    /** Tekstowo.pl – zwykły tekst (głównie polskie utwory); adres strony piosenki z wykonawcy i tytułu. Pusty [tekstowoBase] – wyłączone. */
+    var tekstowoBase = "https://www.tekstowo.pl"
+    fun slug(s: String): String = java.text.Normalizer.normalize(s.lowercase().replace('ł', 'l'), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "").replace(Regex("[^a-z0-9]+"), "_").trim('_')
+    private fun tekstowo(pairs: List<Pair<String, String>>): Result? {
+        if (tekstowoBase.isBlank() || fallbackBase.isBlank()) return null
+        for ((a, t) in pairs.take(2)) for (tt in listOf(t, baseTitle(t)).distinct()) {
+            val sa = slug(a); val st = slug(tt)
+            if (sa.isBlank() || st.isBlank()) continue
+            val html = runCatching { neteaseGet("$tekstowoBase/piosenka,$sa,$st.html".toHttpUrl()) }.getOrNull() ?: continue
+            val body = Regex("class=\"inner-text\">(.*?)</div>", RegexOption.DOT_MATCHES_ALL).find(html)?.groupValues?.get(1) ?: continue
+            val plain = body.replace(Regex("<br\\s*/?>"), "\n").replace(Regex("<[^>]+>"), "").replace("&quot;", "\"").replace("&amp;", "&").replace("&#039;", "'")
+                .lines().joinToString("\n") { it.trim() }.replace(Regex("\n{3,}"), "\n\n").trim()
+            if (plain.length > 40) return Result(plain, emptyList())
+        }
+        return null
+    }
+
+    /**
+     * Wszystkie znalezione wersje tekstu utworu (LRCLIB – każda wersja z wyszukiwania, NetEase, KuGou, Tekstowo, lyrics.ovh) –
+     * bez powtórzeń, zsynchronizowane pierwsze, potem najbliższe długością filmu. Blokujące zapytania w tle (Dispatchers.IO).
+     */
+    suspend fun candidates(title: String, channel: String, durationSec: Long = 0): List<Candidate> = withContext(Dispatchers.IO) {
+        val (artist, track) = artistAndTrack(title, channel)
+        if (track.isBlank()) return@withContext emptyList()
+        val pairs = candidatePairs(artist, track, channel)
+        val out = ArrayList<Candidate>()
+        fun lrclib(u: okhttp3.HttpUrl) {
+            val arr = runCatching { get(u)?.let { JSONArray(it) } }.getOrNull() ?: return
+            for (i in 0 until arr.length()) { val o = arr.optJSONObject(i) ?: continue
+                runCatching { parse(o) }.getOrNull()?.let { out += Candidate("LRCLIB", o.optString("trackName"), o.optString("artistName"), it) } }
+        }
+        for ((a, t) in pairs.take(2)) for (tt in listOf(t, baseTitle(t)).filter { it.isNotBlank() }.distinct())
+            lrclib("$apiBase/search".toHttpUrl().newBuilder().addQueryParameter("track_name", tt).apply { if (a.isNotBlank()) addQueryParameter("artist_name", a) }.build())
+        lrclib("$apiBase/search".toHttpUrl().newBuilder().addQueryParameter("q", "$artist $track".trim()).build())
+        lrclib("$apiBase/search".toHttpUrl().newBuilder().addQueryParameter("q", baseTitle(track)).build())
+        if (fallbackBase.isNotBlank()) {
+            runCatching { netease(artist, track)?.let { out += Candidate("NetEase", track, artist, it) } }
+            out += kugou(artist, track, durationSec, 6)
+            runCatching { tekstowo(pairs)?.let { out += Candidate("Tekstowo", track, artist, it) } }
+            runCatching { plainFallback(pairs)?.let { out += Candidate("lyrics.ovh", track, artist, it) } }
+        }
+        out.distinctBy { it.result.plain.filter { c -> c.isLetterOrDigit() }.take(220).lowercase() + "|" + it.result.isSynced + "|" + it.result.duration.toInt() }
+            .sortedWith(compareBy({ !it.result.isSynced }, { if (durationSec > 0 && it.result.duration > 0) Math.abs(it.result.duration - durationSec) else 9999.0 }))
+            .take(MAX_CANDIDATES)
+    }
+
+    /** Ręcznie wybrany tekst: zapamiętany dla filmu (pamięć + Room – ten sam klucz co [find], więc wraca przy każdym odtworzeniu). */
+    suspend fun choose(title: String, channel: String, videoId: String?, r: Result) {
+        val (artist, track) = artistAndTrack(title, channel)
+        val keys = listOfNotNull(idKey(videoId), "$artist|$track".lowercase().takeIf { track.isNotBlank() })
+        synchronized(cache) { for (k in keys) { cache[k] = r; missingAt.remove(k) } }
+        withContext(Dispatchers.IO) { runCatching {
+            val dao = StubeHistory.db()?.lyrics(); val now = System.currentTimeMillis()
+            for (k in keys) dao?.put(LyricsCacheEntry(k, r.plain, r.synced.joinToString("\n") { stamp(it) }, false, now))
+        } }
+    }
+
+    /** Zapomina tekst filmu (wybrany ręcznie albo znaleziony) – następne [find] szuka od nowa. */
+    suspend fun forget(title: String, channel: String, videoId: String?) {
+        val (artist, track) = artistAndTrack(title, channel)
+        val keys = listOfNotNull(idKey(videoId), "$artist|$track".lowercase())
+        synchronized(cache) { for (k in keys) { cache.remove(k); missingAt.remove(k) } }
+        withContext(Dispatchers.IO) { runCatching { val dao = StubeHistory.db()?.lyrics(); val now = System.currentTimeMillis()
+            for (k in keys) dao?.put(LyricsCacheEntry(k, "", "", true, now - MISSING_TTL_MS - 1)) } }
+    }
+
+    private fun stamp(l: Line)
+ = "[%d:%02d.%02d]%s".format(l.ms / 60000, (l.ms % 60000) / 1000, (l.ms % 1000) / 10, l.text)
 
     private fun fromEntry(e: LyricsCacheEntry): Result? {
         if (e.plain.isBlank() && e.synced.isBlank()) return null
@@ -185,11 +288,12 @@ object YtLyrics {
             if (best == null) best = r
         }
         if (fallbackBase.isNotBlank()) {
-            // dodatkowe źródło z tekstem zsynchronizowanym (gdy LRCLIB ma najwyżej zwykły tekst albo nic)
+            // dodatkowe źródła z tekstem zsynchronizowanym (gdy LRCLIB ma najwyżej zwykły tekst albo nic)
             for (p in pairs.take(2)) netease(p.first, p.second)?.let { return it }
+            for (p in pairs.take(2)) kugou(p.first, p.second, durationSec, 1).firstOrNull()?.result?.let { return it }
         }
         if (best != null) return best
-        return plainFallback(pairs)
+        return tekstowo(pairs) ?: plainFallback(pairs)
     }
 
     /**

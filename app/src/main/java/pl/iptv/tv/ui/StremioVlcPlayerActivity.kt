@@ -415,6 +415,8 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         fun btn(icon: String, t: String, a: () -> Unit) = iconButton(icon, t) { a(); scheduleHide() }
             .also { topBar.addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(10) }) }
         // kolejność jak w odtwarzaczu Media3: Audio, Napisy, Opóźnienie, Styl, Obraz; na końcu przejście do Media3
+        // (Po 7.43) „Inne źródła” przed dźwiękiem – jak w odtwarzaczu Media3
+        btn(PlayerIcon.PLUG, StremioSourceSwitch.TITLE) { otherSources() }
         btn(PlayerIcon.AUDIO, "Ścieżka dźwięku") { audioMenu() }
         btn(PlayerIcon.CC, "Napisy") { subtitlesMenu() }
         btn(PlayerIcon.DELAY, "Opóźnienie napisów") { delayMenu() }
@@ -1118,6 +1120,17 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     }
 
     /** Ten sam tytuł i źródło w odtwarzaczu Media3 od bieżącej pozycji (silnik w Ustawieniach bez zmian). */
+    /** (Po 7.43) Okno „Inne źródła”: wybrane źródło otwierane od zapisanego miejsca (ten sam silnik – wybór w Ustawieniach Stremio). */
+    fun otherSources() {
+        StremioSourceSwitch.show(this, type, videoId.ifBlank { intent.getStringExtra(StremioPlayerActivity.EXTRA_META).orEmpty() }, if (::stream.isInitialized) stream else null) { pick ->
+            saveProgress()
+            releasePlayer()
+            startActivity(Intent(this, StremioPlayerActivity::class.java).putExtras(intent).putExtra(StremioPlayerActivity.EXTRA_STREAM, pick.toJson().toString())
+                .putExtra(StremioPlayerActivity.EXTRA_FORCE_MEDIA3, false))
+            finish()
+        }
+    }
+
     fun openInMedia3() {
         saveProgress()
         releasePlayer()

@@ -32,7 +32,9 @@ object StartLayout {
     data class Section(val id: String, val type: String, val arg: String = "", val hidden: Boolean = false, val title: String = "",
                        val items: List<String> = emptyList(), val style: Style = DEFAULT_STYLE,
                        /** (7.42) Własne nazwy kafelków sekcji mieszanej: element → nazwa. */
-                       val names: Map<String, String> = emptyMap())
+                       val names: Map<String, String> = emptyMap(),
+                       /** (Po 7.43) Zakładki sekcji: kolejne źródła tego samego rodzaju (pigułki pod nagłówkiem); [arg] = aktywna. Pusta – sekcja bez zakładek. */
+                       val tabs: List<String> = emptyList())
 
     const val FAV = "fav"; const val APPS = "apps"; const val SYSTEM = "system"
     const val CHANNELS = "channels"; const val NOW = "now"; const val GUIDE = "guide"; const val SPORT = "sport"
@@ -269,6 +271,7 @@ object StartLayout {
         if (s.items.isNotEmpty()) put("i", JSONArray(s.items))
         if (!s.style.isDefault) put("s", styleJson(s.style))
         if (s.names.isNotEmpty()) put("nm", JSONObject().apply { s.names.forEach { (k, v) -> put(k, v) } })
+        if (s.tabs.size >= 2) put("tb", JSONArray(s.tabs))
     }
 
     private fun decodeArray(a: JSONArray): List<Section> = (0 until a.length()).flatMap { i ->
@@ -277,7 +280,8 @@ object StartLayout {
         val id = o.optString("id").ifBlank { type }
         val s = Section(id, type, o.optString("a"), o.optBoolean("h", false), o.optString("n"),
             o.optJSONArray("i")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(), styleOf(o.optJSONObject("s")),
-            o.optJSONObject("nm")?.let { n -> n.keys().asSequence().associateWith { n.optString(it) }.filterValues { it.isNotBlank() } } ?: emptyMap())
+            o.optJSONObject("nm")?.let { n -> n.keys().asSequence().associateWith { n.optString(it) }.filterValues { it.isNotBlank() } } ?: emptyMap(),
+            o.optJSONArray("tb")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.distinct() }?.takeIf { it.size >= 2 && type in TABBED } ?: emptyList())
         when {
             // dawna wspólna sekcja sportu → dwie osobne (ten sam wygląd i widoczność; własny nagłówek zostaje przy „na żywo”)
             type == SPORT -> listOf(s.copy(type = SPORT_LIVE), s.copy(id = id + "_next", type = SPORT_NEXT, title = ""))
@@ -340,7 +344,38 @@ object StartLayout {
         return true
     }
 
-    fun setArg(id: String, arg: String) = update(id) { it.copy(arg = arg) }
+    /** Źródło sekcji; w sekcji z zakładkami zmienia źródło aktywnej zakładki. */
+    fun setArg(id: String, arg: String) = update(id) { s ->
+        if (s.tabs.isEmpty()) s.copy(arg = arg) else s.copy(arg = arg, tabs = s.tabs.map { if (it == s.arg) arg else it }.distinct().let { if (it.size >= 2) it else emptyList() })
+    }
+
+    // ---------------- zakładki sekcji (Po 7.43) ----------------
+
+    /** Rodzaje sekcji, które mogą mieć kilka źródeł jako zakładki (pigułki pod nagłówkiem sekcji). */
+    val TABBED get() = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM)
+    const val TAB_MAX = 8
+    /** Zakładki sekcji w kolejności; pusta lista – sekcja ma jedno źródło. */
+    fun tabsOf(s: Section): List<String> = if (s.type in TABBED && s.tabs.size >= 2) s.tabs else emptyList()
+    /** Nowa zakładka [arg] na końcu (dotychczasowe źródło zostaje pierwszą); false – już jest / limit / rodzaj bez zakładek. */
+    fun addSectionTab(id: String, arg: String): Boolean {
+        val s = section(id) ?: return false
+        val cur = s.tabs.ifEmpty { listOf(s.arg) }
+        if (s.type !in TABBED || arg in cur || cur.size >= TAB_MAX) return false
+        update(id) { it.copy(tabs = cur + arg) }
+        return true
+    }
+    /** Usuwa zakładkę; aktywna → pierwsza z pozostałych; ostatnia zostaje jako zwykłe źródło sekcji. */
+    fun removeSectionTab(id: String, arg: String) = update(id) { s ->
+        val left = s.tabs.filter { it != arg }
+        if (left.size == s.tabs.size || left.isEmpty()) s
+        else s.copy(arg = if (s.arg == arg) left.first() else s.arg, tabs = if (left.size >= 2) left else emptyList())
+    }
+    fun moveSectionTab(id: String, arg: String, delta: Int) = update(id) { s ->
+        val i = s.tabs.indexOf(arg); val j = (i + delta).coerceIn(0, s.tabs.size - 1)
+        if (i < 0 || i == j) s else s.copy(tabs = s.tabs.toMutableList().apply { add(j, removeAt(i)) })
+    }
+    /** Aktywna zakładka (zapamiętywana – sekcja po powrocie pokazuje ostatnio wybraną). */
+    fun selectSectionTab(id: String, arg: String) = update(id) { s -> if (arg in s.tabs && s.arg != arg) s.copy(arg = arg) else s }
     /** Ukrycie sekcji bez utraty konfiguracji (źródło, elementy, wygląd zostają). */
     fun setHidden(id: String, hidden: Boolean) = update(id) { it.copy(hidden = hidden) }
     /** Własny nagłówek; pusty – nazwa domyślna rodzaju. */

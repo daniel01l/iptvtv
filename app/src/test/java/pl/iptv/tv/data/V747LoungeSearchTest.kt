@@ -114,7 +114,7 @@ class V747LoungeSearchTest {
         assertEquals(listOf("remote:Pixel", "play:aaa+bbb+ccc@1@12.0", "seek:90.0", "pause", "vol:55", "queue:3", "next"), calls.toList())
         assertEquals(YtLounge.Phase.LINKED, YtLounge.status.value.phase); assertEquals(listOf("Pixel"), YtLounge.status.value.remotes)
         // raporty: film, stan wstrzymany po pauzie, głośność; numeracja ofs rośnie po kolei, sesja z bind
-        assertTrue(waitFor(20_000) { sent.any { it.contains("req0__sc=onVolumeChanged") } && sent.any { it.contains("req0__sc=onStateChange") && it.contains("req0_state=2") } })
+        assertTrue("sent=" + sent, waitFor(20_000) { sent.any { it.contains("req0__sc=onVolumeChanged") } && sent.any { it.contains("req0__sc=onStateChange") && it.contains("req0_state=2") } })
         assertTrue(sent.any { it.contains("req0__sc=nowPlaying") && it.contains("req0_videoId=bbb") })
         assertTrue(sent.any { it.contains("req0__sc=onVolumeChanged") && it.contains("req0_volume=40") })
         val ofs = sent.filter { it.startsWith("count=1") }.map { Regex("ofs=(\\d+)").find(it)!!.groupValues[1].toInt() }

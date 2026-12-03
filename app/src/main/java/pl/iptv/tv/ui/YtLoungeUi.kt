@@ -31,6 +31,7 @@ object YtLoungeHost : YtLounge.Host {
     const val TICK_MS = 500L
     const val IDLE_TICK_MS = 2_000L
     const val QUEUE_TITLES = 25
+    const val TITLE_WAIT_MS = 2_500L
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var app: Context
@@ -92,7 +93,11 @@ object YtLoungeHost : YtLounge.Host {
         plays++; lastPlayed = ids
         scope.launch {
             val vids = ids.map { stub(it) }
-            val first = vids[index.coerceIn(0, vids.size - 1)]
+            var first = vids[index.coerceIn(0, vids.size - 1)]
+            // (Po 7.43) tytuł i kanał przed startem (krótki limit): tekst piosenki szukany jest po tytule – z samym identyfikatorem
+            // („YouTube (id)”) trafiał się tekst innego utworu albo innej wersji
+            if (!(YtEngine.video?.id == first.id && YtEngine.active))
+                kotlinx.coroutines.withTimeoutOrNull(TITLE_WAIT_MS) { withContext(Dispatchers.IO) { describe(first.id) } }?.let { first = first.copy(title = it.first, channel = it.second) }
             setQueue(ids.drop(index + 1))
             val startMs = (startSec * 1000).toLong()
             pendingSeek = if (startMs > 3_000) first.id to startMs else null
@@ -112,6 +117,14 @@ object YtLoungeHost : YtLounge.Host {
             val i = YtPlayerActivity.intent(from ?: app, v, fromStart = true)
             if (from != null) from.startActivity(i) else app.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } else { YtEngine.setBackground(true); YtEngine.load(app, v, fromStart = true) }
+    }
+
+    override fun enqueue(id: String, next: Boolean) {
+        scope.launch {
+            val d = withContext(Dispatchers.IO) { describe(id) }
+            val v = stub(id).let { s -> if (d != null) s.copy(title = d.first, channel = d.second) else s }
+            runCatching { StubeQueue.add(QueueItem.of(v), next = next) }
+        }
     }
 
     override fun updateQueue(ids: List<String>) {
@@ -248,8 +261,61 @@ object YtLoungeUi {
     /** Wybór sposobu sterowania z telefonu (ikona telefonu w STube). */
     fun choose(a: AppCompatActivity, onChanged: () -> Unit = {}) {
         if (!pl.iptv.tv.BuildConfig.FULL_EDITION) { StubeRemoteUi.show(a, onChanged); return }
-        Dialogs.menu(a, "📱 Połącz z telefonem", listOf(
+        Dialogs.menu(a, "📱 Połącz z telefonem", listOfNotNull(
+            // telefon / tablet: to urządzenie jako pilot telewizora (kod pokazany przez telewizor)
+            ("Steruj telewizorem – wpisz kod z telewizora" to { YtRemoteUi.open(a, null); Unit }).takeIf { !Tutorial.isTv(a) },
             "Aplikacja YouTube – kod z telewizora" to { show(a, onChanged); Unit },
             "Strona pilota w przeglądarce (ta sama sieć Wi-Fi)" to { StubeRemoteUi.show(a, onChanged); Unit }))
+    }
+}
+
+/**
+ * (Po 7.43) Telefon → telewizor kodem z telewizora ([pl.iptv.tv.data.YtLoungeRemote]): wpisanie kodu, wysłanie bieżącego filmu
+ * i podstawowe sterowanie (pauza, wznowienie, następny, zatrzymanie). Zastępuje Cast dla filmów, których odbiornik Cast nie odtworzy.
+ */
+object YtRemoteUi {
+    const val PLAY_HERE = "Odtwórz na telewizorze"
+    const val NEW_CODE = "Połącz z innym telewizorem (nowy kod)"
+    const val FORGET = "Zapomnij telewizor"
+
+    /** Film do wysłania: identyfikator, pozycja (ms), dalsza kolejka; [onSent] – po przyjęciu przez telewizor (np. pauza lokalna). */
+    class Now(val videoId: String, val positionMs: Long, val queue: List<String>, val onSent: () -> Unit = {})
+
+    private fun run(a: AppCompatActivity, ok: String?, block: () -> Unit, then: () -> Unit = {}) {
+        a.lifecycleScope.launch {
+            val err = withContext(Dispatchers.IO) { runCatching(block).exceptionOrNull() }
+            if (a.isFinishing) return@launch
+            if (err != null) I18n.makeToast(a, err.message ?: "Błąd połączenia z telewizorem", android.widget.Toast.LENGTH_LONG).show()
+            else { if (ok != null) I18n.makeToast(a, ok, android.widget.Toast.LENGTH_SHORT).show(); then() }
+        }
+    }
+
+    /** Okno kodu; po sparowaniu – od razu wysłanie [now] (gdy jest) albo menu sterowania. */
+    fun askCode(a: AppCompatActivity, now: Now?) {
+        Dialogs.input(a, pl.iptv.tv.data.YtLoungeRemote.TITLE, "", hint = pl.iptv.tv.data.YtLoungeRemote.CODE_HINT) { code ->
+            var name = ""
+            run(a, null, { name = pl.iptv.tv.data.YtLoungeRemote.pair(code).name }) {
+                I18n.makeToast(a, "Połączono: $name", android.widget.Toast.LENGTH_SHORT).show()
+                if (now != null) play(a, now) else open(a, null)
+            }
+        }
+    }
+
+    private fun play(a: AppCompatActivity, now: Now) =
+        run(a, "Wysłano na telewizor", { pl.iptv.tv.data.YtLoungeRemote.play(now.videoId, now.positionMs, now.queue) }) { now.onSent() }
+
+    /** Menu: bez sparowanego telewizora – okno kodu; inaczej wysłanie filmu i sterowanie. */
+    fun open(a: AppCompatActivity, now: Now?) {
+        val R = pl.iptv.tv.data.YtLoungeRemote
+        val tv = R.tv() ?: run { askCode(a, now); return }
+        CardSheet.actions(a, "Telewizor: ${tv.name}", listOfNotNull(
+            now?.let { n -> CardSheet.Action(PLAY_HERE, PlayerIcon.CAST, "Bieżący film od tego samego miejsca, potem kolejka", "tv:play") { play(a, n) } },
+            CardSheet.Action("Pauza", PlayerIcon.PAUSE, key = "tv:pause") { run(a, null, { R.pause() }) },
+            CardSheet.Action("Wznów", PlayerIcon.PLAY, key = "tv:resume") { run(a, null, { R.resume() }) },
+            CardSheet.Action("Następny", PlayerIcon.NEXT, key = "tv:next") { run(a, null, { R.next() }) },
+            CardSheet.Action("Zatrzymaj na telewizorze", PlayerIcon.STOP, key = "tv:stop") { run(a, null, { R.stop() }) },
+            CardSheet.Action(NEW_CODE, PlayerIcon.TVSET, key = "tv:code") { askCode(a, now) },
+            CardSheet.Action(FORGET, PlayerIcon.TRASH, key = "tv:forget") { R.forget() },
+        ))
     }
 }

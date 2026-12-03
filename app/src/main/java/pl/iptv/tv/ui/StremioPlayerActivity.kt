@@ -319,6 +319,22 @@ class StremioPlayerActivity : AppCompatActivity() {
     private lateinit var pipBtn: TextView
     /** (7.20) „Inne odcinki / części” – widoczna tylko, gdy są inne odcinki serialu albo co najmniej 2 części filmu. */
     lateinit var partsBtn: TextView; private set
+    lateinit var sourcesBtn: TextView; private set
+
+    /** (Po 7.43) Okno „Inne źródła”: wybrane źródło gra od bieżącego miejsca (postęp zapisany przed przełączeniem). */
+    fun otherSources() {
+        if (!::stream.isInitialized) return
+        StremioSourceSwitch.show(this, type, videoId.ifBlank { metaId }, stream) { pick -> switchSource(pick) }
+    }
+
+    fun switchSource(pick: StremioStream) {
+        saveProgress(push = true)
+        stream = pick
+        decoderStage = startStage(); failure = null; forceVideo = false
+        intent.putExtra(EXTRA_STREAM, pick.toJson().toString())
+        I18n.makeToast(this, "Źródło: " + listOf(pick.quality, pick.addonName).filter { it.isNotBlank() }.joinToString(" · "), Toast.LENGTH_SHORT).show()
+        startChecked(resume = true)
+    }
     /** (7.20) Części serii filmu / bajki (z bieżącym), chronologicznie; seriale – pusta. */
     var relatedParts: List<StremioMetaPreview> = emptyList(); private set
     /** Pierwsza widoczna ikona funkcji (ukryta „Inne części” – „Audio”). */
@@ -381,6 +397,8 @@ class StremioPlayerActivity : AppCompatActivity() {
             .also { topBar.addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(10) }) }
         // (7.20) kolejność od lewej: Inne odcinki / części (tylko gdy są), Audio, Napisy, dalej pozostałe ikony.
         // Ukryta pierwsza ikona (GONE) nie zostawia dziury – fokus zaczyna się od „Audio” ([firstIcon]).
+        // (Po 7.43) „Inne źródła” – pierwsza ikona (przed częściami / dźwiękiem): lista źródeł w oknie odtwarzacza
+        sourcesBtn = btn(PlayerIcon.PLUG, StremioSourceSwitch.TITLE) { otherSources() }
         partsBtn = btn(PlayerIcon.QUEUE, if (type == "series") "Inne odcinki" else "Inne części") { openEpisodesPanel() }.apply { visibility = View.GONE }
         btn(PlayerIcon.AUDIO, "Ścieżka dźwięku") { audioMenu() }
         btn(PlayerIcon.CC, "Napisy") { subtitlesMenu() }

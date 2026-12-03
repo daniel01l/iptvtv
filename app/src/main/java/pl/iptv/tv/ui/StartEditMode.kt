@@ -58,6 +58,7 @@ object StartEditMode {
     const val PICK_ITEMS = "Dodaj / wybierz elementy"; const val ITEM_REMOVE = "Usuń z sekcji"
     const val YES = "Tak"; const val NO = "Nie"; const val HIDDEN = "ukryta"; const val DEFAULT_NAME = "domyślna"; const val AUTO = "Automatycznie"
     const val ARROWS_HINT = "◄ ► – kolejność, OK – opcje"
+    const val SEC_TABS = "Zakładki sekcji"; const val SEC_TAB_ADD = "＋ Dodaj zakładkę"
     const val TAG = "edit:"
     const val PANEL_WIDTH_DP = 400; const val PANEL_WIDTH_FRACTION = 0.42f; const val PANEL_HEIGHT_FRACTION = 0.58f; const val PANEL_ALPHA = 0xE6
 
@@ -87,6 +88,7 @@ object StartEditMode {
         data class Tab(val id: String) : Page()
         data class Sec(val id: String) : Page()
         data class Items(val id: String) : Page()
+        data class SecTabs(val id: String) : Page()
         data class Item(val id: String, val key: String) : Page()
         object Bar : Page()
         data class BarItem(val id: String) : Page()
@@ -176,13 +178,14 @@ object StartEditMode {
                 is Page.Tab -> tab(page.id)
                 is Page.Sec -> section(page.id)
                 is Page.Items -> items(page.id)
+                is Page.SecTabs -> secTabs(page.id)
                 is Page.Item -> item(page.id, page.key)
                 Page.Bar -> bar()
                 is Page.BarItem -> barItem(page.id)
             }
             // podgląd na pulpicie: edytowana sekcja podświetlona i w polu widzenia
             when (page) {
-                is Page.Sec -> screen.editTarget(page.id); is Page.Items -> screen.editTarget(page.id); is Page.Item -> screen.editTarget(page.id)
+                is Page.Sec -> screen.editTarget(page.id); is Page.Items -> screen.editTarget(page.id); is Page.SecTabs -> screen.editTarget(page.id); is Page.Item -> screen.editTarget(page.id)
                 else -> Unit
             }
             fun target() = keep?.let { rows[it] } ?: rows.values.firstOrNull()
@@ -193,6 +196,7 @@ object StartEditMode {
         private fun exists(page: Page) = when (page) {
             is Page.Sec -> StartLayout.section(page.id) != null
             is Page.Items -> StartLayout.section(page.id) != null
+            is Page.SecTabs -> StartLayout.section(page.id) != null
             is Page.Item -> StartLayout.section(page.id)?.let { page.key in StartLayout.itemsOf(it) } == true
             is Page.BarItem -> page.id in StartLayout.bar()
             else -> true
@@ -349,6 +353,8 @@ object StartEditMode {
                 Dialogs.input(a, HEADER_NAME, s.title, hint = StartContent.titleOf(s.copy(title = "")), neutral = "Domyślna" to { StartLayout.setTitle(id, "") }) { StartLayout.setTitle(id, it) }
             }
             if (s.type in StartLayout.CONFIGURABLE) row("source", PlayerIcon.TUNE, SOURCE, desc = StartContent.titleOf(s.copy(title = ""))) { StartCustomizeUi.configure(a, s) }
+            if (s.type in StartLayout.TABBED) row("tabs", PlayerIcon.GRID, SEC_TABS, StartLayout.tabsOf(s).size.takeIf { it > 0 }?.toString() ?: NO,
+                desc = StartLayout.tabsOf(s).joinToString(" · ") { StartContent.tabLabel(s, it) }.ifBlank { "Kilka źródeł w jednej sekcji – przełączane pigułkami pod nagłówkiem" }) { go(Page.SecTabs(id)) }
             if (s.type == StartLayout.CALENDAR) toggle("calauto", PlayerIcon.SPORT, CAL_AUTO, runCatching { pl.iptv.tv.data.Prefs.startCalendarAuto }.getOrDefault(true),
                 desc = "Mecze obserwowanych lig i drużyn wpisywane automatycznie") { v ->
                 pl.iptv.tv.data.Prefs.startCalendarAuto = v; screen.content.reloadTypes(setOf(StartLayout.CALENDAR)); render()
@@ -447,6 +453,29 @@ object StartEditMode {
             list.forEachIndexed { i, key ->
                 row("i:$key", icon, itemLabel(s, key), (i + 1).toString(),
                     onLeft = { StartLayout.moveItem(id, key, -1) }, onRight = { StartLayout.moveItem(id, key, 1) }) { go(Page.Item(id, key)) }
+            }
+        }
+
+        /** (Po 7.43) Zakładki sekcji: dodawanie źródeł pasujących do rodzaju sekcji, kolejność ◄ ►, OK – menu zakładki. */
+        private fun secTabs(id: String) {
+            val s = StartLayout.section(id) ?: return
+            val tabs = s.tabs.ifEmpty { listOf(s.arg) }
+            head(StartContent.titleOf(s), "$SEC_TABS · $ARROWS_HINT")
+            row("tabadd", PlayerIcon.PLUS, SEC_TAB_ADD, desc = "Kolejne źródło tej sekcji jako zakładka (najwyżej ${StartLayout.TAB_MAX})") {
+                StartCustomizeUi.pickTab(a, s) { arg -> if (!StartLayout.addSectionTab(id, arg)) toast("Ta zakładka już jest albo osiągnięto limit") }
+            }
+            tabs.forEachIndexed { i, arg ->
+                row("tb:$arg", if (arg == s.arg) PlayerIcon.PLAY else PlayerIcon.GRID, StartContent.tabLabel(s, arg), (i + 1).toString(),
+                    desc = if (arg == s.arg) "Zakładka pokazywana teraz" else "",
+                    onLeft = { StartLayout.moveSectionTab(id, arg, -1) }, onRight = { StartLayout.moveSectionTab(id, arg, 1) }) {
+                    CardSheet.actions(a, StartContent.tabLabel(s, arg), listOfNotNull(
+                        CardSheet.Action("Pokaż tę zakładkę", PlayerIcon.PLAY) { StartLayout.selectSectionTab(id, arg) }.takeIf { s.tabs.isNotEmpty() && arg != s.arg },
+                        CardSheet.Action("Na początek", PlayerIcon.UP) { StartLayout.moveSectionTab(id, arg, -1000) }.takeIf { s.tabs.isNotEmpty() },
+                        CardSheet.Action("Na koniec", PlayerIcon.DOWN) { StartLayout.moveSectionTab(id, arg, 1000) }.takeIf { s.tabs.isNotEmpty() },
+                        CardSheet.Action("Zmień źródło zakładki", PlayerIcon.TUNE) {
+                            StartCustomizeUi.pickTab(a, s) { n -> if (s.tabs.isEmpty()) StartLayout.setArg(id, n) else { StartLayout.selectSectionTab(id, arg); StartLayout.setArg(id, n) } } },
+                        CardSheet.Action("Usuń zakładkę", PlayerIcon.TRASH) { StartLayout.removeSectionTab(id, arg) }.takeIf { s.tabs.isNotEmpty() }))
+                }
             }
         }
 

@@ -147,6 +147,9 @@ object StartCustomizeUi {
         pickSource(a, s.type, s.arg) { arg -> StartLayout.setArg(s.id, arg); changed(a, s.id); onDone() }
     }
 
+    /** (Po 7.43) Wybór źródła nowej / zmienianej zakładki sekcji [s] – te same źródła co „Konfiguruj źródło”. */
+    fun pickTab(a: ModernHomeActivity, s: Section, onPick: (String) -> Unit) = pickSource(a, s.type, "", onPick)
+
     private fun pickSource(a: ModernHomeActivity, type: String, current: String, onPick: (String) -> Unit) {
         when (type) {
             StartLayout.TOP10 -> CardSheet.actions(a, "Top 10 – platforma", StremioTop10.PLATFORMS.map { p ->

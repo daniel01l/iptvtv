@@ -254,6 +254,18 @@ class V79Test {
         assertFalse("na kafelku „Tekst” – bez podpowiedzi", s.syncHintShown)
         key(a, android.view.KeyEvent.KEYCODE_DPAD_LEFT)
         assertSame(s.queueTab, s.findFocus())
+        // (Po 7.43) synchronizacja wersem: ▲▼ wskazują wers, OK / snapTo – ten wers zaczyna się teraz; ◄ ► przesuwają o 0,5 s
+        s.lyricsTab.requestFocus(); key(a, android.view.KeyEvent.KEYCODE_DPAD_DOWN); assertSame(inText, s.findFocus())
+        s.toggleSync(); assertTrue(s.syncMode)
+        val pick = s.syncPick; assertTrue("wskazany wers", pick >= 0)
+        key(a, android.view.KeyEvent.KEYCODE_DPAD_DOWN); assertTrue(s.syncPick >= pick); assertSame(inText, s.findFocus())
+        val before = s.lyricDelayMs
+        key(a, android.view.KeyEvent.KEYCODE_DPAD_RIGHT); assertEquals(before + YtMusicStage.SYNC_STEP_MS, s.lyricDelayMs)
+        key(a, android.view.KeyEvent.KEYCODE_DPAD_LEFT); assertEquals(before, s.lyricDelayMs)
+        assertTrue(s.snapTo(1)); assertTrue("po dopasowaniu wskazanie na następnym wersie", s.syncPick >= 1)
+        s.nudgeLyrics(-s.lyricDelayMs)
+        s.toggleSync(); assertFalse(s.syncMode)
+        key(a, android.view.KeyEvent.KEYCODE_BACK); assertSame(s.lyricsTab, s.findFocus())
         // także w trybie ręcznej synchronizacji: WSTECZ kończy synchronizację i wraca na „Tekst”
         s.lyricsTab.requestFocus(); key(a, android.view.KeyEvent.KEYCODE_DPAD_DOWN); assertSame(inText, s.findFocus())
         s.toggleSync()

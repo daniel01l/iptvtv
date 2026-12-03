@@ -43,6 +43,7 @@ object YtLounge {
     interface Host {
         fun play(ids: List<String>, index: Int, startSec: Double)
         fun updateQueue(ids: List<String>)
+        fun enqueue(id: String, next: Boolean) {}
         fun resume(); fun pause(); fun stop()
         fun seek(sec: Double)
         fun next(); fun previous()
@@ -282,7 +283,7 @@ object YtLounge {
             }
             "remoteDisconnected" -> { synchronized(remotes) { remotes.remove(a.optString("id")) }; _status.value = statusNow() }
             "getNowPlaying" -> report(full = true)
-            "setPlaylist" -> {
+            "setPlaylist", "setVideo" -> {
                 val ids = a.optString("videoIds").split(',').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOfNotNull(a.optString("videoId").takeIf { it.isNotBlank() }) }
                 if (ids.isNotEmpty()) {
                     val want = a.optString("videoId")
@@ -293,6 +294,9 @@ object YtLounge {
                     send("nowPlaying", mapOf("videoId" to ids[index], "currentTime" to num("currentTime").toString(), "state" to ST_LOADING.toString(), "listId" to listId, "currentIndex" to index.toString()))
                     send("onStateChange", mapOf("currentTime" to num("currentTime").toString(), "state" to ST_LOADING.toString(), "duration" to "0"))
                 }
+            }
+            "addVideo", "insertVideo" -> {     // starsze / nieoficjalne aplikacje: pojedynczy film do kolejki
+                val id = a.optString("videoId"); if (id.isNotBlank()) h?.enqueue(id, cmd == "insertVideo"); report(full = true)
             }
             "updatePlaylist" -> {
                 val ids = a.optString("videoIds").split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -313,6 +317,9 @@ object YtLounge {
         }
     }
 
+    const val HEARTBEAT_MS = 5_000L
+    @Volatile private var lastBeat = 0L
+    @Volatile var heartbeats = 0; private set
     @Volatile private var listId = ""
     /** Film zlecony z telefonu, zanim odtwarzacz go wczytał (stan „wczytywanie” zamiast „nic nie gra”). */
     @Volatile private var pendingId = ""
@@ -354,7 +361,11 @@ object YtLounge {
             else -> p.videoId != s.videoId || p.state != s.state || Math.abs(s.durSec - p.durSec) > 1.0 ||
                 Math.abs((s.posSec - p.posSec) - (if (s.state == ST_PLAYING) 1.0 else 0.0)) > 2.5
         }
-        if (changed) sender.execute { report(full = false) } else if (s != null) lastSent = s
+        // (Po 7.43) pozycja co [HEARTBEAT_MS] także bez zmian: telefon liczy czas własnym zegarem i potrafi go wstrzymać
+        // (np. na czas reklamy, którą pokazuje tylko u siebie) – bez okresowego raportu jego pasek / tekst rozjeżdżał się z ekranem
+        val now = android.os.SystemClock.elapsedRealtime()
+        val beat = !changed && s != null && s.state == ST_PLAYING && now - lastBeat >= HEARTBEAT_MS
+        if (changed || beat) { lastBeat = now; if (beat) heartbeats++; sender.execute { report(full = false) } } else if (s != null) lastSent = s
     }
 
     private fun fmt(v: Double) = String.format(java.util.Locale.US, "%.3f", v.coerceAtLeast(0.0))

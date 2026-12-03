@@ -84,7 +84,10 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         const val OPTIONS_ALPHA = 0xF2
         const val QUEUE_ICON_LABEL = "Kolejka"
         const val SYNC_LABEL = "Synchronizuj tekst"
-        const val SYNC_ACTIVE = "◄ ► przesuń tekst · OK – gotowe"
+        const val SYNC_ACTIVE = "▲▼ wers · OK – zaczyna się teraz · ◄ ► ±0,5 s"
+        /** (Po 7.43) Krok ◄ ► w synchronizacji i zakres przesunięcia (wstęp teledysku, inna wersja utworu). */
+        const val SYNC_STEP_MS = 500L; const val SYNC_RANGE_MS = 600_000L
+        const val SYNC_TOUCH_HINT = "Dotknij wers w chwili, gdy zaczyna być śpiewany"
         const val BACK_LABEL = "Wstecz"
         /** (v2) Powiększenie bieżącego wiersza tekstu (w warstwie – bez przeliczania układu). */
         const val LINE_SCALE = 1.0f
@@ -264,7 +267,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         lyricsScroll.apply { addView(lyricsBox); visibility = View.GONE; setOnKeyListener { _, _, e -> if (e.action == android.view.KeyEvent.ACTION_DOWN) holdScrollUntil = android.os.SystemClock.uptimeMillis() + 4000; false }
             setOnTouchListener { _, _ -> holdScrollUntil = android.os.SystemClock.uptimeMillis() + 4000; false }; isFocusable = true; isFocusableInTouchMode = false; isVerticalScrollBarEnabled = false
             onFocusChangeListener = View.OnFocusChangeListener { _, _ -> refreshSyncHint() }   // (7.17) podpowiedź OK tylko w tekście
-            background = focusFrame(); isClickable = true; setOnClickListener { toggleSync() } }
+            background = focusFrame(); isClickable = true; setOnClickListener { lyricsOk() } }
         val rightBody = FrameLayout(c).apply { clipChildren = true }
         rightBody.addView(list, LayoutParams(-1, -1)); rightBody.addView(lyricsScroll, LayoutParams(-1, -1))
         rightBody.addView(syncHint, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(10), dp(10)) })
@@ -342,7 +345,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
             onFocusChangeListener = View.OnFocusChangeListener { _, _ -> refreshSyncHint() }
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_focused), G.focus(20, pl.iptv.tv.ui.DevicePerformanceProfile.uiLow)); addState(intArrayOf(), android.graphics.drawable.ColorDrawable(0)) }
-            isClickable = true; setOnClickListener { toggleSync() } }
+            isClickable = true; setOnClickListener { lyricsOk() } }
         attachSwipe()
         list.apply { adapter = this@YtMusicStage.adapter; itemAnimator = null; clipToPadding = false; overScrollMode = OVER_SCROLL_NEVER
             isFocusable = false; descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -363,7 +366,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
             text = SYNC_LABEL; textSize = 15f; gravity = Gravity.CENTER; isFocusable = true; isClickable = true; tag = "keepcolor nozoom"
             setPadding(dp(20), dp(9), dp(20), dp(9)); background = G.button(false, 40, pl.iptv.tv.ui.DevicePerformanceProfile.uiLow); setTextColor(pl.iptv.tv.ui.theme.ObsidianViews.pillText())
             setCompoundDrawables(PlayerIcon(PlayerIcon.REPEAT, ColorStateList.valueOf(G.FOCUS_RING)).apply { setBounds(0, 0, dp(18), dp(18)) }, null, null, null); compoundDrawablePadding = dp(8)
-            setOnClickListener { if (lyricLines.isEmpty()) { lyricsState = 1; showLyricsStatus("Szukanie tekstu…"); host.wantLyrics() } else { toggleSync(); lyricsScroll.requestFocus() } }
+            setOnClickListener { if (lyricLines.isEmpty()) { lyricsState = 1; showLyricsStatus("Szukanie tekstu…"); host.wantLyrics() } else { toggleSync(); if (syncMode) lyricsScroll.requestFocus() } }
             setOnFocusChangeListener { v, f -> Ui.focusZoom(v, f, 1.04f) }
         }
         syncBtn = sync
@@ -652,7 +655,8 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         val pos = focusedListPos()
         val span = QUEUE_SPAN
         return when {
-            f === lyricsScroll && syncMode && (left || right) -> act { nudgeLyrics(if (right) 250 else -250) }
+            f === lyricsScroll && syncMode && (up || dn) -> act { movePick(if (dn) 1 else -1) }
+            f === lyricsScroll && syncMode && (left || right) -> act { nudgeLyrics(if (right) SYNC_STEP_MS else -SYNC_STEP_MS) }
             // okno kolejki
             pos >= 0 -> when {
                 up && pos < span -> act { listMemory = pos; (queueAddBtn ?: queueTab).requestFocus() }
@@ -719,7 +723,8 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
     private fun handleKeyV2Portrait(f: View, left: Boolean, right: Boolean, up: Boolean, dn: Boolean, act: (() -> Unit) -> Boolean): Boolean {
         val pos = focusedListPos()
         return when {
-            f === lyricsScroll && syncMode && (left || right) -> act { nudgeLyrics(if (right) 250 else -250) }
+            f === lyricsScroll && syncMode && (up || dn) -> act { movePick(if (dn) 1 else -1) }
+            f === lyricsScroll && syncMode && (left || right) -> act { nudgeLyrics(if (right) SYNC_STEP_MS else -SYNC_STEP_MS) }
             pos >= 0 -> when {
                 up && pos == 0 -> act { queueTab.requestFocus() }
                 up -> act { focusListPos(pos - 1) }
@@ -942,11 +947,12 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         val down = e.action == android.view.KeyEvent.ACTION_DOWN
         fun act(block: () -> Unit): Boolean { if (down) block(); return true }
         val left = k == android.view.KeyEvent.KEYCODE_DPAD_LEFT; val right = k == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
-        val up = k == android.view.KeyEvent.KEYCODE_DPAD_UP
+        val up = k == android.view.KeyEvent.KEYCODE_DPAD_UP; val dn = k == android.view.KeyEvent.KEYCODE_DPAD_DOWN
         val pos = focusedListPos()
         when {
             // (7.16) tryb ręcznej synchronizacji tekstu: ◄ ► przesuwają tekst o 0,25 s (tekst wcześniej / później)
-            f === lyricsScroll && syncMode && (left || right) -> return act { nudgeLyrics(if (right) 250 else -250) }
+            f === lyricsScroll && syncMode && (up || dn) -> return act { movePick(if (dn) 1 else -1) }
+            f === lyricsScroll && syncMode && (left || right) -> return act { nudgeLyrics(if (right) SYNC_STEP_MS else -SYNC_STEP_MS) }
             pos >= 0 -> return when {
                 left && wide -> act { listMemory = pos; saverBtn.requestFocus() }
                 right -> act { removeAt(pos) }
@@ -1001,7 +1007,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         syncBtn?.isActivated = syncMode
         val on = !v2Layout && tab == TAB_LYRICS && lyricLines.isNotEmpty() && lyricsScroll.hasFocus()
         syncHint.visibility = if (on) View.VISIBLE else View.GONE
-        syncHint.text = if (syncMode) "◄ ► przesuń tekst (${delayLabel()}) · OK – gotowe"
+        syncHint.text = if (syncMode) "▲▼ wybierz wers · OK – ten wers zaczyna się TERAZ · ◄ ► ±0,5 s (${delayLabel()}) · WSTECZ – gotowe"
             else if (lyricDelayMs != 0L) "OK – synchronizacja tekstu (${delayLabel()})" else "OK – synchronizacja tekstu"
     }
 
@@ -1022,17 +1028,57 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         if (v2Layout && wide && queueOpen && inside(findFocus(), queuePanel)) { backInLyrics = true; if (e.repeatCount == 0) { if (searchMode) setSearchMode(false) else toggleQueue() }; return true }
         if (findFocus() !== lyricsScroll) return false
         backInLyrics = true
-        if (e.repeatCount == 0) { if (syncMode) { syncMode = false; refreshSyncHint() }; (if (v2Layout) (if (wide) repeatBtn else (syncBtn ?: playBtn)) else lyricsTab).requestFocus() }
+        if (e.repeatCount == 0) { if (syncMode) toggleSync(); (if (v2Layout) (if (wide) repeatBtn else (syncBtn ?: playBtn)) else lyricsTab).requestFocus() }
+        return true
+    }
+
+    /** (Po 7.43) Tryb synchronizacji z opcji odtwarzacza: tekst na ekranie, kursor w tekście (dotyk – stuknięcie wersu). */
+    fun startSync(): Boolean {
+        if (lyricLines.isEmpty()) return false
+        if (!v2Layout && tab != TAB_LYRICS) selectTab(TAB_LYRICS)
+        if (!syncMode) toggleSync()
+        lyricsScroll.requestFocus()
         return true
     }
 
     fun toggleSync() {
         if (lyricLines.isEmpty()) return
-        syncMode = !syncMode; refreshSyncHint()
+        syncMode = !syncMode
+        markPick(false)
+        if (syncMode) { syncPick = (lyricIdx + 1).coerceIn(0, lyricLines.size - 1); markPick(true) } else holdScrollUntil = 0
+        refreshSyncHint()
+    }
+
+    /** (Po 7.43) Wers wskazany w trybie synchronizacji (▲▼) – OK ustawia jego początek na „teraz”. */
+    var syncPick = -1; private set
+    private fun markPick(on: Boolean) {
+        val t = lyricLines.getOrNull(syncPick) ?: return
+        t.background = if (on) GradientDrawable().apply { setColor(Ui.withAlpha(if (v2Layout) G.FOCUS_RING else Ui.accent, 0x38)); cornerRadius = dp(10).toFloat()
+            setStroke(dp(1), if (v2Layout) G.FOCUS_RING else Ui.accent) } else null
+        if (on) { holdScrollUntil = android.os.SystemClock.uptimeMillis() + 8000
+            lyricsScroll.post { lyricsScroll.smoothScrollTo(0, (t.top - (lyricsScroll.height - t.height) / 2).coerceAtLeast(0)) } }
+    }
+    private fun movePick(d: Int) {
+        if (lyricLines.isEmpty()) return
+        markPick(false); syncPick = (syncPick + d).coerceIn(0, lyricLines.size - 1); markPick(true)
+    }
+    /** OK w polu tekstu: poza synchronizacją – włącza ją; w trakcie – wskazany wers zaczyna się teraz. */
+    private fun lyricsOk() { if (syncMode) snapTo(syncPick) else toggleSync() }
+
+    /**
+     * (Po 7.43) Synchronizacja wersem: wiersz [index] zaczyna być śpiewany w tej chwili – przesunięcie liczone z jego znacznika,
+     * reszta tekstu idzie dalej tym samym przesunięciem. Wskazanie przechodzi na następny wers (można poprawić kolejnym).
+     */
+    fun snapTo(index: Int): Boolean {
+        if (index !in lyricTimes.indices) return false
+        val vp = host.player?.currentPosition ?: 0L
+        setLyricDelay(vp - skipped(vp) - lyricTimes[index]); host.lyricDelayChanged(lyricDelayMs)
+        if (syncMode) { markPick(false); syncPick = (index + 1).coerceIn(0, lyricLines.size - 1); markPick(true) }
+        return true
     }
 
     fun setLyricDelay(ms: Long) {
-        lyricDelayMs = ms.coerceIn(-30_000L, 30_000L); refreshSyncHint(); updateLyricLine(force = true)
+        lyricDelayMs = ms.coerceIn(-SYNC_RANGE_MS, SYNC_RANGE_MS); refreshSyncHint(); updateLyricLine(force = true)
     }
 
     /** Przesuwa tekst o [deltaMs] (dodatnie – później) i zapamiętuje dla utworu. */
@@ -1051,7 +1097,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
     }
 
     private fun showLyricsStatus(msg: String) {
-        syncMode = false
+        syncMode = false; syncPick = -1
         lyricsScroll.scrollTo(0, 0)
         lyricsPlain = msg; lyricIdx = -1; lyricLines = emptyList(); lyricTimes = LongArray(0)
         while (lyricsBox.childCount > 1) lyricsBox.removeViewAt(1)
@@ -1070,12 +1116,12 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         showLyricsStatus("")
         lyricsPlain = r.synced.joinToString("\n") { it.text }
         lyricTimes = LongArray(r.synced.size) { r.synced[it].ms }
-        lyricLines = r.synced.map { l ->
+        lyricLines = r.synced.mapIndexed { index, l ->
             TextView(context).apply {
                 text = l.text.ifBlank { "♪" }; textSize = if (v2Layout) (if (wide) 24f else 20f) else if (wide) 22f else 18f; setLineSpacing(0f, 1.15f)
                 if (v2Layout) { gravity = Gravity.CENTER; typeface = Ui.typeface(android.graphics.Typeface.BOLD); setPadding(dp(16), dp(10), dp(16), dp(10)) }
                 setTextColor(Ui.withAlpha(Ui.text, 0x88)); setPadding(dp(6), dp(9), dp(10), dp(9)); isClickable = true; isFocusable = false   // wiersz nie przejmuje fokusu D-pad (dotyk działa)
-                setOnClickListener { host.player?.seekTo(videoPos(l.ms)) }
+                setOnClickListener { if (syncMode) snapTo(index) else host.player?.seekTo(videoPos(l.ms)) }
             }.also { lyricsBox.addView(it, LinearLayout.LayoutParams(-1, -2)) }
         }
         lyricsBox.addView(View(context), LinearLayout.LayoutParams(-1, dp(120)))     // miejsce na wyśrodkowanie ostatnich wierszy
@@ -1132,7 +1178,7 @@ class YtMusicStage(c: Context, private val host: Host) : FrameLayout(c) {
         queueTab.isSelected = t == TAB_QUEUE; lyricsTab.isSelected = t == TAB_LYRICS
         list.visibility = if (t == TAB_QUEUE) View.VISIBLE else View.GONE
         lyricsScroll.visibility = if (t == TAB_LYRICS) View.VISIBLE else View.GONE
-        if (t != TAB_LYRICS) syncMode = false
+        if (t != TAB_LYRICS && syncMode) toggleSync()
         refreshSyncHint()
         if (t == TAB_LYRICS && lyricsState == 0) { lyricsState = 1; showLyricsStatus("Szukanie tekstu…"); host.wantLyrics() }
         if (t == TAB_LYRICS) { holdScrollUntil = 0; updateLyricLine(force = true) }

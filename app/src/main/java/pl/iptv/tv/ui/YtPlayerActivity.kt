@@ -81,6 +81,7 @@ class YtPlayerActivity : AppCompatActivity() {
         const val START_TIMEOUT_MS = YtEngine.START_TIMEOUT_MS
         /** (7.39) Przycisk i zakładka panelu: filmy kanału bieżącego filmu od najnowszych, z oznaczeniem obejrzanych. */
         const val MORE_FROM_CHANNEL = "Więcej z kanału"
+        const val OTHER_LYRICS = "Wczytaj inny tekst"; const val SYNC_PICK = "Zaznacz wers, który zaczyna się teraz"
         const val TAB_RELATED = 0; const val TAB_QUEUE = 1; const val TAB_CHANNEL = 2; const val TAB_SIMILAR = 3
         /** Najwięcej kafelków na półce muzycznej; odliczanie autoodtwarzania po końcu filmu. */
         const val SHELF_MAX = 12; const val AUTOPLAY_MS = 8_000L
@@ -1127,7 +1128,20 @@ class YtPlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun castClick() { CastHub.click(this, CastHub.Kind.STUBE, castLocal) { castMedia() } }
+    private fun castClick() {
+        // (Po 7.43) telefon: obok Cast / DLNA – telewizor z YouTube połączony kodem (film pobiera sam telewizor, więc działa też
+        // dla filmów z osobnym obrazem i dźwiękiem, których odbiornik Cast nie odtworzy)
+        if (Tutorial.isTv(this) || CastHub.casting || !pl.iptv.tv.BuildConfig.FULL_EDITION) { CastHub.click(this, CastHub.Kind.STUBE, castLocal) { castMedia() }; return }
+        CardSheet.actions(this, "Przesyłaj", listOf(
+            CardSheet.Action(pl.iptv.tv.data.YtLoungeRemote.TITLE, PlayerIcon.TVSET, "Telewizor z aplikacją YouTube albo STube – bez Cast", "cast:code") { tvCode() },
+            CardSheet.Action("Google Cast / DLNA", PlayerIcon.CAST, "Odbiorniki w tej samej sieci Wi-Fi", "cast:cast") { CastHub.click(this, CastHub.Kind.STUBE, castLocal) { castMedia() } }))
+    }
+
+    /** Bieżący film na telewizor sparowany kodem; po przyjęciu lokalne odtwarzanie wstrzymane. */
+    fun tvCode() {
+        val q = pl.iptv.tv.data.StubeQueue.cached.filter { it.isVideo }.map { it.ref }
+        YtRemoteUi.open(this, YtRemoteUi.Now(videoId, YtEngine.player?.currentPosition ?: 0L, q) { runCatching { YtEngine.player?.pause() } })
+    }
 
     private fun portraitIcons() = listOfNotNull(
         // (v2) Muzyka i Tekst – ikony pod tytułem, na belce bez powtórzeń
@@ -1393,9 +1407,46 @@ class YtPlayerActivity : AppCompatActivity() {
      * (7.16) Ręczna synchronizacja tekstu: szybkie dopasowanie („teraz śpiewany jest następny / poprzedni wiersz”) i korekta co 0,5 s / 0,1 s;
      * przesunięcie zapamiętywane dla filmu. Okno otwiera się ponownie po każdej zmianie.
      */
+    /**
+     * (Po 7.43) „Wczytaj inny tekst”: wszystkie wersje znalezione w bazach (z czasem pierwsze, najbliższe długością filmu) – wybrana
+     * zapamiętywana dla filmu; przesunięcie synchronizacji zerowane (dotyczyło poprzedniego tekstu).
+     */
+    private fun lyricsPickMenu() {
+        val id = videoId; val title = titleView.text.toString(); val ch = stageArtist()
+        val sec = (player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L) / 1000
+        toast("Szukanie innych wersji tekstu…")
+        lifecycleScope.launch {
+            val list = runCatching { YtLyrics.candidates(title, ch, sec) }.getOrDefault(emptyList())
+            if (videoId != id || isFinishing || !::stage.isInitialized) return@launch
+            lyricCandidates = list
+            if (list.isEmpty()) { toast("Nie znaleziono innego tekstu"); return@launch }
+            val opts = list.map { c ->
+                val name = listOf(c.artist, c.title).filter { it.isNotBlank() }.joinToString(" – ").ifBlank { title }
+                val d = c.result.duration.toLong()
+                val info = listOfNotNull(c.source, if (c.result.isSynced) "z czasem" else "bez czasu", if (d > 0) "%d:%02d".format(d / 60, d % 60) else null).joinToString(" · ")
+                YtMusicStage.Opt(PlayerIcon.LYRICS, name, info) { pickLyrics(c) }
+            } + YtMusicStage.Opt(PlayerIcon.REFRESH, "Szukaj automatycznie od nowa") {
+                lifecycleScope.launch { YtLyrics.forget(title, ch, id); YtLyrics.saveDelay(id, 0); if (videoId == id) { stage.setLyricDelay(0); stage.resetLyrics(); stageHost.wantLyrics() } }
+            }
+            stage.showOptions(OTHER_LYRICS, opts, PlayerIcon.LYRICS, into = if (stageShown) null else rootView)
+        }
+    }
+
+    /** Wersje tekstu z ostatniego „Wczytaj inny tekst” (testy). */
+    var lyricCandidates: List<YtLyrics.Candidate> = emptyList(); private set
+
+    fun pickLyrics(c: YtLyrics.Candidate) {
+        val id = videoId; val title = titleView.text.toString(); val ch = stageArtist()
+        lifecycleScope.launch {
+            YtLyrics.choose(title, ch, id, c.result); YtLyrics.saveDelay(id, 0)
+            if (videoId == id && ::stage.isInitialized) { stage.setLyricDelay(0); stage.setLyrics(c.result); toast("Tekst zmieniony – " + c.source) }
+        }
+    }
+
     private fun lyricsSyncMenu() {
         fun again(block: () -> Unit): () -> Unit = { block(); lyricsSyncMenu() }
         stage.showOptions("Synchronizacja tekstu (${stage.delayLabel()})", listOf(
+            YtMusicStage.Opt(PlayerIcon.LYRICS, SYNC_PICK) { if (stage.startSync()) toast(if (Tutorial.isTv(this)) "▲▼ wybierz wers, OK – gdy zaczyna być śpiewany" else YtMusicStage.SYNC_TOUCH_HINT) },
             YtMusicStage.Opt(PlayerIcon.LYRICS, "Teraz śpiewany jest następny wiersz", action = again { stage.snapLyrics(true) }),
             YtMusicStage.Opt(PlayerIcon.LYRICS, "Teraz śpiewany jest poprzedni wiersz", action = again { stage.snapLyrics(false) }),
             YtMusicStage.Opt(PlayerIcon.DELAY, "Opóźnij tekst o 0,5 s", action = again { stage.nudgeLyrics(500) }),
@@ -1403,6 +1454,7 @@ class YtPlayerActivity : AppCompatActivity() {
             YtMusicStage.Opt(PlayerIcon.DELAY, "Opóźnij tekst o 0,1 s", action = again { stage.nudgeLyrics(100) }),
             YtMusicStage.Opt(PlayerIcon.DELAY, "Przyspiesz tekst o 0,1 s", action = again { stage.nudgeLyrics(-100) }),
             YtMusicStage.Opt(PlayerIcon.REFRESH, "Zeruj synchronizację") { stage.nudgeLyrics(-stage.lyricDelayMs) },
+            YtMusicStage.Opt(PlayerIcon.LYRICS, OTHER_LYRICS) { lyricsPickMenu() },
         ), PlayerIcon.LYRICS)
     }
 
@@ -1420,6 +1472,8 @@ class YtPlayerActivity : AppCompatActivity() {
                 Prefs.ytLyrics = !Prefs.ytLyrics; stage.resetLyrics(); toast("Teksty piosenek " + if (Prefs.ytLyrics) "włączone" else "wyłączone")
             })
             if (stageShown && stage.hasSyncedLyrics) add(YtMusicStage.Opt(PlayerIcon.LYRICS, "Synchronizacja tekstu", stage.delayLabel()) { lyricsSyncMenu() })
+            if (!Tutorial.isTv(this@YtPlayerActivity) && pl.iptv.tv.BuildConfig.FULL_EDITION && videoId.isNotBlank()) add(YtMusicStage.Opt(PlayerIcon.CAST, pl.iptv.tv.data.YtLoungeRemote.TITLE) { tvCode() })
+            if (stageShown && Prefs.ytLyrics) add(YtMusicStage.Opt(PlayerIcon.LYRICS, OTHER_LYRICS) { lyricsPickMenu() })
             if (stageShown) add(YtMusicStage.Opt(PlayerIcon.VIDEO, "Teledysk (wideo)") { setMusicView(false) })
             else if (!live) add(YtMusicStage.Opt(PlayerIcon.MUSIC, "Widok muzyczny") { setMusicView(true) })
             if (!Tutorial.isTv(this@YtPlayerActivity)) add(YtMusicStage.Opt(PlayerIcon.AUDIO_ONLY, "Tylko dźwięk", if (YtEngine.audioOnly) "wł." else "wył.") { toggleAudioOnly() })

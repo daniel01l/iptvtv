@@ -52,6 +52,8 @@ object StubeSettingsUi {
             { QUALITIES.indexOf(Prefs.ytMaxHeight).let { i -> if (i < 0) 2 else i } }) { Prefs.ytMaxHeight = QUALITIES[it] })
         add(StremioSettingsUi.Item.Choice("speed", "Prędkość odtwarzania", SPEEDS.map { "%s×".format((it / 100f).toString()) }, emptyList(),
             { SPEEDS.indexOf(Prefs.ytSpeedPct).let { i -> if (i < 0) 1 else i } }) { Prefs.ytSpeedPct = SPEEDS[it] })
+        add(StremioSettingsUi.Item.Toggle("members", pl.iptv.tv.data.YtSession.MEMBERS_TOGGLE, { Prefs.ytMembersVideos }) {
+            Prefs.ytMembersVideos = it; pl.iptv.tv.data.YtSession.clearCache(); pl.iptv.tv.data.YtKeyless.clearCache() })
         add(StremioSettingsUi.Item.Toggle("autoplay", "Autoodtwarzanie następnej propozycji", { Prefs.ytAutoplay }) { Prefs.ytAutoplay = it })
         add(StremioSettingsUi.Item.Toggle("queue", "Po końcu filmu – następny z kolejki", { Prefs.queueAutoplay }) { Prefs.queueAutoplay = it })
         add(StremioSettingsUi.Item.Toggle("resume", "Wznawiaj filmy od miejsca przerwania", { Prefs.stubeResume }) { Prefs.stubeResume = it })

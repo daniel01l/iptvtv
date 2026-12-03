@@ -389,7 +389,14 @@ object YtSession {
         return YtKeyless.isoDuration(sec)
     }
 
+    const val MEMBERS_TOGGLE = "Pokazuj filmy tylko dla wspierających"
+    private val MEMBERS = Regex("BADGE_STYLE_TYPE_MEMBERS_ONLY|BADGE_MEMBERS_ONLY|MEMBERS_ONLY|Tylko dla wspieraj|Dla wspieraj|Members[ -]only|Members first|Tylko dla członków", RegexOption.IGNORE_CASE)
+    /** (Po 7.43) Pozycja oznaczona przez YouTube jako dostępna tylko dla wspierających kanał (plakietka w danych kafelka). */
+    fun membersOnly(r: JSONObject): Boolean = MEMBERS.containsMatchIn(r.toString())
+    private fun hideMembers(r: JSONObject) = !runCatching { Prefs.ytMembersVideos }.getOrDefault(false) && membersOnly(r)
+
     private fun video(r: JSONObject): YtVideo? {
+        if (hideMembers(r)) return null
         val id = r.optString("videoId").ifBlank { return null }
         val title = text(r.optJSONObject("title")).ifBlank { return null }
         val owner = r.optJSONObject("ownerText") ?: r.optJSONObject("longBylineText") ?: r.optJSONObject("shortBylineText")
@@ -439,6 +446,7 @@ object YtSession {
         val title = text(meta?.optJSONObject("title")).ifBlank { return }
         val image = findImage(r.optJSONObject("contentImage"))
         if (type.contains("VIDEO")) {
+            if (hideMembers(r)) return
             val rows = meta?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")?.optJSONArray("metadataRows")
             // części metadanych: kanał (pierwsza część niebędąca liczbą wyświetleń ani wiekiem – na stronie kanału brak) i wiek („3 dni temu”)
             val parts = ArrayList<String>()

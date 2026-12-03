@@ -462,6 +462,13 @@ is SearchItem -> x.key + "\u0002" + x.query
             "ekstraklas|bundeslig|premier league|serie a|laliga|nba|nhl|atp|wta|kolarstw|lekkoatlet|biathlon|hokej|rugby|golf|snooker|dart", RegexOption.IGNORE_CASE)
         private val SPORT_SKIP = Regex("magazyn|studio|powtórka|skrót|retransmisja|film|serial", RegexOption.IGNORE_CASE)
 
+        /** (Po 7.43) Krótka nazwa zakładki sekcji dla źródła [arg] („Dla Ciebie”, „Ulubione”, „Netflix – Filmy”…). */
+        fun tabLabel(s: Section, arg: String): String {
+            if (s.type == StartLayout.TOP10) return arg.substringBefore('/').let { k -> StremioTop10.PLATFORMS.firstOrNull { it.key == k }?.name ?: k } + (if (arg.endsWith("/series")) " – Seriale" else " – Filmy")
+            val t = titleOf(s.copy(arg = arg, title = "", tabs = emptyList()))
+            return if (" – " in t) t.substringAfter(" – ") else if (s.type == StartLayout.SC_RESULTS) "Obserwowane" else "Automatycznie"
+        }
+
         /** Tytuł sekcji na pulpicie i w panelu edycji: własny nagłówek z Trybu Edycji ([Section.title]) albo nazwa rodzaju ze źródłem. */
         fun titleOf(s: Section): String {
             if (s.title.isNotBlank()) return s.title
