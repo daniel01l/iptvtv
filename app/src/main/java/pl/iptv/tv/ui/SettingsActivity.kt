@@ -1360,6 +1360,15 @@ class SettingsActivity : BaseActivity() {
             }
             note(LO.NOTE)
         }
+        // (Po 7.41) Google TV bez wyboru ekranu głównego / system wyłączający usługę: konfiguracja przez debugowanie tego urządzenia
+        run {
+            row("🛠 " + LauncherSetup.TITLE, LauncherSetup.summary(this), key = "launcher_setup") { LauncherSetup.show(this) { build(keepFocus = true) } }
+            note(LauncherSetup.ROW_NOTE)
+            if (LauncherSetup.stockOff().isNotEmpty())
+                row("↩ " + LauncherSetup.RESTORE, "", key = "launcher_stock_on") { LauncherSetup.confirm(this, LauncherSetup.RESTORE, LauncherSetup.STOCK_ON_TEXT, { build(keepFocus = true) }) { log -> LauncherSetup.restoreStock(this, log) } }
+            else if (LauncherSetup.canWriteSecure(this) && !runCatching { SystemTools.isDefaultHome(this) }.getOrDefault(true))
+                row("⛔ " + LauncherSetup.STOCK_OFF, "", key = "launcher_stock_off") { LauncherSetup.confirm(this, LauncherSetup.STOCK_OFF, LauncherSetup.STOCK_OFF_TEXT, { build(keepFocus = true) }) { log -> LauncherSetup.disableStock(this, log) } }
+        }
 
         header("Uprawnienia")
         row("🔐 Uprawnienia aplikacji", PermissionWizard.summary(this)) {

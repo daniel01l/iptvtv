@@ -154,6 +154,7 @@ internal class StartContent(private val a: ModernHomeActivity) {
         StartLayout.CINEMA -> a.loadCinema().map { m -> TileItem(posterTile(s.id, m), badge = StremioUi.IN_CINEMAS_BADGE) }
             .ifEmpty { hint(s, X25Action.STREMIO, "Brak repertuaru", "Dodaj klucz TMDB albo włącz wtyczkę z katalogiem filmów.", open(X25Action.STREMIO)) }
         StartLayout.MACROS -> macros(s)
+        StartLayout.MIX -> mix(s)
         else -> emptyList()
     }
 
@@ -369,6 +370,36 @@ internal class StartContent(private val a: ModernHomeActivity) {
         }
     }
 
+    // ---------------- sekcja mieszana ----------------
+
+    /** Klucz kafelka sekcji mieszanej → element sekcji ([StartLayout.Section.items]) – menu kafelka (przesuń, nazwa, usuń). */
+    val mixItems = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private fun mixKey(s: Section, item: String) = "x" + Integer.toHexString((s.id + "\u0000" + item).hashCode())
+
+    /** (7.42) Kafelki sekcji mieszanej w kolejności użytkownika + „Dodaj kafelek”; elementy, których już nie ma (aplikacja, kanał), są pomijane. */
+    private suspend fun mix(s: Section): List<Item> {
+        val apps = if (s.items.any { it.startsWith(StartLayout.MIX_APP) }) runCatching { StartApps.load(a.applicationContext) }.getOrDefault(emptyList()) else emptyList()
+        val out = ArrayList<Item>()
+        for (item in s.items) {
+            val key = mixKey(s, item); val v = item.drop(2)
+            val t: Tile = when {
+                item.startsWith(StartLayout.MIX_APP) -> apps.firstOrNull { it.id == v }?.let { app ->
+                    plain(key, app.label, "Aplikacja", "", Kind.WIDE) { StartApps.launch(a, app) }.copy(bitmap = app.banner ?: app.icon) }
+                item.startsWith(StartLayout.MIX_CH) -> Repository.byKey(v)?.takeIf { !it.hidden }?.let { a.channelTile(s.id, it).copy(key = key) }
+                item.startsWith(StartLayout.MIX_SYS) -> a.startScreen.sysShortcut(v)?.let { x -> a.actionTile(key, "sys|" + x.icon, x.title, x.sub, x.run).copy(key = key) }
+                item.startsWith(StartLayout.MIX_YT) -> StartLayout.ytOf(item)?.let { y ->
+                    val mixId = y.id.startsWith(STubeScreen.PL_MIX)
+                    plain(key, y.title, when { mixId -> "Miks STube"; y.id.startsWith(STubeScreen.PL_CHANNEL) -> "Kanał STube"; else -> "Playlista STube" }, y.thumb, Kind.WIDE,
+                        run = if (mixId) open(X25Action.MIX, y.id.removePrefix(STubeScreen.PL_MIX), y.title) else open(X25Action.STUBE_PLAYLIST, y.id, y.title)) }
+                else -> null
+            } ?: continue
+            mixItems[key] = item
+            out += TileItem(s.names[item]?.let { t.copy(title = it) } ?: t)
+        }
+        out += TileItem(a.actionTile("mixadd:" + s.id, X25Action.APPS, StartCustomizeUi.MIX_ADD, "Aplikacja, kanał TV, skrót systemu albo playlista STube") { StartCustomizeUi.mixAdd(a, s.id) })
+        return out
+    }
+
     // ---------------- szybkie akcje ----------------
 
     private suspend fun macros(s: Section): List<Item> {
@@ -463,6 +494,7 @@ internal class StartContent(private val a: ModernHomeActivity) {
                 StartLayout.ST_LIBRARY -> "Stremio – Moja biblioteka"
                 StartLayout.CINEMA -> "Obecnie w kinach"
                 StartLayout.MACROS -> "Szybkie akcje"
+                StartLayout.MIX -> StartLayout.MIX_TITLE
                 else -> s.type
             }
         }

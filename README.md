@@ -103,6 +103,13 @@
 
 Kanał trafia do „ostatnio oglądanych” po co najmniej 1 minucie odtwarzania.
 
+**v7.42** (3.12.2026):
+- **Pełna konfiguracja launchera bez komputera** (Ustawienia → System → Uruchamianie i działanie w tle): po włączeniu „Debugowania USB” w opcjach programisty i potwierdzeniu okna „Zezwolić na debugowanie?” aplikacja sama ustawia D-iptv Player jako ekran główny, nadaje zgody specjalnego dostępu (nad innymi aplikacjami, modyfikacja ustawień, dane o użyciu, wszystkie pliki, alarmy, włączanie ekranu, instalowanie aktualizacji, działanie w tle, bez optymalizacji energii, powiadomienia) i włącza usługę „Zastąp bieżący launcher”. Usługa sama włącza się z powrotem, gdy system ją wyłączy (TCL / Google TV). Opcjonalnie „Wyłącz fabryczny ekran główny” – HOME otwiera D-iptv Player bezpośrednio; „Przywróć fabryczny ekran główny” cofa zmianę.
+- **Sekcja mieszana na Start**: własna sekcja z kafelkami z różnych kategorii układanymi ręcznie – aplikacje, kanały TV, skróty systemu i ustawień, playlisty i kanały STube; menu kafelka: przesuń, zmień nazwę, usuń.
+- **STube → „Dodaj do Start (kafelek)”**: długie OK na playliście, kanale, miksie albo pozycji „Moje linki”.
+- **„Wszystkie aplikacje” także jako pozioma karuzela**; nowe opcje edycji sekcji: nagłówek (standardowy / duży / mały / ukryty), kolor znacznika, limit kafelków, „Zastosuj ten wygląd do wszystkich sekcji”, „Duplikuj sekcję”, „na początek” / „na koniec”.
+- **Płynność pulpitu**: lista sekcji nie jest przebudowywana przy odświeżaniu stanu systemu, na TV bez dodatkowej warstwy wygaszenia listy, „Limit kafelków” dla sekcji.
+
 **v7.41** (3.12.2026):
 - **Start jako pulpit urządzenia (oba motywy)**: przypięty pasek stanu (sieć, Bluetooth, pamięć RAM z jej zwalnianiem, zasilanie, „Edytuj pulpit”, data i zegar), „Ulubione aplikacje” (banery, przypinanie, kolejność, odinstalowanie), „Wszystkie aplikacje” w siatce z filtrami (Wideo i TV / Narzędzia i System / Gry), sekcja pamięci i ustawień systemowych (także nośniki USB / SD). Baner, Top 10 i „Kontynuuj oglądanie” zostają w zakładkach Telewizja / STube / Stremio / VOD.
 - **Tryb edycji pulpitu na żywo**: ikona „Edytuj pulpit” otwiera panel z boku, a pulpit pod spodem zmienia się od razu – dodawanie, ukrywanie, kolejność i nazwy sekcji, rozmiar kart (od „Bardzo mały” do „Ogromny”), proporcje (16:9, kwadrat, plakat, pigułka), karuzela albo siatka z liczbą kolumn, podpisy, przezroczystość, odstępy, styl zaznaczenia, „logo na całym kafelku” (dopasowane / przycięte – także na pigułce) i kształt kafelka. Kolejność i widoczność zakładek paska nawigacji. Kopia układu: eksport / import (plik, schowek).

@@ -333,6 +333,21 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         }
     }
 
+    /** (7.42) Menu kafelka sekcji mieszanej: kolejność, własna nazwa, usunięcie, kolejny kafelek, opcje sekcji. */
+    fun mixMenu(sec: Section, tileKey: String) {
+        val s = StartLayout.section(sec.id) ?: return
+        val item = content.mixItems[tileKey]?.takeIf { it in s.items } ?: run { menu(s); return }
+        val label = s.names[item] ?: StartLayout.mixLabel(item) { id -> apps.firstOrNull { it.id == id }?.label }
+        CardSheet.actions(a, label, listOf(
+            CardSheet.Action(MOVE_LEFT, PlayerIcon.LEFT) { StartLayout.moveItem(s.id, item, -1) },
+            CardSheet.Action(MOVE_RIGHT, PlayerIcon.RIGHT) { StartLayout.moveItem(s.id, item, 1) },
+            CardSheet.Action(TILE_RENAME, PlayerIcon.EDIT) {
+                Dialogs.input(a, TILE_RENAME, s.names[item].orEmpty(), hint = label, neutral = "Domyślna" to { StartLayout.setName(s.id, item, "") }) { StartLayout.setName(s.id, item, it) } },
+            CardSheet.Action(TILE_REMOVE, PlayerIcon.TRASH) { StartLayout.removeItem(s.id, item) },
+            CardSheet.Action(StartCustomizeUi.MIX_ADD, PlayerIcon.PLUS) { StartCustomizeUi.mixAdd(a, s.id) },
+            sectionAction(s)), subtitle = StartContent.titleOf(s))
+    }
+
     /** Menu aplikacji z siatki: otwórz, przypnij / odepnij, informacje, odinstaluj. */
     fun appMenu(s: Section, app: StartApps.App) {
         val pinned = StartLayout.isPinned(app.id)
@@ -366,6 +381,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         if (item == ADD_KEY && s.type == StartLayout.APP_GROUP) { menu(s); return true }
         // „Dodaj aplikację” i filtry nie mają własnego menu – MENU otwiera tam panel „Profil i opcje”
         if (item == ADD_KEY || item.startsWith("f:")) return false
+        if (s.type == StartLayout.MIX) { mixMenu(s, item); return true }
         val app = apps.firstOrNull { it.id == item }
         when {
             app != null && s.type == StartLayout.FAV -> favMenu(s, app)
@@ -511,7 +527,10 @@ internal class StartScreen(private val a: ModernHomeActivity) {
     private class Look(val plain: Boolean, val scale: Float, val gap: Dp, val alpha: Float, val labels: Boolean, val zoom: Float, val themed: Boolean,
                        val frame: Boolean, val tint: Boolean, val grid: Boolean, val cols: Int, val ratio: Int,
                        /** Logo na całym kafelku ([StartLayout.COVER_LABELS]), kształt ([StartLayout.SHAPE_LABELS]), zasięg ramki i poświaty fokusu. */
-                       val cover: Int, val shape: Int, val halo: Dp) {
+                       val cover: Int, val shape: Int, val halo: Dp,
+                       /** Limit kafelków sekcji (0 – bez limitu). */
+                       val max: Int = 0) {
+        fun <T> cut(l: List<T>): List<T> = if (max > 0 && l.size > max) l.take(max) else l
         val pill get() = ratio == StartLayout.RATIO_PILL
         /** Zapas nad / pod kafelkiem o wysokości [h]: połowa przyrostu powiększenia + ramka i poświata – fokus nigdy nie jest przycinany. */
         fun pad(h: Dp): Dp = (h * ((zoom - 1f) / 2f) + halo).coerceAtLeast(halo + 4.dp)
@@ -532,7 +551,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         return Look(st.isDefault, st.scaleFactor, d.gap * st.gapFactor, st.alphaFactor, st.labels, zoom, st.focus == StartLayout.FOCUS_THEME,
             st.focus != StartLayout.FOCUS_FILL, st.focus == StartLayout.FOCUS_FILL, st.layout == StartLayout.LAYOUT_GRID && !StartLayout.layoutFixed(s.type), cols,
             if (st.ratio in StartLayout.ratiosFor(s.type)) st.ratio else StartLayout.RATIO_AUTO,
-            if (StartLayout.coverFor(s.type)) st.cover else StartLayout.COVER_OFF, st.shape, if (isV2) 14.dp else 8.dp)
+            if (StartLayout.coverFor(s.type)) st.cover else StartLayout.COVER_OFF, st.shape, if (isV2) 14.dp else 8.dp, st.max)
     }
 
     /** Krycie kafelka w spoczynku (pod kursorem zawsze pełne); ModulateAlpha – bez warstwy pośredniej, nic nie jest przycinane. */
@@ -567,7 +586,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         val lt = layoutTick + ver; val dt = dataTick; val epg = a.epgEpochNow
         val sections = remember(lt) { StartLayout.visible() }
         // treść sekcji wczytywana ponownie tylko, gdy zmieniło się źródło (zmiana wyglądu / kolejności nie pobiera danych od nowa)
-        val sources = remember(lt) { sections.filter { it.type !in StartContent.LAUNCHER }.joinToString("\u0001") { it.id + "\u0002" + it.type + "\u0002" + it.arg } }
+        val sources = remember(lt) { sections.filter { it.type !in StartContent.LAUNCHER }.joinToString("\u0001") { it.id + "\u0002" + it.type + "\u0002" + it.arg + "\u0002" + it.items.joinToString("\u0003") + "\u0002" + it.names.hashCode() } }
         LaunchedEffect(sources, dt, epg) { content.refresh(sections) }
         val state = remember { LazyListState() }
         val top = a.topTickNow
@@ -578,7 +597,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         val f = filter
         val shown = remember(list, f) { if (f == StartApps.CAT_ALL) list else list.filter { it.category == f } }
         val autoCols = columns()
-        val st = status
+        // (7.42) stan systemu (RAM, dysk – odświeżany co 15 s) czytany tylko przez sekcje, które go pokazują: lista sekcji nie jest przebudowywana co odświeżenie
         val compact = d.compact
 
         val entries = ArrayList<Entry>()
@@ -586,7 +605,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
             val lk = look(s)
             when (s.type) {
                 StartLayout.FAV, StartLayout.APP_GROUP -> {
-                    val own = if (s.type == StartLayout.FAV) pinned else s.items.mapNotNull { byId[it] }
+                    val own = lk.cut(if (s.type == StartLayout.FAV) pinned else s.items.mapNotNull { byId[it] })
                     if (!lk.grid) entries += Entry(s.id, "fav", s.id) { FavRow(s, own, start, lk) }
                     else {
                         entries += Entry(s.id, "head", s.id) { Header(s, start) }
@@ -599,18 +618,21 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                 StartLayout.APPS -> {
                     // „Wszystkie aplikacje”: zawsze siatka; kolumny liczone z szerokości ekranu albo własne (układ „siatka” w Trybie Edycji)
                     val cols = if (s.style.layout == StartLayout.LAYOUT_GRID) lk.cols else autoCols
+                    val shown = lk.cut(shown)
                     entries += Entry(s.id, "appsHead", s.id) { AppsHeader(s, start, shown.size) }
                     if (shown.isEmpty()) entries += Entry(s.id + "/empty", "note", s.id) {
                         BasicText(if (appsLoaded) "Brak aplikacji w tej kategorii" else "Wczytywanie aplikacji…",
                             Modifier.padding(start = start + ROW_PAD, top = 10.dp, bottom = 10.dp), style = ModernType.meta.copy(color = LocalModern.current.text2))
                     }
-                    shown.chunked(cols).forEachIndexed { i, row -> entries += Entry(s.id + "/row" + i, "appsRow", s.id) { AppsGridRow(s, row, cols, start, lk) } }
+                    // (7.42) układ „pozioma karuzela”: jeden przewijany rząd zamiast siatki
+                    if (s.style.layout == StartLayout.LAYOUT_CAROUSEL) { if (shown.isNotEmpty()) entries += Entry(s.id + "/car", "appsCar", s.id) { AppsCarousel(s, shown, start, lk) } }
+                    else shown.chunked(cols).forEachIndexed { i, row -> entries += Entry(s.id + "/row" + i, "appsRow", s.id) { AppsGridRow(s, row, cols, start, lk) } }
                 }
                 StartLayout.SYSTEM, StartLayout.SHORTCUTS -> {
                     if (!lk.grid) entries += Entry(s.id, "system", s.id) { SystemRow(s, start, lk) }
                     else {
                         entries += Entry(s.id, "head", s.id) { Header(s, start) }
-                        systemItems(st, s).chunked(lk.cols).forEachIndexed { i, row -> entries += Entry(s.id + "/g" + i, "sysRow", s.id) { SysGridRow(s, row, lk, start) } }
+                        lk.cut(systemItems(status, s)).chunked(lk.cols).forEachIndexed { i, row -> entries += Entry(s.id + "/g" + i, "sysRow", s.id) { SysGridRow(s, row, lk, start) } }
                     }
                 }
                 else -> {
@@ -639,7 +661,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                     else if (!lk.grid) entries += Entry(s.id, "content", s.id) { ContentRow(s, row, start, lk) }
                     else {
                         entries += Entry(s.id, "head", s.id) { Header(s, start) }
-                        row.items.distinctBy { it.key }.chunked(lk.cols).forEachIndexed { i, cells ->
+                        lk.cut(row.items.distinctBy { it.key }).chunked(lk.cols).forEachIndexed { i, cells ->
                             entries += Entry(s.id + "/g" + i, "contentRow", s.id) { ContentGridRow(s, cells, lk, start) }
                         }
                     }
@@ -657,7 +679,8 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         val spec = remember(compact) { ShelfScroll(Ui.dp(if (compact) 34 else 44).toFloat(), Ui.dp(if (compact) 18 else 26).toFloat()) }
         CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
             // górna krawędź listy: treść wsuwa się pod pasek stanu łagodnie (wygaszenie 14 dp w warstwie; tryb szybki – zwykłe przycięcie)
-            val lite = LocalModern.current.lowPerf
+            // (7.42) wygaszenie wymaga warstwy pośredniej na całą listę (dodatkowe przejście GPU co klatkę) – tylko ekrany dotykowe; TV / boksy: zwykłe przycięcie
+            val lite = LocalModern.current.lowPerf || !touch
             val fade = remember(lite) {
                 if (lite) Modifier else Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .drawWithContent {
@@ -679,11 +702,15 @@ internal class StartScreen(private val a: ModernHomeActivity) {
     @Composable
     private fun Header(s: Section, start: Dp, extra: String = "") {
         val c = LocalModern.current
+        // (7.42) wygląd nagłówka z Trybu Edycji: rozmiar, kolor znacznika, ukrycie (edytowana sekcja zawsze pokazuje nagłówek)
+        val hd = s.style.head; val dot = s.style.dot
+        if (hd == StartLayout.HEAD_HIDDEN && editing != s.id && extra.isEmpty()) { Spacer(Modifier.height(if (d.compact) 4.dp else 8.dp)); return }
+        val hs = (if (d.compact) 12f else 14f) * when (hd) { StartLayout.HEAD_BIG -> 1.4f; StartLayout.HEAD_SMALL -> 0.82f; else -> 1f }
         Row(Modifier.fillMaxWidth().padding(start = start + 2.dp, end = 20.dp, top = if (d.compact) 6.dp else 12.dp)
             .pointerInput(s.id) { detectTapGestures(onLongPress = { StartEditMode.open(a, s.id) }) }, verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(c.live))
-            BasicText(I18n.ts(StartContent.titleOf(s)).uppercase(), Modifier.padding(start = 8.dp),
-                style = ModernType.row.copy(fontSize = if (d.compact) 12.sp else 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (dot != StartLayout.DOT_NONE) Box(Modifier.size(if (hd == StartLayout.HEAD_BIG) 8.dp else 6.dp).clip(CircleShape).background(StartLayout.DOT_COLORS.getOrNull(dot)?.takeIf { it != 0L }?.let { Color(it) } ?: c.live))
+            BasicText(I18n.ts(StartContent.titleOf(s)).uppercase(), Modifier.padding(start = if (dot != StartLayout.DOT_NONE) 8.dp else 0.dp),
+                style = ModernType.row.copy(fontSize = hs.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (editing == s.id) BasicText(EDIT_BADGE, Modifier.padding(start = 10.dp).clip(RoundedCornerShape(4.dp))
                 .background(if (isV2) ObsidianGlass.Tokens.Focus else c.accent).padding(horizontal = 6.dp, vertical = 2.dp),
                 style = ModernType.small.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 0.4.sp, color = Color.White), maxLines = 1, softWrap = false)
@@ -726,6 +753,21 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                     }
                     item(key = ADD_KEY, contentType = "add") { AddTile(s, Modifier.width(w), first = list.isEmpty(), lk = lk) }
                 }
+            }
+        }
+    }
+
+    /** (7.42) „Wszystkie aplikacje” jako pozioma karuzela (nagłówek z filtrami osobno – [AppsHeader]). */
+    @Composable
+    private fun AppsCarousel(s: Section, list: List<StartApps.App>, start: Dp, lk: Look) {
+        val w = appW(lk)
+        val h = w / appRatio(lk)
+        val under = lk.labels && !lk.pill
+        SmoothScrolling {
+            LazyRow(Modifier.fillMaxWidth().raiseOnFocus().focusGroup(),
+                contentPadding = PaddingValues(start = start + lk.side(w), end = 48.dp, top = lk.pad(h), bottom = if (under) 4.dp else lk.pad(h) - 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
+                itemsIndexed(list, key = { _, x -> x.id }, contentType = { _, _ -> "app" }) { i, app -> AppTile(s, app, Modifier.width(w), first = i == 0, lk = lk) }
             }
         }
     }
@@ -857,7 +899,10 @@ internal class StartScreen(private val a: ModernHomeActivity) {
 
     // ---------------- pamięć, ustawienia i widżety systemu ----------------
 
-    private class SysItem(val key: String, val icon: String, val title: String, val sub: String, val fraction: Float = -1f, val run: () -> Unit)
+    internal class SysItem(val key: String, val icon: String, val title: String, val sub: String, val fraction: Float = -1f, val run: () -> Unit)
+
+    /** Skrót systemu [key] jako kafelek sekcji mieszanej (null – niedostępny, np. brak nośnika USB). */
+    internal fun sysShortcut(key: String): SysItem? = systemItems(status, Section("mix", StartLayout.SHORTCUTS, items = listOf(key))).firstOrNull()
 
     /** Kafelki sekcji systemowej [s] w kolejności użytkownika ([StartLayout.itemsOf]); „usb” rozwija się w podłączone nośniki. */
     private fun systemItems(st: StartSystem.Status, s: Section): List<SysItem> {
@@ -924,7 +969,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
 
     @Composable
     private fun SystemRow(s: Section, start: Dp, lk: Look) {
-        val items = systemItems(status, s)
+        val items = lk.cut(systemItems(status, s))
         val (w, h) = sysSize(lk)
         Column(Modifier.fillMaxWidth().raiseOnFocus()) {
             Header(s, start)
@@ -1041,7 +1086,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
 
     @Composable
     private fun ContentRow(s: Section, row: StartContent.Row, start: Dp, lk: Look) {
-        val items = remember(row) { row.items.distinctBy { it.key } }
+        val items = remember(row, lk.max) { lk.cut(row.items.distinctBy { it.key }) }
         val wide = cardLook(lk, poster = false, fill = false); val poster = cardLook(lk, poster = true, fill = false)
         val (iw, ih) = infoSize(s.type, lk)
         // wysokość kafelka rzędu – do zapasu na powiększenie fokusu
@@ -1059,7 +1104,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                     horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
                     itemsIndexed(items, key = { _, x -> x.key }, contentType = { _, x -> x.javaClass.simpleName + ((x as? StartContent.TileItem)?.tile?.kind?.name ?: "") }) { i, x ->
                         when (x) {
-                            is StartContent.TileItem -> a.Card(s.id, x.tile, first = i == 0, rank = x.rank, badge = x.badge, onLong = { menu(s) },
+                            is StartContent.TileItem -> a.Card(s.id, x.tile, first = i == 0, rank = x.rank, badge = x.badge, onLong = { if (s.type == StartLayout.MIX) mixMenu(s, x.tile.key) else menu(s) },
                                 look = if (x.tile.kind == ModernHomeActivity.Kind.POSTER) poster else wide)
                             is StartContent.NowItem -> NowCard(s, x, first = i == 0, lk = lk, m = Modifier.size(iw, ih))
                             is StartContent.GuideItem -> GuideCard(s, x, first = i == 0, lk = lk, m = Modifier.size(iw, ih))
@@ -1086,7 +1131,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                 key(x.key) {
                     Box(Modifier.weight(1f)) {
                         when (x) {
-                            is StartContent.TileItem -> a.Card(s.id, x.tile, first = i == 0, rank = x.rank, badge = x.badge, onLong = { menu(s) },
+                            is StartContent.TileItem -> a.Card(s.id, x.tile, first = i == 0, rank = x.rank, badge = x.badge, onLong = { if (s.type == StartLayout.MIX) mixMenu(s, x.tile.key) else menu(s) },
                                 look = if (x.tile.kind == ModernHomeActivity.Kind.POSTER) poster else wide)
                             is StartContent.NowItem -> NowCard(s, x, first = i == 0, lk = lk, m = Modifier.fillMaxWidth().height(ih))
                             is StartContent.GuideItem -> GuideCard(s, x, first = i == 0, lk = lk, m = Modifier.fillMaxWidth().height(ih))
@@ -1476,6 +1521,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         const val BOOST_MIN_BYTES = 8L * 1024 * 1024
         val LABELS = 38.dp; val ICON = 18.dp; val ROW_PAD = 20.dp; val TILE_RADIUS = 14.dp
         const val OPEN = "Otwórz"; const val MOVE_LEFT = "Przesuń w lewo"; const val MOVE_RIGHT = "Przesuń w prawo"
+        const val TILE_RENAME = "Zmień nazwę kafelka"; const val TILE_REMOVE = "Usuń kafelek"
         const val UNPIN = "Odepnij z ekranu Start"; const val PIN = "Przypnij do ulubionych"; const val UNPIN_FAV = "Odepnij z ulubionych"
         const val APP_INFO = "Informacje o aplikacji"; const val UNINSTALL = "Odinstaluj"
         const val ADD_APP = "Dodaj aplikację"; const val SECTION_OPTIONS = "Opcje sekcji"

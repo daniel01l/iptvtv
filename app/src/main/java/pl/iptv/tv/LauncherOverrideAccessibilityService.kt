@@ -51,6 +51,9 @@ class LauncherOverrideAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         instance = null
         runCatching { pl.iptv.tv.ui.X25Theme.refreshLauncher(this) }
+        // (Po 7.41) system (np. TCL) wyłączył usługę, a opcja jest włączona – po pełnej konfiguracji aplikacja włącza ją z powrotem
+        val app = applicationContext
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { pl.iptv.tv.ui.LauncherSetup.ensureService(app) } }, 1500)
         return super.onUnbind(intent)
     }
 

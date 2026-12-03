@@ -95,6 +95,7 @@ object StartCustomizeUi {
         StartLayout.SC_TABLE -> PlayerIcon.TRENDING
         StartLayout.TOP10 -> PlayerIcon.TRENDING; StartLayout.STUBE -> PlayerIcon.VIDEO; StartLayout.ST_CONTINUE -> PlayerIcon.PLAY
         StartLayout.ST_LIBRARY -> PlayerIcon.BOOKMARK_ADDED; StartLayout.CINEMA -> PlayerIcon.CINEMA; StartLayout.MACROS -> PlayerIcon.AUTOPLAY
+        StartLayout.MIX -> PlayerIcon.TUNE
         else -> PlayerIcon.PLUS
     }
 
@@ -119,11 +120,13 @@ object StartCustomizeUi {
                 changed(a, s.id); onAdded(s)
                 // własna grupa aplikacji: od razu wybór aplikacji (pusta grupa pokazuje tylko kafelek „Dodaj aplikację”)
                 if (k.type == StartLayout.APP_GROUP) a.startScreen.pickGroupApps(s)
+                if (k.type == StartLayout.MIX) mixAdd(a, s.id)
             }
         }
         fun pick(k: StartLayout.Kind) {
             when {
                 k.type == StartLayout.APP_GROUP -> Dialogs.input(a, GROUP_NAME, "", hint = "Np. Gry, Streaming, Narzędzia") { name -> done(k, "", name) }
+                k.type == StartLayout.MIX -> Dialogs.input(a, MIX_NAME, "", hint = StartLayout.MIX_TITLE) { name -> done(k, "", name.ifBlank { StartLayout.MIX_TITLE }) }
                 k.type in StartLayout.SOURCE_REQUIRED -> pickSource(a, k.type, "") { arg -> done(k, arg) }
                 else -> done(k, "")
             }
@@ -202,6 +205,46 @@ object StartCustomizeUi {
     }
 
     /** Wybór kanałów: najpierw grupa (lista bywa ogromna), potem zaznaczanie; kanały zaznaczone wcześniej w innych grupach zostają. */
+    const val MIX_ADD = "Dodaj kafelek"; const val MIX_NAME = "Nazwa sekcji mieszanej"
+    const val MIX_STUBE_HINT = "Inne playlisty i kanały: długie OK na kafelku w STube → „Dodaj do Start”"
+
+    /** (7.42) „Dodaj kafelek” sekcji mieszanej [id]: kategoria → wybór pozycji (zaznaczone = na pulpicie; kolejność dotychczasowych zostaje). */
+    fun mixAdd(a: ModernHomeActivity, id: String) {
+        fun cur() = StartLayout.section(id)?.items ?: emptyList()
+        // [all] – wszystkie pozycje okna, [on] – zaznaczone; elementy spoza okna bez zmian
+        fun put(all: List<String>, on: List<String>) {
+            val before = cur()
+            StartLayout.setItems(id, (before.filter { it !in all || it in on } + on.filter { it !in before }).take(StartLayout.MIX_MAX)); changed(a, id)
+        }
+        CardSheet.actions(a, MIX_ADD, listOf(
+            CardSheet.Action("Aplikacje", PlayerIcon.GRID, "Aplikacje zainstalowane na urządzeniu", "mix:apps") {
+                val apps = a.startScreen.appsNow
+                if (apps.isEmpty()) X25Actions.toast(a, "Brak aplikacji do dodania") else {
+                    val all = apps.map { StartLayout.MIX_APP + it.id }; val before = cur()
+                    Dialogs.multi(a, "Aplikacje", apps.map { it.label }, BooleanArray(all.size) { all[it] in before }) { c -> put(all, all.filterIndexed { i, _ -> c[i] }) }
+                }
+            },
+            CardSheet.Action("Kanały TV", PlayerIcon.TVSET, "Kanały z listy – włączane jednym kliknięciem", "mix:tv") {
+                pickChannels(a, cur().filter { it.startsWith(StartLayout.MIX_CH) }.map { it.drop(2) }) { keys ->
+                    val before = cur(); val on = keys.map { StartLayout.MIX_CH + it }
+                    StartLayout.setItems(id, (before.filter { !it.startsWith(StartLayout.MIX_CH) || it in on } + on.filter { it !in before }).take(StartLayout.MIX_MAX)); changed(a, id)
+                }
+            },
+            CardSheet.Action("Skróty systemu i ustawień", PlayerIcon.SETTINGS, "Sieć, Bluetooth, pamięć, RAM, pogoda, karty Ustawień D-iptv Player", "mix:sys") {
+                val items = StartLayout.sysItems(); val all = items.map { StartLayout.MIX_SYS + it.first }; val before = cur()
+                Dialogs.multi(a, "Skróty systemu i ustawień", items.map { it.second }, BooleanArray(all.size) { all[it] in before }) { c -> put(all, all.filterIndexed { i, _ -> c[i] }) }
+            },
+            CardSheet.Action("Playlisty i kanały STube", PlayerIcon.VIDEO, MIX_STUBE_HINT, "mix:yt") {
+                val before = cur()
+                // zapisane linki („Moje linki”), lista „Do obejrzenia później” oraz kafelki STube już dodane do tej sekcji
+                val known = (pl.iptv.tv.data.StubeLinks.all().map { StartLayout.ytItem(STubeScreen.PL_LINK + it.id, it.title, it.thumb) } +
+                    StartLayout.ytItem(STubeScreen.PL_LATER, "Do obejrzenia później")).filter { k -> before.none { StartLayout.ytOf(it)?.id == StartLayout.ytOf(k)?.id } }
+                val all = before.filter { it.startsWith(StartLayout.MIX_YT) } + known
+                Dialogs.multi(a, "Playlisty i kanały STube", all.map { StartLayout.ytOf(it)?.title ?: it }, BooleanArray(all.size) { all[it] in before }) { c -> put(all, all.filterIndexed { i, _ -> c[i] }) }
+                X25Actions.toast(a, MIX_STUBE_HINT)
+            }), subtitle = StartLayout.section(id)?.let { StartContent.titleOf(it) }.orEmpty())
+    }
+
     private fun pickChannels(a: ModernHomeActivity, selected: List<String>, onDone: (List<String>) -> Unit) {
         val groups = listOf(Repository.FAV) + realGroups()
         if (Repository.channels.isEmpty()) { X25Actions.toast(a, "Najpierw dodaj listę kanałów"); return }

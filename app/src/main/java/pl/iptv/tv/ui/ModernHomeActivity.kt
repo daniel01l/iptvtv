@@ -169,7 +169,9 @@ class ModernHomeActivity : BaseActivity() {
     data class Tile(val key: String, val title: String, val sub: String, val image: String, val kind: Kind, val feature: Feature,
                     val fraction: Float = -1f, val icon: String = "",
                     /** Kanały: czasy bieżącego programu – pasek postępu liczony przy rysowaniu ([EpgProgressFill]). */
-                    val progStart: Long = 0L, val progEnd: Long = 0L, val run: () -> Unit)
+                    val progStart: Long = 0L, val progEnd: Long = 0L,
+                    /** (7.42) Gotowy obraz kafelka (baner / ikona aplikacji w sekcji mieszanej) zamiast adresu [image]. */
+                    val bitmap: androidx.compose.ui.graphics.ImageBitmap? = null, val run: () -> Unit)
 
     /**
      * (Tryb Edycji Pulpitu) Wygląd karty sekcji pulpitu Start: szerokość [w] i proporcje [ratio] (szer. / wys.), [fill] – karta
@@ -1147,15 +1149,20 @@ class ModernHomeActivity : BaseActivity() {
                     }
                     Kind.ACTION -> {
                         if (!g2) Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(lighten(c.panel), c.panel))))
-                        if (cover > 0) Canvas(Modifier.fillMaxSize().padding(minOf(w, h) * if (cover == 2) 0.12f else 0.24f)) { ModernIcons.draw(this, t.icon, Color.White) }
+                        if (cover > 0) Canvas(Modifier.fillMaxSize().padding(minOf(w, h) * if (cover == 2) 0.12f else 0.24f)) { if (t.icon.startsWith("sys|")) StartSystem.draw(this, t.icon.substring(4), Color.White) else ModernIcons.draw(this, t.icon, Color.White) }
                         else Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
                             Box(Modifier.size(if (dims.compact) 26.dp else 34.dp).clip(RoundedCornerShape(8.dp)).background(c.accent).padding(7.dp)) {
-                                Canvas(Modifier.fillMaxSize()) { ModernIcons.draw(this, t.icon, Color.White) }
+                                Canvas(Modifier.fillMaxSize()) { if (t.icon.startsWith("sys|")) StartSystem.draw(this, t.icon.substring(4), Color.White) else ModernIcons.draw(this, t.icon, Color.White) }
                             }
                             BasicText(t.title, style = ModernType.tile.copy(fontSize = if (dims.compact) 14.sp else 18.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    else -> TileImage(t.image, initialsOf(t.title), Modifier.fillMaxSize(), ContentScale.Crop, ModernType.tile.copy(color = c.text2),
+                    else -> if (t.bitmap != null) {
+                        // baner aplikacji wypełnia kafelek; kwadratowa ikona – dopasowana na tle kafelka (bez rozciągania)
+                        val icon = t.bitmap.width <= t.bitmap.height * 1.25f && cover != 2
+                        androidx.compose.foundation.Image(t.bitmap, null, Modifier.fillMaxSize().padding(if (icon) minOf(w, h) * (if (cover == 1) 0.06f else 0.16f) else 0.dp),
+                            contentScale = if (icon) ContentScale.Fit else ContentScale.Crop, filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
+                    } else TileImage(t.image, initialsOf(t.title), Modifier.fillMaxSize(), ContentScale.Crop, ModernType.tile.copy(color = c.text2),
                         sizePx = Ui.dp(w.value.toInt()), heightPx = Ui.dp(h.value.toInt()))
                 }
                 // (Po 7.40) sekcje pulpitu Start: miejsce w rankingu (Top 10) i odznaka („W KINACH”, „NOWY ODCINEK”)

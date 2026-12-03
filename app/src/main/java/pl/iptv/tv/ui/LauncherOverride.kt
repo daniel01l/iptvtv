@@ -101,6 +101,9 @@ object LauncherOverride {
         runCatching { X25Theme.refreshLauncher(c) }
     }
 
+    /** Lista ekranów głównych do ponownego odczytu (po zmianie domyślnego ekranu). */
+    fun homesForget() { homesAt = -HOME_CACHE_MS }
+
     /** Pakiet → klasy ekranów głównych (kategoria HOME, także cel aliasu aktywności); bez tej aplikacji i ekranu zastępczego ustawień. */
     fun homeActivities(c: Context): Map<String, Set<String>> {
         homesForTest?.let { return it }

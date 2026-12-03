@@ -20,7 +20,9 @@ object StartLayout {
     data class Style(val scale: Int = SCALE_DEFAULT, val ratio: Int = RATIO_AUTO, val layout: Int = LAYOUT_ROW, val columns: Int = COLUMNS_DEFAULT,
                      val labels: Boolean = true, val alpha: Int = 0, val gap: Int = GAP_DEFAULT, val focus: Int = FOCUS_THEME,
                      /** Logo / ikona na całym kafelku ([COVER_LABELS]) i kształt rogów ([SHAPE_LABELS]). */
-                     val cover: Int = COVER_OFF, val shape: Int = SHAPE_ROUND) {
+                     val cover: Int = COVER_OFF, val shape: Int = SHAPE_ROUND,
+                     /** (7.42) Nagłówek sekcji ([HEAD_LABELS]), kolor znacznika ([DOT_LABELS]), limit kafelków ([LIMITS]; 0 – bez limitu). */
+                     val head: Int = HEAD_NORMAL, val dot: Int = 0, val max: Int = 0) {
         val isDefault get() = this == DEFAULT_STYLE
         val scaleFactor get() = SCALES.getOrElse(scale) { 1f }
         val alphaFactor get() = ALPHAS.getOrElse(alpha) { 100 } / 100f
@@ -28,7 +30,9 @@ object StartLayout {
     }
 
     data class Section(val id: String, val type: String, val arg: String = "", val hidden: Boolean = false, val title: String = "",
-                       val items: List<String> = emptyList(), val style: Style = DEFAULT_STYLE)
+                       val items: List<String> = emptyList(), val style: Style = DEFAULT_STYLE,
+                       /** (7.42) Własne nazwy kafelków sekcji mieszanej: element → nazwa. */
+                       val names: Map<String, String> = emptyMap())
 
     const val FAV = "fav"; const val APPS = "apps"; const val SYSTEM = "system"
     const val CHANNELS = "channels"; const val NOW = "now"; const val GUIDE = "guide"; const val SPORT = "sport"
@@ -47,6 +51,66 @@ object StartLayout {
     fun isBlock(type: String) = type == SC_TABLE || type == CALENDAR
     /** (Tryb Edycji) Własna grupa aplikacji (np. „Gry”, „Streaming”) i własny rząd skrótów / widżetów systemu. */
     const val APP_GROUP = "appgroup"; const val SHORTCUTS = "shortcuts"
+    /**
+     * (7.42) Sekcja mieszana – kafelki z różnych kategorii układane ręcznie. Elementy w [Section.items] z przedrostkiem rodzaju:
+     * [MIX_APP] + identyfikator aplikacji, [MIX_CH] + klucz kanału, [MIX_SYS] + klucz skrótu ([sysItems]), [MIX_YT] – playlista / kanał STube ([ytItem]).
+     */
+    const val MIX = "mix"
+    const val MIX_APP = "a:"; const val MIX_CH = "c:"; const val MIX_SYS = "s:"; const val MIX_YT = "y:"
+    const val MIX_TITLE = "Moje kafelki"; const val MIX_MAX = 60
+
+    class YtRef(val id: String, val title: String, val thumb: String)
+    /** Kafelek playlisty / kanału STube: identyfikator listy (jak w STube – także `link:`, `channel:`, miks), tytuł i miniatura. */
+    fun ytItem(id: String, title: String, thumb: String = ""): String = MIX_YT + listOf(id, title, thumb).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
+    fun ytOf(item: String): YtRef? = if (!item.startsWith(MIX_YT)) null else item.removePrefix(MIX_YT).split('\t').let { p ->
+        if (p[0].isBlank()) null else YtRef(p[0], p.getOrElse(1) { "" }.ifBlank { "STube" }, p.getOrElse(2) { "" }) }
+
+    /** Opis elementu sekcji mieszanej na listach edycji; [app] – nazwa aplikacji po identyfikatorze. */
+    fun mixLabel(item: String, app: (String) -> String? = { null }): String {
+        val v = item.drop(2)
+        return when {
+            item.startsWith(MIX_APP) -> "Aplikacja: " + (app(v) ?: v.substringBefore('/'))
+            item.startsWith(MIX_CH) -> "Kanał TV: " + (runCatching { Repository.byKey(v)?.name }.getOrNull() ?: v)
+            item.startsWith(MIX_SYS) -> sysLabel(v)
+            item.startsWith(MIX_YT) -> "STube: " + (ytOf(item)?.title ?: v)
+            else -> item
+        }
+    }
+
+    fun mixSections(): List<Section> = sections().filter { it.type == MIX }
+
+    /**
+     * Dodaje kafelek do sekcji mieszanej: [sectionId] – wskazana; null – pierwsza istniejąca, a gdy żadnej nie ma – nowa ([MIX_TITLE]);
+     * pusty – zawsze nowa. Ukryta sekcja jest pokazywana. null – nie można (limit sekcji / kafelków).
+     */
+    fun addToMix(item: String, sectionId: String? = null): Section? {
+        val s = (if (sectionId == null) mixSections().firstOrNull() else if (sectionId.isEmpty()) null else section(sectionId)?.takeIf { it.type == MIX })
+            ?: add(MIX, title = MIX_TITLE) ?: return null
+        // ta sama playlista (identyfikator) nie trafia drugi raz – nowsza nazwa / miniatura zastępuje
+        val same = ytOf(item)?.id
+        val rest = s.items.filter { it != item && (same == null || ytOf(it)?.id != same) }
+        if (rest.size >= MIX_MAX) return null
+        store(sections().map { if (it.id == s.id) it.copy(items = rest + item, hidden = false) else it })
+        return section(s.id)
+    }
+
+    fun setName(id: String, item: String, name: String) = update(id) { val n = name.trim().take(TITLE_MAX); it.copy(names = if (n.isEmpty()) it.names - item else it.names + (item to n)) }
+
+    /** Kopia sekcji (źródło, elementy, wygląd) tuż pod oryginałem; tylko rodzaje z [MULTI]. */
+    fun duplicate(id: String): Section? {
+        val s = section(id) ?: return null
+        if (s.type !in MULTI || sections().size >= MAX) return null
+        val cur = sections()
+        var nid = s.type; var n = 2
+        while (cur.any { it.id == nid }) nid = s.type + "_" + n++
+        val copy = s.copy(id = nid)
+        val i = cur.indexOfFirst { it.id == id }
+        store(cur.take(i + 1) + copy + cur.drop(i + 1))
+        return copy
+    }
+
+    /** Wygląd sekcji [id] skopiowany do wszystkich pozostałych (każda bierze z niego to, co jej rodzaj obsługuje). */
+    fun styleToAll(id: String) { val st = section(id)?.style ?: return; store(sections().map { it.copy(style = st) }) }
 
     /** Źródła kanałów ([CHANNELS], [NOW], [GUIDE]): ulubione, ostatnio oglądane; inna wartość – nazwa grupy albo `k:` + klucze kanałów. */
     const val SRC_FAV = "fav"; const val SRC_RECENT = "recent"; const val SRC_KEYS = "k:"
@@ -66,10 +130,20 @@ object StartLayout {
     const val SHAPE_ROUND = 0; const val SHAPE_SQUARE = 1; const val SHAPE_SOFT = 2; const val SHAPE_CIRCLE = 3
     val SHAPE_LABELS = listOf("Zaokrąglony", "Prostokątny", "Mocno zaokrąglony", "Koło / kapsuła")
     /** Rodzaje, których kafelki mogą pokazywać samo logo / ikonę na całej powierzchni. */
-    fun coverFor(type: String) = type in setOf(FAV, APP_GROUP, APPS, CHANNELS, SYSTEM, SHORTCUTS, MACROS)
+    fun coverFor(type: String) = type in setOf(FAV, APP_GROUP, APPS, CHANNELS, SYSTEM, SHORTCUTS, MACROS, MIX)
     const val RATIO_AUTO = 0; const val RATIO_16_9 = 1; const val RATIO_1_1 = 2; const val RATIO_2_3 = 3; const val RATIO_PILL = 4
     val RATIO_LABELS = listOf("Domyślne sekcji", "Poziomy baner 16:9", "Kwadrat 1:1", "Pionowy plakat 2:3", "Pigułka (kompaktowy skrót)")
     const val LAYOUT_ROW = 0; const val LAYOUT_GRID = 1
+    /** (7.42) „Wszystkie aplikacje” jako pozioma karuzela (dla tej sekcji [LAYOUT_ROW] = siatka z kolumnami z szerokości ekranu – zapis sprzed 7.42). */
+    const val LAYOUT_CAROUSEL = 2
+    const val HEAD_NORMAL = 0; const val HEAD_BIG = 1; const val HEAD_SMALL = 2; const val HEAD_HIDDEN = 3
+    val HEAD_LABELS = listOf("Standardowy", "Duży", "Mały", "Ukryty")
+    const val DOT_NONE = 7
+    val DOT_LABELS = listOf("Jak w motywie", "Niebieski", "Zielony", "Pomarańczowy", "Fioletowy", "Różowy", "Biały", "Bez znacznika")
+    /** Kolory znacznika nagłówka (ARGB) dla [DOT_LABELS] 1–6. */
+    val DOT_COLORS = listOf(0L, 0xFF38BDF8, 0xFF34D399, 0xFFFB923C, 0xFFA78BFA, 0xFFF472B6, 0xFFFFFFFF)
+    /** Limit kafelków sekcji (0 – bez limitu). */
+    val LIMITS = listOf(0, 4, 6, 8, 10, 15, 20, 30)
     val LAYOUT_LABELS = listOf("Pozioma karuzela", "Siatka wielorzędowa")
     const val COLUMNS_MIN = 3; const val COLUMNS_MAX = 7; const val COLUMNS_DEFAULT = 5
     /** Krycie kart w spoczynku (%); karta pod kursorem zawsze w pełni widoczna. */
@@ -108,13 +182,13 @@ object StartLayout {
     val SYS_DEFAULT = listOf(SYS_DISK, SYS_USB, SYS_ANDROID, SYS_DISPLAY, SYS_SOUND, SYS_APPS, SYS_ACCESS, SYS_DIPTV)
 
     /** Rodzaje, których może być kilka na pulpicie (różne źródła / zawartość). */
-    val MULTI = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, APP_GROUP, SHORTCUTS, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM, CALENDAR)
+    val MULTI = setOf(MIX, CHANNELS, NOW, GUIDE, TOP10, STUBE, APP_GROUP, SHORTCUTS, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM, CALENDAR)
     /** Rodzaje z parametrem źródła („Konfiguruj źródło”). */
     val CONFIGURABLE = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, MACROS, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM, CALENDAR)
     /** Rodzaje, których źródło trzeba wskazać już przy dodawaniu (liga / drużyna). */
     val SOURCE_REQUIRED = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, SC_TABLE, SC_ROUND, SC_TEAM)
     /** Rodzaje z własną listą elementów w [Section.items]. */
-    val WITH_ITEMS = setOf(APP_GROUP, SHORTCUTS, SYSTEM)
+    val WITH_ITEMS = setOf(APP_GROUP, SHORTCUTS, SYSTEM, MIX)
     const val MAX = 24
 
     /** Kategorie okna „+ Dodaj sekcję”. */
@@ -139,6 +213,7 @@ object StartLayout {
         Kind(SHORTCUTS, "Monitor RAM (1-Click Boost)", "Wolna pamięć RAM i zwalnianie jednym kliknięciem", CAT_SYSTEM, "shortcuts:ram", listOf(SYS_RAM), "Pamięć RAM"),
         Kind(SHORTCUTS, "Pamięć wewnętrzna i USB", "Zajętość pamięci urządzenia i podłączonych nośników", CAT_SYSTEM, "shortcuts:disk", listOf(SYS_DISK, SYS_USB), "Pamięć i nośniki"),
         Kind(SHORTCUTS, "Widżet zegara", "Godzina i data na pulpicie", CAT_SYSTEM, "shortcuts:clock", listOf(SYS_CLOCK), "Zegar"),
+        Kind(MIX, "Sekcja mieszana (własne kafelki)", "Kafelki z różnych kategorii układane ręcznie: aplikacje, kanały TV, skróty systemu i ustawień, playlisty i kanały STube"),
         Kind(CHANNELS, "Kanały TV", "Ulubione, ostatnio oglądane albo wybrana grupa"),
         Kind(NOW, "Co teraz leci w TV", "Bieżące audycje z postępem i następną pozycją"),
         Kind(GUIDE, "Program TV", "Nadchodzące audycje wybranych kanałów"),
@@ -174,19 +249,21 @@ object StartLayout {
     private var cache: List<Section>? = null
 
     private fun styleJson(s: Style) = JSONObject().put("sc", s.scale).put("r", s.ratio).put("l", s.layout).put("c", s.columns)
-        .put("lb", s.labels).put("al", s.alpha).put("g", s.gap).put("f", s.focus).put("cv", s.cover).put("sh", s.shape)
+        .put("lb", s.labels).put("al", s.alpha).put("g", s.gap).put("f", s.focus).put("cv", s.cover).put("sh", s.shape).put("hd", s.head).put("dt", s.dot).put("mx", s.max)
 
     private fun styleOf(o: JSONObject?): Style = if (o == null) DEFAULT_STYLE else Style(
         o.optInt("sc", SCALE_DEFAULT).coerceIn(0, SCALES.size - 1), o.optInt("r", RATIO_AUTO).coerceIn(0, RATIO_LABELS.size - 1),
-        o.optInt("l", LAYOUT_ROW).coerceIn(0, 1), o.optInt("c", COLUMNS_DEFAULT).coerceIn(COLUMNS_MIN, COLUMNS_MAX), o.optBoolean("lb", true),
+        o.optInt("l", LAYOUT_ROW).coerceIn(0, 2), o.optInt("c", COLUMNS_DEFAULT).coerceIn(COLUMNS_MIN, COLUMNS_MAX), o.optBoolean("lb", true),
         o.optInt("al", 0).coerceIn(0, ALPHAS.size - 1), o.optInt("g", GAP_DEFAULT).coerceIn(0, GAPS.size - 1), o.optInt("f", FOCUS_THEME).coerceIn(0, FOCUS_LABELS.size - 1),
-        o.optInt("cv", COVER_OFF).coerceIn(0, COVER_LABELS.size - 1), o.optInt("sh", SHAPE_ROUND).coerceIn(0, SHAPE_LABELS.size - 1))
+        o.optInt("cv", COVER_OFF).coerceIn(0, COVER_LABELS.size - 1), o.optInt("sh", SHAPE_ROUND).coerceIn(0, SHAPE_LABELS.size - 1),
+        o.optInt("hd", HEAD_NORMAL).coerceIn(0, HEAD_LABELS.size - 1), o.optInt("dt", 0).coerceIn(0, DOT_LABELS.size - 1), o.optInt("mx", 0).let { if (it in LIMITS) it else 0 })
 
     private fun sectionJson(s: Section) = JSONObject().put("id", s.id).put("t", s.type).put("a", s.arg).apply {
         if (s.hidden) put("h", true)
         if (s.title.isNotBlank()) put("n", s.title)
         if (s.items.isNotEmpty()) put("i", JSONArray(s.items))
         if (!s.style.isDefault) put("s", styleJson(s.style))
+        if (s.names.isNotEmpty()) put("nm", JSONObject().apply { s.names.forEach { (k, v) -> put(k, v) } })
     }
 
     private fun decodeArray(a: JSONArray): List<Section> = (0 until a.length()).flatMap { i ->
@@ -194,7 +271,8 @@ object StartLayout {
         val type = o.optString("t")
         val id = o.optString("id").ifBlank { type }
         val s = Section(id, type, o.optString("a"), o.optBoolean("h", false), o.optString("n"),
-            o.optJSONArray("i")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(), styleOf(o.optJSONObject("s")))
+            o.optJSONArray("i")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(), styleOf(o.optJSONObject("s")),
+            o.optJSONObject("nm")?.let { n -> n.keys().asSequence().associateWith { n.optString(it) }.filterValues { it.isNotBlank() } } ?: emptyMap())
         when {
             // dawna wspólna sekcja sportu → dwie osobne (ten sam wygląd i widoczność; własny nagłówek zostaje przy „na żywo”)
             type == SPORT -> listOf(s.copy(type = SPORT_LIVE), s.copy(id = id + "_next", type = SPORT_NEXT, title = ""))
@@ -262,7 +340,7 @@ object StartLayout {
     fun setHidden(id: String, hidden: Boolean) = update(id) { it.copy(hidden = hidden) }
     /** Własny nagłówek; pusty – nazwa domyślna rodzaju. */
     fun setTitle(id: String, title: String) = update(id) { it.copy(title = title.trim().take(TITLE_MAX)) }
-    fun setItems(id: String, items: List<String>) = update(id) { it.copy(items = items.distinct()) }
+    fun setItems(id: String, items: List<String>) = update(id) { s -> items.distinct().let { l -> s.copy(items = l, names = s.names.filterKeys { it in l }) } }
     fun setStyle(id: String, f: (Style) -> Style) = update(id) { it.copy(style = f(it.style)) }
 
     /** Tylko lista sekcji – układ domyślny (pasek nawigacji i przypięte aplikacje bez zmian). */

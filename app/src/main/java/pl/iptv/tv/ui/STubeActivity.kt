@@ -52,6 +52,7 @@ class STubeActivity : BaseActivity() {
     override fun onPause() { super.onPause(); StubeTheme.exit(); if (StubeImportUi.current == null) StubeImport.onPending = null; pl.iptv.tv.data.StubeLinks.onPending = null }
 
     companion object {
+        const val ADD_TO_START = "🏠 Dodaj do Start (kafelek)"; const val ADD_TO_START_TITLE = "Dodaj do Start – sekcja"
         /** Podpis pozycji konta na pasku: połączone / niepołączone. */
         const val ACCOUNT_LOGGED = "Zalogowany"; const val ACCOUNT_LOGIN = "Zaloguj do YouTube"
         /** Fraza do wyszukania od razu (polecenie z telefonu). */
@@ -593,6 +594,7 @@ class STubeActivity : BaseActivity() {
         val link = if (p.id.startsWith(STubeScreen.PL_LINK)) pl.iptv.tv.data.StubeLinks.byId(p.id.removePrefix(STubeScreen.PL_LINK)) else null
         Dialogs.menu(this, p.title, buildList {
             add("☰ Pokaż filmy" to { openGridList(p) })
+            add(ADD_TO_START to { addToStart(p) })
             add("▶ Odtwórz jako kolejkę" to {
                 toast("Wczytywanie…")
                 lifecycleScope.launch {
@@ -1080,6 +1082,7 @@ class STubeActivity : BaseActivity() {
                 val url = "https://www.youtube.com/channel/${t.c.id}"
                 Dialogs.menu(this, t.c.title, listOf(
                     "☰ Najnowsze filmy kanału" to { openPlaylist(r, STubeScreen.channelPlaylist(t.c)) },
+                    ADD_TO_START to { addToStart(STubeScreen.channelPlaylist(t.c)) },
                     "▶ Otwórz w SmartTube" to { SmartTubeIntegrationHelper.play(this, url); Unit },
                     "▶ Otwórz w YouTube" to { SmartTubeIntegrationHelper.playInYouTube(this, url); Unit },
                 ))
@@ -1089,9 +1092,23 @@ class STubeActivity : BaseActivity() {
         }
     }
 
+    /** (7.42) Playlista / kanał / miks jako osobny kafelek na ekranie Start (sekcja mieszana – istniejąca do wyboru albo nowa). */
+    private fun addToStart(p: pl.iptv.tv.data.YtPlaylist) {
+        val SL = pl.iptv.tv.data.StartLayout
+        val item = SL.ytItem(p.id, p.title, p.thumb)
+        fun put(id: String?) {
+            val s = SL.addToMix(item, id)
+            toast(if (s == null) "Nie można dodać – ekran Start ma już komplet sekcji albo kafelków" else "Dodano do Start: ${StartContent.titleOf(s)}")
+        }
+        val mixes = SL.mixSections()
+        if (mixes.size <= 1) put(mixes.firstOrNull()?.id)
+        else Dialogs.menu(this, ADD_TO_START_TITLE, mixes.map { s -> StartContent.titleOf(s) to { put(s.id) } } + ("＋ Nowa sekcja" to { put("") }))
+    }
+
     private fun playlistMenu(r: STubeRow, p: pl.iptv.tv.data.YtPlaylist) {
         Dialogs.menu(this, p.title, buildList {
             add("☰ Pokaż filmy" to { openPlaylist(r, p) })
+            if (p.id != STubeScreen.PL_HISTORY) add(ADD_TO_START to { addToStart(p) })
             when {
                 p.id == STubeScreen.PL_LATER -> add("✖ Wyczyść listę" to {
                     Dialogs.confirm(this@STubeActivity, "Wyczyścić?", "Usunąć wszystkie filmy z listy „Do obejrzenia później”?") {

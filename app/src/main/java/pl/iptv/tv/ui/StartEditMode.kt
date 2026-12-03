@@ -342,6 +342,8 @@ object StartEditMode {
             head(StartContent.titleOf(s), "Sekcja ${all.indexOfFirst { it.id == id } + 1} z ${all.size}")
             row("up", PlayerIcon.UP, MOVE_UP) { StartLayout.move(id, -1) }
             row("down", PlayerIcon.DOWN, MOVE_DOWN) { StartLayout.move(id, 1) }
+            row("top", PlayerIcon.UP, "Na początek pulpitu") { StartLayout.move(id, -1000) }
+            row("bottom", PlayerIcon.DOWN, "Na koniec pulpitu") { StartLayout.move(id, 1000) }
             toggle("vis", PlayerIcon.EYE, VISIBLE, !s.hidden, desc = "Ukryta sekcja zachowuje całą konfigurację") { StartLayout.setHidden(id, !it) }
             row("title", PlayerIcon.EDIT, HEADER_NAME, s.title.ifBlank { DEFAULT_NAME }) {
                 Dialogs.input(a, HEADER_NAME, s.title, hint = StartContent.titleOf(s.copy(title = "")), neutral = "Domyślna" to { StartLayout.setTitle(id, "") }) { StartLayout.setTitle(id, it) }
@@ -370,6 +372,11 @@ object StartEditMode {
             if (block) {
                 // tabela / kalendarz: jeden blok na szerokość ekranu – bez wyboru układu
             } else if (fixed) {
+                // (7.42) „Wszystkie aplikacje”: siatka (kolumny z szerokości ekranu albo własne) albo pozioma karuzela
+                val car = st.layout == StartLayout.LAYOUT_CAROUSEL
+                choice("layout", PlayerIcon.GRID, LAYOUT, listOf(StartLayout.LAYOUT_LABELS[1], StartLayout.LAYOUT_LABELS[0]), if (car) 1 else 0) { v ->
+                    style { it.copy(layout = if (v == 1) StartLayout.LAYOUT_CAROUSEL else StartLayout.LAYOUT_ROW) } }
+                if (!car)
                 // „Wszystkie aplikacje” – zawsze siatka: kolumny z szerokości ekranu albo własna liczba
                 choice("cols", PlayerIcon.GRID, COLUMNS, listOf(AUTO) + counts.map { it.toString() }, if (grid) counts.indexOf(st.columns) + 1 else 0) { v ->
                     style { if (v == 0) it.copy(layout = StartLayout.LAYOUT_ROW) else it.copy(layout = StartLayout.LAYOUT_GRID, columns = counts[v - 1]) }
@@ -384,6 +391,16 @@ object StartEditMode {
                 desc = "Karta pod kursorem jest zawsze w pełni widoczna") { v -> style { it.copy(alpha = v) } }
             if (!block) choice("gap", PlayerIcon.TUNE, GAP, StartLayout.GAP_LABELS, st.gap) { v -> style { it.copy(gap = v) } }
             if (s.type != StartLayout.SC_TABLE) choice("focus", PlayerIcon.STAR, FOCUS, StartLayout.FOCUS_LABELS, st.focus) { v -> style { it.copy(focus = v) } }
+            choice("head", PlayerIcon.EDIT, "Nagłówek sekcji", StartLayout.HEAD_LABELS, st.head, desc = "Rozmiar nazwy sekcji albo sekcja bez nagłówka") { v -> style { it.copy(head = v) } }
+            choice("dot", PlayerIcon.STYLE, "Kolor znacznika nagłówka", StartLayout.DOT_LABELS, st.dot) { v -> style { it.copy(dot = v) } }
+            if (!block) choice("max", PlayerIcon.TUNE, "Limit kafelków", StartLayout.LIMITS.map { if (it == 0) "Bez limitu" else it.toString() }, StartLayout.LIMITS.indexOf(st.max).coerceAtLeast(0),
+                desc = "Mniej kafelków – krótsza sekcja i szybszy pulpit na słabszych urządzeniach") { v -> style { it.copy(max = StartLayout.LIMITS[v]) } }
+            row("style_all", PlayerIcon.STYLE, "Zastosuj ten wygląd do wszystkich sekcji", desc = "Rozmiar, proporcje, kształt, odstępy, fokus i nagłówek") {
+                Dialogs.confirm(a, "Zastosuj ten wygląd do wszystkich sekcji", "Wygląd sekcji „${StartContent.titleOf(s)}” zastąpi wygląd pozostałych sekcji pulpitu.") { StartLayout.styleToAll(id) }
+            }
+            if (s.type in StartLayout.MULTI) row("dup", PlayerIcon.PLUS, "Duplikuj sekcję", desc = "Kopia ze źródłem, elementami i wyglądem – pod tą sekcją") {
+                StartLayout.duplicate(id)?.let { go(Page.Sec(it.id)) } ?: toast("Nie można dodać kolejnej sekcji")
+            }
             if (!st.isDefault) row("style_reset", PlayerIcon.REFRESH, STYLE_RESET) { style { StartLayout.DEFAULT_STYLE }; render("scale") }
             row("remove", PlayerIcon.TRASH, REMOVE, desc = "Sekcję można też tylko ukryć") {
                 Dialogs.confirm(a, REMOVE, "Usunąć sekcję „${StartContent.titleOf(s)}” z pulpitu?") { StartLayout.remove(id) }
@@ -391,6 +408,7 @@ object StartEditMode {
         }
 
         private fun itemLabel(s: Section, key: String): String = when {
+            s.type == StartLayout.MIX -> s.names[key] ?: StartLayout.mixLabel(key) { id -> screen.appsNow.firstOrNull { it.id == id }?.label }
             s.type == StartLayout.FAV || s.type == StartLayout.APP_GROUP -> screen.appsNow.firstOrNull { it.id == key }?.label ?: key.substringBefore('/')
             s.type in StartLayout.WITH_ITEMS -> StartLayout.sysLabel(key)
             else -> Repository.byKey(key)?.name ?: key
@@ -406,6 +424,7 @@ object StartEditMode {
             when {
                 s.type == StartLayout.FAV -> screen.addApps()
                 s.type == StartLayout.APP_GROUP -> screen.pickGroupApps(s)
+                s.type == StartLayout.MIX -> StartCustomizeUi.mixAdd(a, s.id)
                 s.type in StartLayout.WITH_ITEMS -> {
                     val before = StartLayout.itemsOf(s)
                     val all = StartLayout.sysItems()
@@ -436,8 +455,13 @@ object StartEditMode {
             head(itemLabel(s, key), StartContent.titleOf(s))
             row("up", PlayerIcon.LEFT, MOVE_EARLIER, desc = "W lewo w karuzeli, wcześniej w siatce") { StartLayout.moveItem(id, key, -1) }
             row("down", PlayerIcon.RIGHT, MOVE_LATER, desc = "W prawo w karuzeli, dalej w siatce") { StartLayout.moveItem(id, key, 1) }
+            row("first", PlayerIcon.UP, "Na początek sekcji") { StartLayout.moveItem(id, key, -1000) }
+            row("last", PlayerIcon.DOWN, "Na koniec sekcji") { StartLayout.moveItem(id, key, 1000) }
+            if (s.type == StartLayout.MIX) row("rename", PlayerIcon.EDIT, StartScreen.TILE_RENAME, s.names[key] ?: DEFAULT_NAME) {
+                Dialogs.input(a, StartScreen.TILE_RENAME, s.names[key].orEmpty(), hint = StartLayout.mixLabel(key), neutral = "Domyślna" to { StartLayout.setName(id, key, "") }) { StartLayout.setName(id, key, it) }
+            }
             row("remove", PlayerIcon.TRASH, ITEM_REMOVE) {
-                if (s.type in StartLayout.WITH_ITEMS && s.type != StartLayout.APP_GROUP && StartLayout.itemsOf(s).size <= 1) toast("Sekcja musi mieć co najmniej jeden element")
+                if (s.type in StartLayout.WITH_ITEMS && s.type != StartLayout.APP_GROUP && s.type != StartLayout.MIX && StartLayout.itemsOf(s).size <= 1) toast("Sekcja musi mieć co najmniej jeden element")
                 else StartLayout.removeItem(id, key)
             }
         }

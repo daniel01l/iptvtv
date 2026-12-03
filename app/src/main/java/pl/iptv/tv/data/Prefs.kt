@@ -345,6 +345,8 @@ object Prefs {
     /** (Po 7.40) „Zastąp bieżący launcher” – HOME otwiera pulpit przez usługę ułatwień dostępu (LauncherOverride). */
     var launcherOverride: Boolean get() = bool("launcher_override", false); set(v) = putBool("launcher_override", v)
     /** (Po 7.40) Zdjęcie profilu ([pl.iptv.tv.ui.theme.Avatars]); puste – domyślne dla motywu. */
+    /** (Po 7.41) Pakiety fabrycznego ekranu głównego wyłączone przez „Pełną konfigurację launchera” (przecinki). */
+    var launcherStockOff: String get() = sp.getString("launcher_stock_off", "") ?: ""; set(v) = sp.edit().putString("launcher_stock_off", v).apply()
     var profileAvatar: String get() = sp.getString("profile_avatar", "") ?: ""; set(v) = sp.edit().putString("profile_avatar", v).apply()
     /** (Po 7.40) Pulpit Start: układ sekcji ([StartLayout], JSON; puste – domyślny), przypięte aplikacje (składniki, kolejność rzędu). */
     var startLayout: String get() = str("start_layout"); set(v) = put("start_layout", v)

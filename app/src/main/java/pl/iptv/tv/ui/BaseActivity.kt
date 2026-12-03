@@ -129,6 +129,7 @@ open class BaseActivity : AppCompatActivity() {
 
     override fun onResume() {
         TvResolution.applyMetrics(resources)          // (7.20) system potrafi przywrócić metryki po powrocie na ekran
+        runCatching { LauncherSetup.ensureService(this) }       // (Po 7.41) usługa „Zastąp bieżący launcher” wyłączona przez system – z powrotem
         X25Theme.refreshLauncher(this)
         super.onResume()
         applyOrientation()
