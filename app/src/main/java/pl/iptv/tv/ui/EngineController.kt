@@ -214,6 +214,7 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
 
     /** Przycięcie (buforowanie w trakcie odtwarzania): drugie w oknie – większy bufor dla tego kanału i ponowne połączenie. */
     private fun onRebuffer(now: Long) {
+        pl.iptv.tv.remote.LiveProbe.rebuffer("LibVLC")
         rebufferAt.addLast(now)
         while (rebufferAt.isNotEmpty() && now - rebufferAt.first() > REBUFFER_WINDOW_MS) rebufferAt.removeFirst()
         if (rebufferAt.size < REBUFFER_TRIGGER || cachingMs >= CACHING_SAFE_MS || background) return
@@ -354,9 +355,10 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
 
     private fun onEvent(p: org.videolan.libvlc.MediaPlayer, e: org.videolan.libvlc.MediaPlayer.Event) {
         when (e.type) {
-            org.videolan.libvlc.MediaPlayer.Event.Playing -> { if (playingAt == 0L) playingAt = android.os.SystemClock.uptimeMillis(); everPlayed = true; reconnects = 0; last?.third?.audioDelayMs?.takeIf { it != 0 }?.let { d -> runCatching { p.setAudioDelay(d * 1000L) } }; onPlaying?.invoke() }
+            org.videolan.libvlc.MediaPlayer.Event.Playing -> { pl.iptv.tv.remote.LiveProbe.playing("LibVLC"); if (playingAt == 0L) playingAt = android.os.SystemClock.uptimeMillis(); everPlayed = true; reconnects = 0; last?.third?.audioDelayMs?.takeIf { it != 0 }?.let { d -> runCatching { p.setAudioDelay(d * 1000L) } }; onPlaying?.invoke() }
             org.videolan.libvlc.MediaPlayer.Event.Vout -> {
                 voutCount = runCatching { e.voutCount }.getOrDefault(0)
+                if (voutCount > 0) pl.iptv.tv.remote.LiveProbe.frame("LibVLC")
                 if (!fpsReported) runCatching {
                     p.currentVideoTrack?.let { t -> if (t.frameRateDen > 0 && t.frameRateNum > 0) { fpsReported = true; onVideoFps?.invoke(t.frameRateNum.toFloat() / t.frameRateDen) } }
                 }
@@ -376,7 +378,7 @@ class LibVlcEngine(private val a: Activity, private val container: ViewGroup, pr
                     if (reconnects == RECONNECT_MAX && !everPlayed && last?.third?.hwDecoder == true) softwareFallback = true
                     main.postDelayed(reconnect, RECONNECT_MS)
                 }
-                else onFailure?.invoke("Strumień nie odpowiada (LibVLC)")
+                else { pl.iptv.tv.remote.LiveProbe.error("LibVLC", "strumień nie odpowiada po $RECONNECT_MAX próbach"); onFailure?.invoke("Strumień nie odpowiada (LibVLC)") }
         }
     }
 

@@ -121,12 +121,17 @@ class V725CastTest {
         assertEquals(2, fake.casts.size); assertNotEquals(ch.url, fake.casts[1].second.url)
         assertNull(Playback.url)
         val now = fake.casts[1].second.url
-        // odbiornik nie odtwarza strumienia – komunikat i powrót do odtwarzania tutaj (bieżący kanał)
-        fake.cb!!(CastHub.Result.Failed("„Salon TV” nie może odtworzyć tego strumienia")); idle(400)
+        // (7.46) odbiornik nie odtwarza nowego kanału – sesja zostaje: kilka ponowień, potem komunikat i czekanie na inny wybór
+        CastHub.recoverInstant = true
+        repeat(CastHub.FIRST_LOAD_RETRIES + 1) { fake.cb!!(CastHub.Result.Failed("„Salon TV” nie może odtworzyć tego strumienia")); idle(400) }
+        assertTrue(CastHub.casting); assertNull(Playback.url)
+        assertEquals(2 + CastHub.FIRST_LOAD_RETRIES, fake.casts.size)
+        val msg = CastHub.lastMessage.orEmpty()
+        assertTrue(msg, msg.contains("MPEG-TS") && msg.contains(CastHub.PICK_OTHER))
+        // zakończenie ręczne – odtwarzanie wraca tutaj (bieżący kanał)
+        CastHub.stopCasting(); idle(400)
         assertFalse(CastHub.casting); assertFalse(CastHub.bannerOn(a))
         assertEquals(now, Playback.url)
-        val msg = CastHub.lastMessage.orEmpty()
-        assertTrue(msg, msg.contains("MPEG-TS") && msg.contains(CastHub.BACK_LOCAL))
     }
 
     @Test fun noAnswerFromDeviceKeepsLocalPlaybackWithMessage() {
@@ -196,7 +201,7 @@ class V725CastTest {
         val l2 = FakeLocal()
         CastHub.start(act, CastHub.Kind.STREMIO, tv, CastHub.Media("http://a/film.mp4", "Film"), l2)
         fake.cb!!(CastHub.Result.Playing(tv)); idle()
-        fake.cb!!(CastHub.Result.Ended(42_000, finished = false)); idle()
+        fake.cb!!(CastHub.Result.Ended(42_000, finished = false, byReceiver = true)); idle()
         assertEquals(42_000, l2.resumedAt); assertFalse(CastHub.casting)
         assertTrue(CastHub.lastMessage.orEmpty().contains(CastHub.BACK_LOCAL))
         CastHub.detach(act)

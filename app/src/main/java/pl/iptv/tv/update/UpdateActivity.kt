@@ -67,6 +67,15 @@ class UpdateActivity : AppCompatActivity() {
         const val FINISHING_AT = 0.97f
         const val TAG_PRIMARY = "update_primary"
         const val TAG_SECONDARY = "update_secondary"
+        // (po 7.45) krok 4 – po instalacji i ponownym starcie: lista zmian, „OK” zamyka ekran aktualizacji
+        const val STEP_NEW = "Co nowego"
+        const val TEXT_DONE = "✔ Aktualizacja zakończona"
+        const val NEWS_TITLE = "Zmiany względem poprzedniej wersji:"
+        const val NEWS_NONE = "Aplikacja została zaktualizowana do najnowszej wersji."
+        const val OK_HINT = "Naciśnij OK, aby zamknąć ekran aktualizacji"
+        const val BTN_OK = "OK – zamknij"
+        const val TAG_NEWS = "update_news"
+        const val TAG_OK_HINT = "update_ok_hint"
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -81,6 +90,9 @@ class UpdateActivity : AppCompatActivity() {
     private lateinit var primary: TextView
     private lateinit var secondary: TextView
     private lateinit var buttons: LinearLayout
+    private lateinit var underRow: LinearLayout
+    private lateinit var newsTv: TextView
+    private lateinit var okHint: TextView
     private var shown: Updater.State? = null
     private var askedPermissionAt = 0L
 
@@ -93,7 +105,7 @@ class UpdateActivity : AppCompatActivity() {
         window.statusBarColor = Ui.bg; window.navigationBarColor = Ui.bg
         setContentView(build())
         // telewizja na żywo wstrzymana na czas aktualizacji (łącze i procesor dla pobierania; po anulowaniu ekran pod spodem wznawia)
-        runCatching { pl.iptv.tv.ui.Playback.suspendForApp() }
+        if (Updater.state.value.stage != Stage.DONE) runCatching { pl.iptv.tv.ui.Playback.suspendForApp() }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { Updater.state.collect { render(it) } } }
     }
 
@@ -112,9 +124,9 @@ class UpdateActivity : AppCompatActivity() {
 
         // kroki: Pobieranie · Sprawdzanie · Instalowanie
         val stepRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        steps = listOf(STEP_DOWNLOAD, STEP_VERIFY, STEP_INSTALL).mapIndexed { i, name ->
-            text(if (narrow) 12f else 13f, Ui.text2).apply { text = "${i + 1}. $name"; setPadding(dp(10), dp(5), dp(10), dp(5)) }.also {
-                stepRow.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(3); marginEnd = dp(3) })
+        steps = listOf(STEP_DOWNLOAD, STEP_VERIFY, STEP_INSTALL, STEP_NEW).mapIndexed { i, name ->
+            text(if (narrow) 11f else 13f, Ui.text2).apply { text = "${i + 1}. $name"; maxLines = 1; setPadding(dp(if (narrow) 6 else 10), dp(5), dp(if (narrow) 6 else 10), dp(5)) }.also {
+                stepRow.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(if (narrow) 1 else 3); marginEnd = dp(if (narrow) 1 else 3) })
             }
         }
         col.addView(stepRow, lp(top = 22))
@@ -127,6 +139,19 @@ class UpdateActivity : AppCompatActivity() {
         under.addView(detailTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         under.addView(percentTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         col.addView(under, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        underRow = under
+        // krok 4: zmiany w punktach (do lewej, czytelna czcionka) i wyraźna informacja, że OK zamyka ekran
+        newsTv = text(if (narrow) 14f else 15f, Ui.text).apply {
+            tag = TAG_NEWS; gravity = Gravity.START; setLineSpacing(dp(5).toFloat(), 1f); visibility = View.GONE
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(Color.argb(28, 255, 255, 255)); setStroke(dp(1), Color.argb(40, 255, 255, 255)) }
+        }
+        col.addView(newsTv, lp(top = 4))
+        okHint = text(if (narrow) 15f else 17f, Color.WHITE, true).apply {
+            tag = TAG_OK_HINT; text = OK_HINT; visibility = View.GONE; setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Ui.accent); setStroke(dp(2), Color.WHITE) }
+        }
+        col.addView(okHint, lp(top = 16))
 
         buttons = LinearLayout(this).apply { orientation = if (narrow) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE }
         primary = button(true).apply { tag = TAG_PRIMARY }
@@ -176,8 +201,10 @@ class UpdateActivity : AppCompatActivity() {
         if (s.stage == Stage.IDLE) { if (!isFinishing) finish(); return }
         val before = shown; shown = s
         val current = runCatching { Updater.currentName(this) }.getOrDefault("")
-        versionTv.text = if (s.version.isNotBlank()) "$current  →  ${s.version}" else current
-        val step = when (s.stage) { Stage.CHECKING, Stage.DOWNLOADING -> 0; Stage.VERIFYING, Stage.NEED_PERMISSION -> 1; Stage.INSTALLING, Stage.CONFIRM -> 2; else -> -1 }
+        val done = s.stage == Stage.DONE
+        versionTv.text = if (done) (if (s.message.isNotBlank() && s.message != s.version) "${s.message}  →  ${s.version}" else s.version)
+            else if (s.version.isNotBlank()) "$current  →  ${s.version}" else current
+        val step = when (s.stage) { Stage.DONE -> 3; Stage.CHECKING, Stage.DOWNLOADING -> 0; Stage.VERIFYING, Stage.NEED_PERMISSION -> 1; Stage.INSTALLING, Stage.CONFIRM -> 2; else -> -1 }
         steps.forEachIndexed { i, tv ->
             val on = i == step; val done = step > i
             tv.setTextColor(if (on) Color.WHITE else if (done) Ui.text else Ui.text2)
@@ -196,9 +223,18 @@ class UpdateActivity : AppCompatActivity() {
             Stage.NEED_PERMISSION -> TEXT_PERMISSION
             Stage.UP_TO_DATE -> s.message
             Stage.FAILED -> TEXT_FAILED
+            Stage.DONE -> TEXT_DONE
             else -> ""
         }
-        bar.visibility = if (working) View.VISIBLE else View.INVISIBLE
+        val points = if (done) Updater.points(s.notes) else emptyList()
+        newsTv.text = if (points.isEmpty()) NEWS_NONE else android.text.SpannableStringBuilder().apply {
+            append(NEWS_TITLE); setSpan(android.text.style.StyleSpan(Typeface.BOLD), 0, length, 0)
+            points.forEach { append("\n•  "); append(it) }
+        }
+        newsTv.visibility = if (done) View.VISIBLE else View.GONE
+        okHint.visibility = if (done) View.VISIBLE else View.GONE
+        underRow.visibility = if (done) View.GONE else View.VISIBLE
+        bar.visibility = if (working) View.VISIBLE else if (done) View.GONE else View.INVISIBLE
         bar.set(if (working) s.progress else 0f)
         percentTv.text = if (working && s.progress >= 0f) "${(s.progress * 100).toInt().coerceIn(0, 100)}%" else ""
         detailTv.setTextColor(if (s.stage == Stage.FAILED) Ui.text else Ui.text2)
@@ -213,6 +249,7 @@ class UpdateActivity : AppCompatActivity() {
             Stage.NEED_PERMISSION -> (BTN_GRANT to { askPermission() }) to (BTN_CANCEL to { close() })
             Stage.CONFIRM -> (BTN_CONFIRM to { Updater.showConfirm(this) }) to (BTN_CANCEL to { close() })
             Stage.UP_TO_DATE -> (BTN_CLOSE to { close() }) to null
+            Stage.DONE -> (BTN_OK to { close() }) to null
             else -> null to null
         }
         fun bind(tv: TextView, a: Pair<String, () -> Unit>?) {
@@ -248,7 +285,7 @@ class UpdateActivity : AppCompatActivity() {
         if (shown?.stage == Stage.NEED_PERMISSION && Updater.canInstall(this)) Updater.permissionGranted()
     }
 
-    private fun close() { Updater.cancel(this); if (!isFinishing) finish() }
+    private fun close() { if (shown?.stage == Stage.DONE) Updater.ack() else Updater.cancel(this); if (!isFinishing) finish() }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE) {

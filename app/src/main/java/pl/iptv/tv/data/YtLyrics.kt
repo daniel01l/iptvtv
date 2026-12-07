@@ -42,8 +42,27 @@ object YtLyrics {
     /** Ręczne przesunięcie synchronizacji tekstu dla filmu (ms; dodatnie – tekst opóźniony). */
     fun delayFor(videoId: String?): Long = videoId?.let { delays()[it] } ?: 0L
 
+    /**
+     * (Po 7.45) Zmiana tekstu lub synchronizacji widoczna dla innych ekranów (Android Auto): licznik rośnie przy zapisie
+     * przesunięcia, wyborze / zapomnieniu tekstu i przy pokazaniu tekstu w odtwarzaczu telefonu ([shown]).
+     */
+    val changes = kotlinx.coroutines.flow.MutableStateFlow(0)
+    @Volatile var shownId: String? = null; private set
+    @Volatile var shownResult: Result? = null; private set
+
+    /** Tekst, który odtwarzacz telefonu pokazuje dla filmu [videoId] – auto używa dokładnie tej samej wersji. */
+    fun shown(videoId: String?, r: Result?) {
+        videoId ?: return
+        if (shownId == videoId && shownResult === r) return
+        shownId = videoId; shownResult = r; changes.value++
+    }
+
+    /** Tekst pokazany na telefonie dla [videoId] (null – telefon nic nie pokazał). */
+    fun shownFor(videoId: String?): Result? = if (videoId != null && shownId == videoId) shownResult else null
+
     fun saveDelay(videoId: String?, ms: Long) {
         videoId ?: return
+        changes.value++
         val m = LinkedHashMap(delays()); m.remove(videoId)
         if (ms != 0L) m[videoId] = ms
         while (m.size > 200) m.remove(m.keys.first())
@@ -239,6 +258,7 @@ object YtLyrics {
         val (artist, track) = artistAndTrack(title, channel)
         val keys = listOfNotNull(idKey(videoId), "$artist|$track".lowercase().takeIf { track.isNotBlank() })
         synchronized(cache) { for (k in keys) { cache[k] = r; missingAt.remove(k) } }
+        shown(videoId, r)
         withContext(Dispatchers.IO) { runCatching {
             val dao = StubeHistory.db()?.lyrics(); val now = System.currentTimeMillis()
             for (k in keys) dao?.put(LyricsCacheEntry(k, r.plain, r.synced.joinToString("\n") { stamp(it) }, false, now))
@@ -250,6 +270,7 @@ object YtLyrics {
         val (artist, track) = artistAndTrack(title, channel)
         val keys = listOfNotNull(idKey(videoId), "$artist|$track".lowercase())
         synchronized(cache) { for (k in keys) { cache.remove(k); missingAt.remove(k) } }
+        if (videoId != null && shownId == videoId) { shownResult = null; changes.value++ }
         withContext(Dispatchers.IO) { runCatching { val dao = StubeHistory.db()?.lyrics(); val now = System.currentTimeMillis()
             for (k in keys) dao?.put(LyricsCacheEntry(k, "", "", true, now - MISSING_TTL_MS - 1)) } }
     }

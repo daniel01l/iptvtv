@@ -36,8 +36,10 @@ object StartApps {
     @Volatile var renders = 0; private set
 
     /** Szerokość banera w px: największy kafelek rzędu ulubionych (TV 220 dp) – jeden rozmiar dla rzędu i siatki. */
-    private fun bannerPx() = Ui.dp(288).coerceAtMost(640)
-    private fun iconPx() = Ui.dp(128).coerceAtMost(320)      // także „logo na całym kafelku” – ikona nie może być rozmyta
+    // (Po 7.45) tryb szybki / słabsze urządzenie: mniejsze bitmapy (baner 640 × 360 ARGB ≈ 0,9 MB – przy 100 aplikacjach ~90 MB pamięci)
+    private fun lite() = runCatching { DevicePerformanceProfile.uiLow }.getOrDefault(false)
+    private fun bannerPx() = Ui.dp(288).coerceAtMost(if (lite()) 400 else 640)
+    private fun iconPx() = Ui.dp(128).coerceAtMost(if (lite()) 192 else 320)      // także „logo na całym kafelku” – ikona nie może być rozmyta
 
     private fun categoryOf(ai: ApplicationInfo?, label: String, pkg: String, leanback: Boolean, system: Boolean): Int {
         if (ai != null) {

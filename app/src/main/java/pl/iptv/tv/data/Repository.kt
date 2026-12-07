@@ -34,6 +34,29 @@ object Repository {
     /** Kanały widoczne. */
     @Volatile var channels: List<Channel> = emptyList(); private set
     @Volatile var epg: EpgData = EpgData.EMPTY; private set
+    /**
+     * (po 7.45) Sygnał „program TV się zmienił” – nowe dane (z pamięci / sieci), ponowne przypisanie do kanałów albo zmiana
+     * zegara urządzenia ([touchEpg]). Ekrany pokazujące bieżącą audycję odświeżają się po nim (dawniej EPG wczytane po
+     * narysowaniu ekranu zostawało niewidoczne – „Brak informacji o programie” do następnego wejścia).
+     */
+    val epgVersion = kotlinx.coroutines.flow.MutableStateFlow(0)
+    fun touchEpg() { epgVersion.value = epgVersion.value + 1 }
+    /** Okno czasu (od, do) wczytanych danych EPG; null – nic nie wczytano. */
+    @Volatile var epgWindow: Pair<Long, Long>? = null; private set
+    /** Czy okno wczytanych danych obejmuje [now] z zapasem doby (zegar ustawiony po rozruchu, aplikacja działająca dniami). */
+    fun epgWindowOk(now: Long = System.currentTimeMillis(), w: Pair<Long, Long>? = epgWindow): Boolean =
+        w == null || (now - 86_400_000L >= w.first && now + 86_400_000L <= w.second)
+    /** Czy dane obejmują bieżącą chwilę: próbka widocznych kanałów z programem – ile ma trwającą audycję. */
+    fun epgCoversNow(now: Long = System.currentTimeMillis()): Boolean {
+        var data = 0; var cur = 0
+        for (ch in channels) {
+            if (programmes(ch).isEmpty()) continue
+            data++; if (current(ch, now) != null) cur++
+            if (data >= pl.iptv.tv.ui.EpgAuto.COVER_SAMPLE) break
+        }
+        return pl.iptv.tv.ui.EpgAuto.covers(data, cur)
+    }
+    private val epgCacheLock = kotlinx.coroutines.sync.Mutex()
     private var byKey: Map<String, Channel> = emptyMap()
     private var edits = EditStore()
 
@@ -318,7 +341,7 @@ object Repository {
             val o = c.epgOverride
             !o.isNullOrEmpty() && epg.programmes[o] == null && epg.idByLower[o.lowercase()] == null
         }
-        if (missing) loadEpgFromCache() else mapEpg()
+        if (missing) loadEpgFromCache(force = true) else mapEpg()
     }
 
     // ---------------- Playlista ----------------
@@ -672,24 +695,32 @@ object Repository {
         val data = merge(parts)
         Prefs.lastEpgUpdate = System.currentTimeMillis()
         epg = data.deduped()          // (7.17) wspólne teksty powtórek i seriali – mniej pamięci
+        epgWindow = from to to
         mapEpg()
         runCatching { EpgBinary.write(epgBin, data, EpgBinary.signature(allChannels)) }
         data.programmes.values.sumOf { it.size }
     } }
 
-    suspend fun loadEpgFromCache(): Boolean = withContext(Dispatchers.IO) { lowPriority {
+    /**
+     * EPG z pamięci urządzenia. (po 7.45) Jedno wczytanie naraz: wywołanie czekające na inne, które już wczytało dane, nie
+     * czyta pliku drugi raz (pulpit, lista kanałów i [pl.iptv.tv.ui.EpgAuto] proszą o to samo po starcie); [force] – zawsze
+     * od nowa (zmieniona lista kanałów, okno czasu po zmianie zegara).
+     */
+    suspend fun loadEpgFromCache(force: Boolean = false): Boolean = epgCacheLock.withLock { withContext(Dispatchers.IO) { lowPriority {
+        if (!force && epg.programmes.isNotEmpty()) return@withContext true
         val (from, to) = window()
         // szybka ścieżka: gotowe, przetworzone EPG (bez parsowania XML)
-        EpgBinary.read(epgBin, EpgBinary.signature(allChannels), from, to)?.let { epg = it; mapEpg(); return@withContext true }
+        EpgBinary.read(epgBin, EpgBinary.signature(allChannels), from, to)?.let { epg = it; epgWindow = from to to; mapEpg(); return@withContext true }
         if (!epgCache.exists()) return@withContext false
         val files = generateSequence(0) { it + 1 }.map { epgCacheFile(it) }.takeWhile { it.exists() }.toList()
         val data = runCatching { merge(files.map { f -> guardedParse { f.inputStream().use { XmltvParser.parse(it, allChannels, from, to, maxDesc()) } } }) }
             .getOrNull() ?: return@withContext false
         epg = data.deduped()
+        epgWindow = from to to
         mapEpg()
         runCatching { EpgBinary.write(epgBin, data, EpgBinary.signature(allChannels)) }
         true
-    } }
+    } } }
 
     private fun mapEpg() {
         val e = epg
@@ -698,6 +729,7 @@ object Repository {
             ch.epgIcon = ch.epgKey?.let { e.icons[it] }
         }
         episodeIndex = null
+        touchEpg()
         prepareIndexAsync()
         if (e.programmes.isNotEmpty() && ::app.isInitialized) {
             Reminders.expandRules(channels, ::programmes, System.currentTimeMillis())

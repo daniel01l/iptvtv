@@ -54,6 +54,8 @@ class GoogleCastBackend : CastHub.Backend {
     private var client: RemoteMediaClient? = null
     private var lastPos = 0L
     private var loading = false
+    /** (7.46) Stara sesja zamykana przez nas przed ponownym połączeniem – jej koniec nie jest zgłaszany. */
+    private var quietEnd = false
 
     override fun init(c: Context): Boolean {
         if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(c) != ConnectionResult.SUCCESS) return false
@@ -103,6 +105,14 @@ class GoogleCastBackend : CastHub.Backend {
             ?: run { cb(CastHub.Result.Failed("Urządzenie „${device.name}” jest już niedostępne")); return }
         this.device = device
         pendingLoad = load
+        // (7.46) ponowne połączenie po zerwanej sesji: trasa bywa nadal „wybrana” (ponowny wybór nic by nie zrobił) – najpierw zwolnienie
+        runCatching {
+            val r = router
+            if (r != null && r.selectedRoute.id == route.id) {
+                if (ctx.sessionManager.currentSession != null) quietEnd = true
+                r.unselect(MediaRouter.UNSELECT_REASON_DISCONNECTED)
+            }
+        }
         router?.selectRoute(route)
     }
 
@@ -155,14 +165,18 @@ class GoogleCastBackend : CastHub.Backend {
     }
 
     private val sessions = object : SessionManagerListener<CastSession> {
-        override fun onSessionStarted(s: CastSession, id: String) { pendingLoad?.invoke(); pendingLoad = null }
+        override fun onSessionStarted(s: CastSession, id: String) { quietEnd = false; pendingLoad?.invoke(); pendingLoad = null }
         override fun onSessionResumed(s: CastSession, wasSuspended: Boolean) { pendingLoad?.invoke(); pendingLoad = null }
         override fun onSessionStartFailed(s: CastSession, error: Int) {
             if (pendingLoad != null) { pendingLoad = null; cb?.invoke(CastHub.Result.Failed("Nie udało się połączyć z „${device?.name.orEmpty()}”")) }
         }
         override fun onSessionEnded(s: CastSession, error: Int) {
             client?.unregisterCallback(status); client = null
-            cb?.invoke(CastHub.Result.Ended(lastPos, finished = false))
+            if (quietEnd) { quietEnd = false; return }
+            // (7.46) kod 0 – zakończenie z systemu (panel wyjścia multimediów), 2005 – aplikacja odbiornika zamknięta na TV: koniec świadomy;
+            // pozostałe (sieć, limit czasu, utrata usługi) – zerwanie, CastHub wznawia sesję
+            runCatching { android.util.Log.i("GoogleCast", "sesja zakończona, kod $error") }
+            cb?.invoke(CastHub.Result.Ended(lastPos, finished = false, byReceiver = error == 0 || error == com.google.android.gms.cast.CastStatusCodes.APPLICATION_NOT_RUNNING))
         }
         override fun onSessionSuspended(s: CastSession, reason: Int) {}
         override fun onSessionStarting(s: CastSession) {}

@@ -61,7 +61,11 @@ class HomeActivity : Activity() {
         recentForwards.addLast(now); while (recentForwards.isNotEmpty() && now - recentForwards.first() > STORM_MS) recentForwards.removeFirst()
         lastForwardAt = now
         val storm = guard && recentForwards.size >= STORM_COUNT
-        val first = !storm && runCatching { Prefs.init(this); firstSinceBoot(this) }.getOrDefault(false)
+        val booted = !storm && runCatching { Prefs.init(this); firstSinceBoot(this) }.getOrDefault(false)
+        // (po 7.45) pierwsze HOME po wybudzeniu z uśpienia = jak po rozruchu (akcja startowa zamiast pulpitu)
+        val woke = !storm && !booted && runCatching { WakeStart.take(this) }.getOrDefault(false)
+        if (woke) MainActivity.rearmStart()
+        val first = booted || woke
         if (storm) runCatching { Prefs.init(this) }
         runCatching { pl.iptv.tv.ui.X25Theme.refreshLauncher(this) }
         fun leave() { finish(); @Suppress("DEPRECATION") overridePendingTransition(0, 0) }
@@ -77,6 +81,8 @@ class HomeActivity : Activity() {
         else if (guard && !storm && now - firstForwardAt < BOOT_GRACE_MS && IptvApp.lastUserInputAt < firstForwardAt && pl.iptv.tv.ui.MainActivity.alive) {
             bootRepeats++; leave(); return
         }
+        // (po 7.45) Ustawienia → Pilot: HOME, gdy Start jest już na ekranie – ekran akcji startowej (wprost z pulpitu)
+        if (!first && !storm && runCatching { pl.iptv.tv.ui.HomeAgain.handle() }.getOrDefault(false)) { leave(); return }
         // kolejne HOME: od razu pulpit (X25 / ekran główny PS5) – bez przechodzenia przez listę kanałów (bez mignięcia)
         if (!first && !storm && runCatching { pl.iptv.tv.ui.X25Theme.dashboardOn }.getOrDefault(false) && runCatching {
                 startActivity(pl.iptv.tv.ui.X25Theme.dashboardIntent(this).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

@@ -77,7 +77,12 @@ object CastHub {
         data class Playing(val device: Device) : Result()
         data class Failed(val message: String) : Result()
         /** Sesja zakończona (rozłączenie, zatrzymanie z powiadomienia / innego telefonu, koniec materiału). */
-        data class Ended(val positionMs: Long, val finished: Boolean) : Result()
+        /**
+         * [byReceiver] (7.46) – sesję zamknięto świadomie po stronie odbiornika / systemu (aplikacja odbiornika zamknięta na TV,
+         * zatrzymanie filmu pilotem TV) – wtedy przesyłanie się kończy. Bez tej flagi zerwanie jest traktowane jako awaria
+         * połączenia i sesja jest wznawiana ([recover]).
+         */
+        data class Ended(val positionMs: Long, val finished: Boolean, val byReceiver: Boolean = false) : Result()
     }
 
     interface Backend {
@@ -108,6 +113,25 @@ object CastHub {
     class Unsupported(message: String) : Exception(message)
 
     const val CONNECT_TIMEOUT_MS = 20_000L
+    /**
+     * (7.46) Przesyłanie kończy tylko użytkownik ([stopCasting]: pilot, powiadomienie, przycisk Cast) albo świadome zamknięcie na
+     * odbiorniku ([Result.Ended.byReceiver]) i naturalny koniec filmu. Każde inne zerwanie trwającej sesji (chwilowy brak Wi-Fi,
+     * uśpienie telefonu, urwany strumień u dostawcy, błąd odtwarzania na TV, koniec strumienia na żywo) = ponowne wczytanie tego
+     * samego materiału na tym samym urządzeniu, od ostatniej pozycji: kolejne próby po [RECOVER_DELAYS] (ostatnia wartość
+     * powtarzana bez końca), licznik prób zerowany po [RECOVER_STABLE_MS] stabilnego odtwarzania. Odtwarzanie lokalne zostaje
+     * wstrzymane, pilot na ekranie.
+     */
+    val RECOVER_DELAYS = longArrayOf(1_500, 3_000, 6_000, 10_000, 15_000, 30_000)
+    const val RECOVER_STABLE_MS = 60_000L
+    /** Nowy materiał w trwającej sesji (inny kanał, następny film), którego odbiornik nie odtworzył ani razu: tyle ponowień, potem sesja czeka na inny wybór. */
+    const val FIRST_LOAD_RETRIES = 2
+    const val RECONNECTING = "Połączenie z telewizorem przerwane – łączę ponownie…"
+    const val RECONNECTED = "Przesyłanie wznowione"
+    const val PICK_OTHER = "wybierz inny materiał albo zakończ przesyłanie"
+    /** Liczba prób wznowienia od startu procesu (testy, dziennik). */
+    @Volatile var recoveries = 0; private set
+    /** Testy: opóźnienia wznowienia = 0. */
+    @Volatile var recoverInstant = false
     const val BUTTON_TAG = "cast_button"
     const val BANNER_TAG = "cast_banner"
     const val PICKER_TITLE = "Przesyłaj na urządzenie"
@@ -140,6 +164,13 @@ object CastHub {
     class Session(val kind: Kind, val device: Device, var media: Media, var local: WeakReference<Local>, var activity: WeakReference<Activity>) {
         var playing = false
         var localPaused = false
+        /** (7.46) Odbiornik gra bieżący materiał (false w trakcie wznawiania); [played] – bieżący materiał ruszył choć raz. */
+        var online = false
+        var played = false
+        var recovering = false
+        var attempts = 0
+        var playingSince = 0L
+        var lastPos = 0L
     }
     var session: Session? = null; private set
     /** Oczekujące połączenie (przed [Result.Playing]). */
@@ -182,7 +213,8 @@ object CastHub {
     }
 
     fun detach(a: Activity) {
-        if (watchers > 0 && --watchers == 0) runCatching { backend?.stopDiscovery() }
+        // (7.46) w trakcie sesji wyszukiwanie zostaje (wznowienie po zerwaniu potrzebuje bieżącej listy urządzeń) – koniec w finish()
+        if (watchers > 0 && --watchers == 0 && session == null && pending == null) runCatching { backend?.stopDiscovery() }
         removeBanner(a)
         buttons.removeAll { it.get().let { v -> v == null || v.context === a } }
     }
@@ -304,9 +336,10 @@ object CastHub {
         val a = s.activity.get()
         unsupported(m)?.let { r -> a?.let { message(it, r) }; return }
         s.media = m
+        s.played = false; s.recovering = false; s.attempts = 0; s.lastPos = 0; s.online = false
         val my = ++token
         try { b.cast(s.device, CastProxy.wrap(m), castMime(m)) { r -> main.post { if (token == my) onResult(s, r) } } }
-        catch (e: Exception) { fail(s, "Nie udało się przesłać kanału") }
+        catch (e: Exception) { recover(s, "Nie udało się przesłać materiału") }
     }
 
     // ---------------- (7.28) surowy .ts przez Google Cast → DLNA tego samego TV ----------------
@@ -353,16 +386,24 @@ object CastHub {
         when (r) {
             is Result.Playing -> {
                 if (pending === s) pending = null
+                val back = session === s && s.attempts > 0 && s.played
                 session = s; s.playing = true
+                s.online = true; s.played = true; s.recovering = false; s.playingSince = android.os.SystemClock.elapsedRealtime()
                 if (!s.localPaused) { s.local.get()?.let { l -> runCatching { l.pause() } }; s.localPaused = true }
-                s.activity.get()?.let { a -> showBanner(a, s); message(a, "▶ Przesyłanie na „${r.device.name}”"); CastProxyService.start(a) }
+                val a = s.activity.get()
+                if (back) { if (a != null && !a.isFinishing) message(a, RECONNECTED) else lastMessage = RECONNECTED }
+                else a?.let { showBanner(it, s); message(it, "▶ Przesyłanie na „${r.device.name}”"); CastProxyService.start(it) }
                 refresh()
             }
-            is Result.Failed -> fail(s, r.message + failureHint(s.media))
+            // (7.46) błąd w trwającej sesji nie kończy przesyłania – ponowne wczytanie
+            is Result.Failed -> if (session === s) recover(s, r.message + failureHint(s.media)) else fail(s, r.message + failureHint(s.media))
             is Result.Ended -> {
                 if (session !== s && pending !== s) return
+                if (r.positionMs > 0) s.lastPos = r.positionMs
                 // (7.28) koniec materiału na odbiorniku: STube – następne wideo z kolejki, Stremio – następny odcinek, w tej samej sesji
                 if (r.finished && session === s && s.kind != Kind.LIVE && runCatching { s.local.get()?.next() == true }.getOrDefault(false)) return
+                // (7.46) zerwane połączenie / urwany strumień na żywo – wznowienie; koniec tylko świadomy (odbiornik) albo koniec filmu
+                if (session === s && !r.byReceiver && (!r.finished || s.media.live)) { recover(s, "zerwane połączenie"); return }
                 finish(s, r.positionMs, if (r.finished) "Przesyłanie zakończone" else "Przesyłanie przerwane – $BACK_LOCAL")
             }
         }
@@ -373,6 +414,44 @@ object CastHub {
         finish(s, runCatching { backend?.positionMs() ?: 0L }.getOrDefault(0L).takeIf { it > 0 } ?: s.media.positionMs, "✖ $msg – $BACK_LOCAL")
     }
 
+    /**
+     * (7.46) Wznowienie trwającej sesji po zerwaniu / błędzie: ten sam materiał (film – od ostatniej pozycji) na tym samym
+     * urządzeniu, po opóźnieniu z [RECOVER_DELAYS]; brak odpowiedzi w [CONNECT_TIMEOUT_MS] – następna próba. Sesja zostaje
+     * (pilot, powiadomienie, wstrzymane odtwarzanie lokalne) aż do [stopCasting].
+     */
+    private fun recover(s: Session, why: String) {
+        if (session !== s || s.recovering) return
+        val b = backend ?: run { finish(s, s.lastPos, "✖ $why – $BACK_LOCAL"); return }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (s.online && s.playingSince > 0 && now - s.playingSince > RECOVER_STABLE_MS) s.attempts = 0
+        runCatching { b.positionMs() }.getOrDefault(0L).takeIf { it > 0 }?.let { s.lastPos = it }
+        s.online = false
+        val a = s.activity.get()
+        // materiał, który nie ruszył ani razu (nowy kanał / film w sesji): kilka prób, potem sesja czeka na inny wybór
+        if (!s.played && s.attempts >= FIRST_LOAD_RETRIES) {
+            token++
+            val msg = "✖ $why – $PICK_OTHER"
+            if (a != null && !a.isFinishing) message(a, msg) else lastMessage = msg
+            return
+        }
+        s.recovering = true
+        val delay = if (recoverInstant) 0L else RECOVER_DELAYS[minOf(s.attempts, RECOVER_DELAYS.size - 1)]
+        val first = s.attempts == 0
+        s.attempts++; recoveries++
+        val my = ++token
+        runCatching { android.util.Log.i("CastHub", "wznowienie przesyłania (próba ${s.attempts}, za $delay ms): $why") }
+        if (first && s.played) { if (a != null && !a.isFinishing) message(a, RECONNECTING) else lastMessage = RECONNECTING }
+        val run = Runnable {
+            if (token != my || session !== s) return@Runnable
+            s.recovering = false
+            val m = if (!s.media.live && s.lastPos > 0) s.media.copy(positionMs = s.lastPos) else s.media
+            main.postDelayed({ if (token == my && session === s && !s.online) recover(s, "brak odpowiedzi urządzenia") }, CONNECT_TIMEOUT_MS)
+            try { b.cast(s.device, CastProxy.wrap(m), castMime(m)) { r -> main.post { if (token == my) onResult(s, r) } } }
+            catch (e: Exception) { recover(s, "nie udało się połączyć") }
+        }
+        if (delay <= 0) run.run() else main.postDelayed(run, delay)
+    }
+
     /** Koniec sesji: odtwarzanie lokalne wznowione (gdy było wstrzymane), komunikat, przyciski / baner odświeżone. */
     private fun finish(s: Session, positionMs: Long, msg: String) {
         token++
@@ -381,6 +460,7 @@ object CastHub {
         val a = s.activity.get()
         a?.let { removeBanner(it) }
         CastRemotePanel.dismissAll(); CastProxyService.stop(); CastProxy.stop()   // (7.28) usługa, proxy i pilot – tylko na czas sesji
+        if (watchers == 0) runCatching { backend?.stopDiscovery() }
         if (s.localPaused) { s.localPaused = false; s.local.get()?.let { l -> runCatching { l.resume(if (s.media.live) 0 else positionMs) } } }
         if (a != null && !a.isFinishing) message(a, msg) else lastMessage = msg
         refresh()
@@ -436,6 +516,6 @@ object CastHub {
     /** Testy: stan od nowa. */
     fun resetForTest() {
         token++; session = null; pending = null; devices = emptyList(); watchers = 0; buttons.clear()
-        backend = null; initDone = false; ready = false; lastMessage = null
+        backend = null; initDone = false; ready = false; lastMessage = null; recoveries = 0; recoverInstant = false
     }
 }

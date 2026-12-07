@@ -122,9 +122,9 @@ class V723StremioPlayerTest {
         tile("Kino").performClick(); idle()
         assertEquals(PictureAdjust.Profile.CINEMA, PictureAdjust.current().profile)
         assertEquals(PictureAdjust.Profile.CINEMA, PictureAdjust.applied!!.profile)
-        // suwaki: jasność, kontrast, nasycenie (kolejność jak w oknie; pierwszy suwak okna to jasność)
+        // suwaki: jasność, kontrast, nasycenie, temperatura barw (kolejność jak w oknie; pierwszy suwak okna to jasność)
         val sliders = all(s.root).filterIsInstance<android.widget.SeekBar>()
-        assertEquals(3, sliders.size)
+        assertEquals(4, sliders.size)
         fun drag(sb: android.widget.SeekBar, p: Int) { sb.progress = p; shadowOf(sb).onSeekBarChangeListener.onProgressChanged(sb, p, true); idle() }
         drag(sliders[0], sliders[0].max)                                          // jasność +50
         assertEquals(PictureAdjust.BRIGHTNESS_MAX, PictureAdjust.applied!!.brightness)

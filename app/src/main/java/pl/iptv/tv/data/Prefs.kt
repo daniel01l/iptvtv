@@ -167,6 +167,8 @@ object Prefs {
     var ytSaverText: Boolean get() = bool("yt_saver_text", true); set(v) = putBool("yt_saver_text", v)
     /** (7.40) Android Auto: bieżący wers zsynchronizowanego tekstu piosenki w wierszu wykonawcy ekranu „Teraz odtwarzane”. */
     var autoLyrics: Boolean get() = bool("auto_lyrics", true); set(v) = putBool("auto_lyrics", v)
+    /** (Po 7.45) Android Auto: widmo i krzywa korektora na okładce ekranu „Teraz odtwarzane”. */
+    var autoEqViz: Boolean get() = bool("auto_eq_viz", true); set(v) = putBool("auto_eq_viz", v)
     /** Po końcu filmu – następna pozycja z kolejki (inaczej propozycje). */
     var queueAutoplay: Boolean get() = bool("queue_auto", true); set(v) = putBool("queue_auto", v)
     /** STube: kod parowania telefonu (4 cyfry) i zgoda na sterowanie z telefonu. */
@@ -269,6 +271,7 @@ object Prefs {
     var stremioBrightness: Int get() = int("stremio_brightness", 0); set(v) = putInt("stremio_brightness", v)
     var stremioContrast: Int get() = int("stremio_contrast", 100); set(v) = putInt("stremio_contrast", v)
     var stremioSaturation: Int get() = int("stremio_saturation", 100); set(v) = putInt("stremio_saturation", v)
+    var stremioWarmth: Int get() = int("stremio_warmth", 0); set(v) = putInt("stremio_warmth", v)
     /** (7.23) Położenie napisów Stremio (indeks [pl.iptv.tv.ui.StremioPlayerActivity.SUB_POSITIONS]). */
     var stremioSubPos: Int get() = int("stremio_sub_pos", 1); set(v) = putInt("stremio_sub_pos", v)
     var stremioSubLang: String get() = str("stremio_sub_lang", "pol"); set(v) = put("stremio_sub_lang", v)
@@ -354,6 +357,8 @@ object Prefs {
     var startChannel: String get() = str("start_channel"); set(v) = put("start_channel", v)
     var bootStart: Boolean get() = bool("boot_start", false); set(v) = putBool("boot_start", v)
     /** (Po 7.40) „Zastąp bieżący launcher” – HOME otwiera pulpit przez usługę ułatwień dostępu (LauncherOverride). */
+    /** (po 7.45) HOME na sekcji Start pulpitu otwiera ekran akcji startowej. */
+    var homeAgainStart: Boolean get() = bool("home_again_start", false); set(v) = putBool("home_again_start", v)
     var launcherOverride: Boolean get() = bool("launcher_override", false); set(v) = putBool("launcher_override", v)
     /** (Po 7.40) Zdjęcie profilu ([pl.iptv.tv.ui.theme.Avatars]); puste – domyślne dla motywu. */
     /** (Po 7.41) Pakiety fabrycznego ekranu głównego wyłączone przez „Pełną konfigurację launchera” (przecinki). */
@@ -376,6 +381,8 @@ object Prefs {
     /** (Po 7.40) Pulpit Start: filtr siatki „Wszystkie aplikacje” (0 – wszystkie, 1 – wideo i TV, 2 – narzędzia i system, 3 – gry). */
     var startAppFilter: Int get() = int("start_app_filter", 0); set(v) = putInt("start_app_filter", v)
     /** Rozruch urządzenia, w którym ekran główny (tryb launchera) wykonał już akcję startową. */
+    /** (po 7.45) Ostatnie wygaszenie ekranu: „rozruch|czas” ([pl.iptv.tv.WakeStart]). */
+    var wakeOff: String get() = str("wake_off"); set(v) = sp.edit().putString("wake_off", v).apply()
     var homeBootId: String get() = str("home_boot_id"); set(v) = sp.edit().putString("home_boot_id", v).commit().let { }
 
     var permissionsAsked: Boolean get() = bool("perm_wizard", false); set(v) = putBool("perm_wizard", v)
@@ -471,6 +478,8 @@ object Prefs {
         get() = sp.getLong("update_check", 0)
         set(v) = sp.edit().putLong("update_check", v).apply()
     /** (7.40) Miejsce, z którego ruszyła aktualizacja (JSON – [pl.iptv.tv.update.UpdateResume]); zapis od razu – proces zaraz ginie. */
+    /** (po 7.45) Zapis sprzed instalacji aktualizacji (wersja, opis zmian) – krok 4 „Co nowego” po starcie nowej wersji. */
+    var updateDone: String get() = str("update_done"); set(v) = sp.edit().putString("update_done", v).commit().let { }
     var updateResume: String get() = str("update_resume"); set(v) = sp.edit().putString("update_resume", v).commit().let { }
 
     // ---- obraz ----

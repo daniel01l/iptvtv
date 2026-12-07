@@ -90,7 +90,8 @@ object StartCustomizeUi {
     /** Ikona rodzaju sekcji w oknie „Dodaj sekcję” i na liście zarządzania. */
     fun kindIcon(type: String) = when (type) {
         StartLayout.FAV -> PlayerIcon.STAR; StartLayout.APPS, StartLayout.APP_GROUP -> PlayerIcon.GRID; StartLayout.SYSTEM, StartLayout.SHORTCUTS -> PlayerIcon.SETTINGS
-        StartLayout.CHANNELS, StartLayout.NOW -> PlayerIcon.TVSET; StartLayout.GUIDE, StartLayout.CALENDAR -> PlayerIcon.CHAPTERS
+        StartLayout.CHANNELS, StartLayout.NOW, StartLayout.TV_PRIME -> PlayerIcon.TVSET; StartLayout.GUIDE, StartLayout.CALENDAR -> PlayerIcon.CHAPTERS
+        StartLayout.TV_MOVIES -> PlayerIcon.CINEMA; StartLayout.RECORDINGS -> PlayerIcon.VIDEO
         StartLayout.SPORT, StartLayout.SPORT_LIVE, StartLayout.SPORT_NEXT, StartLayout.SC_RESULTS, StartLayout.SC_ROUND, StartLayout.SC_TEAM -> PlayerIcon.SPORT
         StartLayout.SC_TABLE -> PlayerIcon.TRENDING
         StartLayout.TOP10 -> PlayerIcon.TRENDING; StartLayout.STUBE -> PlayerIcon.VIDEO; StartLayout.ST_CONTINUE -> PlayerIcon.PLAY
@@ -103,12 +104,13 @@ object StartCustomizeUi {
     private fun sourceNote(s: Section) = when (s.type) {
         StartLayout.TOP10 -> "Platforma i rodzaj rankingu"
         StartLayout.STUBE -> "Zakładka STube"
-        StartLayout.MACROS -> "Kanały uruchamiane jednym kliknięciem"
+        StartLayout.MACROS -> "Akcje i kanały sekcji"
         StartLayout.SPORT_LIVE, StartLayout.SPORT_NEXT -> "Automatycznie, ulubione, grupa albo wybrane kanały"
         StartLayout.SC_RESULTS -> "Obserwowane, wybrana liga albo drużyna"
         StartLayout.SC_TABLE, StartLayout.SC_ROUND -> "Liga"
         StartLayout.SC_TEAM -> "Liga i drużyna"
-        StartLayout.CALENDAR -> "Widok: tydzień, dwa tygodnie, miesiąc, lista"
+        StartLayout.CALENDAR -> "Widok: trzy dni, tydzień, dwa lub cztery tygodnie, miesiąc, lista"
+        StartLayout.TV_PRIME, StartLayout.TV_MOVIES -> "Automatycznie, ulubione, grupa albo wybrane kanały"
         else -> "Ulubione, ostatnie, grupa albo wybrane kanały"
     }
 
@@ -118,6 +120,7 @@ object StartCustomizeUi {
         if (kinds.isEmpty()) { X25Actions.toast(a, "Na pulpicie są już wszystkie sekcje"); return }
         fun done(k: StartLayout.Kind, arg: String, title: String = k.presetTitle) {
             StartLayout.add(k.type, arg, k.preset, title)?.let { s ->
+                k.style?.let { st -> StartLayout.setStyle(s.id) { st } }
                 changed(a, s.id); onAdded(s)
                 // własna grupa aplikacji: od razu wybór aplikacji (pusta grupa pokazuje tylko kafelek „Dodaj aplikację”)
                 if (k.type == StartLayout.APP_GROUP) a.startScreen.pickGroupApps(s)
@@ -144,7 +147,36 @@ object StartCustomizeUi {
 
     /** „Konfiguruj źródło” istniejącej sekcji. */
     fun configure(a: ModernHomeActivity, s: Section, onDone: () -> Unit = {}) {
+        if (s.type == StartLayout.MACROS) { macroPick(a, s.id) { changed(a, s.id); onDone() }; return }
         pickSource(a, s.type, s.arg) { arg -> StartLayout.setArg(s.id, arg); changed(a, s.id); onDone() }
+    }
+
+    const val MACRO_ACTIONS = "Akcje D-iptv Player"; const val MACRO_CHANNELS = "Kanały uruchamiane jednym kliknięciem"
+    /** Ostatnie okno wyboru elementów „Szybkich akcji” (testy). */
+    @Volatile var lastMacroPick: List<CardSheet.Action> = emptyList(); private set
+
+    /**
+     * „Szybkie akcje”: wybór elementów sekcji – akcje (zaznaczanie z listy [StartLayout.MACRO_ITEMS]) i kanały. Dotychczasowa
+     * kolejność zostaje, nowe elementy trafiają na koniec; sekcja musi mieć co najmniej jeden element.
+     */
+    fun macroPick(a: ModernHomeActivity, id: String, onDone: () -> Unit = {}) {
+        fun cur() = StartLayout.section(id)?.let { StartLayout.macroItems(it) }.orEmpty()
+        fun put(l: List<String>) { if (l.isEmpty()) X25Actions.toast(a, "Sekcja musi mieć co najmniej jeden element") else { StartLayout.setItems(id, l); onDone() } }
+        val acts = listOf(
+            CardSheet.Action(MACRO_ACTIONS, PlayerIcon.AUTOPLAY, StartLayout.MACRO_ITEMS.joinToString(", ") { it.second }, "acts") {
+                val before = cur(); val all = StartLayout.MACRO_ITEMS.map { StartLayout.MACRO_ACT + it.first }
+                Dialogs.multi(a, MACRO_ACTIONS, StartLayout.MACRO_ITEMS.map { it.second }, BooleanArray(all.size) { all[it] in before }) { checked ->
+                    val on = all.filterIndexed { i, _ -> checked[i] }
+                    put(before.filter { !it.startsWith(StartLayout.MACRO_ACT) || it in on } + on.filter { it !in before })
+                }
+            },
+            CardSheet.Action(MACRO_CHANNELS, PlayerIcon.TVSET, "Wskaż konkretne stacje", "channels") {
+                val before = cur(); val had = before.filter { it.startsWith(StartLayout.MACRO_CH) }.map { it.removePrefix(StartLayout.MACRO_CH) }
+                pickChannels(a, had) { keys -> val on = keys.map { StartLayout.MACRO_CH + it }
+                    put(before.filter { !it.startsWith(StartLayout.MACRO_CH) || it in on } + on.filter { it !in before }) }
+            })
+        lastMacroPick = acts
+        CardSheet.actions(a, "Szybkie akcje – elementy", acts)
     }
 
     /** (Po 7.43) Wybór źródła nowej / zmienianej zakładki sekcji [s] – te same źródła co „Konfiguruj źródło”. */
@@ -161,6 +193,12 @@ object StartCustomizeUi {
             StartLayout.STUBE -> CardSheet.actions(a, "STube – źródło sekcji", StartLayout.YT_SOURCES.map { (id, label) -> CardSheet.Action(label, key = id) { onPick(id) } })
             StartLayout.MACROS -> pickChannels(a, StartLayout.keysOf(current)) { onPick(StartLayout.keysArg(it)) }
             // sport z programu TV: kanały, z których sekcja bierze transmisje
+            StartLayout.TV_PRIME, StartLayout.TV_MOVIES -> CardSheet.actions(a, "Kanały sekcji", listOf(
+                CardSheet.Action(SRC_AUTO, description = if (type == StartLayout.TV_PRIME) "Ulubione, a bez nich pierwsze kanały listy" else "Ulubione i kolejne kanały listy") { onPick("") },
+                CardSheet.Action(SRC_FAV, description = "Tylko kanały oznaczone ★") { onPick(StartLayout.SRC_FAV) },
+                CardSheet.Action(SRC_GROUP, description = "Np. Filmy, Ogólne, Polsat, Canal+") { pickGroup(a) { g -> onPick(g) } },
+                CardSheet.Action(SRC_PICK, description = "Wskaż konkretne stacje") { pickChannels(a, StartLayout.keysOf(current)) { onPick(StartLayout.keysArg(it)) } },
+            ))
             StartLayout.SPORT_LIVE, StartLayout.SPORT_NEXT -> CardSheet.actions(a, "Sport – kanały sekcji", listOf(
                 CardSheet.Action(SRC_AUTO, description = "Kanały sportowe i ulubione z całej listy") { onPick("") },
                 CardSheet.Action(SRC_FAV, description = "Tylko kanały oznaczone ★") { onPick(StartLayout.SRC_FAV) },

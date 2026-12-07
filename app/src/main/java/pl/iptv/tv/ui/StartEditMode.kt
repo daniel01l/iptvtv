@@ -47,7 +47,8 @@ object StartEditMode {
     const val EXPORT = "Eksportuj konfigurację (JSON)"; const val IMPORT = "Importuj konfigurację"; const val RESET = "Przywróć układ domyślny"
     const val DONE = "Gotowe"
     const val BAR_TITLE = "Górny pasek pulpitu"; const val BAR_LOOK = "Wygląd pigułek"; const val BAR_CLOCK = "Zegar i data"; const val BAR_ADD = "Dodaj / wybierz pigułki"
-    const val BAR_REMOVE = "Usuń z paska"; const val COVER = "Wygląd kafelka"; const val SHAPE = "Kształt kafelka"; const val CAL_AUTO = "Mecze obserwowanych w kalendarzu"
+    const val BAR_REMOVE = "Usuń z paska"; const val WIDGET_LOOK = "Styl widżetów"; const val BUTTON_LOOK = "Wygląd przycisków"; const val COVER = "Wygląd kafelka"; const val SHAPE = "Kształt kafelka"; const val CAL_AUTO = "Mecze obserwowanych w kalendarzu"
+    const val CAL_VIEW = "Widok kalendarza"; const val CAL_LOOK = "Wygląd dni"; const val CAL_INFO = "Szczegóły wydarzeń"; const val CAL_SHOW = "Pokazuj: "
     const val MOVE_UP = "Przesuń w górę"; const val MOVE_DOWN = "Przesuń w dół"
     const val MOVE_EARLIER = "Przesuń wcześniej"; const val MOVE_LATER = "Przesuń dalej"
     const val VISIBLE = "Widoczna na pulpicie"; const val TAB_VISIBLE = "Widoczna na pasku"
@@ -352,12 +353,29 @@ object StartEditMode {
             row("title", PlayerIcon.EDIT, HEADER_NAME, s.title.ifBlank { DEFAULT_NAME }) {
                 Dialogs.input(a, HEADER_NAME, s.title, hint = StartContent.titleOf(s.copy(title = "")), neutral = "Domyślna" to { StartLayout.setTitle(id, "") }) { StartLayout.setTitle(id, it) }
             }
-            if (s.type in StartLayout.CONFIGURABLE) row("source", PlayerIcon.TUNE, SOURCE, desc = StartContent.titleOf(s.copy(title = ""))) { StartCustomizeUi.configure(a, s) }
+            if (s.type in StartLayout.CONFIGURABLE && s.type != StartLayout.MACROS) row("source", PlayerIcon.TUNE, SOURCE, desc = StartContent.titleOf(s.copy(title = ""))) { StartCustomizeUi.configure(a, s) }
             if (s.type in StartLayout.TABBED) row("tabs", PlayerIcon.GRID, SEC_TABS, StartLayout.tabsOf(s).size.takeIf { it > 0 }?.toString() ?: NO,
                 desc = StartLayout.tabsOf(s).joinToString(" · ") { StartContent.tabLabel(s, it) }.ifBlank { "Kilka źródeł w jednej sekcji – przełączane pigułkami pod nagłówkiem" }) { go(Page.SecTabs(id)) }
             if (s.type == StartLayout.CALENDAR) toggle("calauto", PlayerIcon.SPORT, CAL_AUTO, runCatching { pl.iptv.tv.data.Prefs.startCalendarAuto }.getOrDefault(true),
                 desc = "Mecze obserwowanych lig i drużyn wpisywane automatycznie") { v ->
                 pl.iptv.tv.data.Prefs.startCalendarAuto = v; screen.content.reloadTypes(setOf(StartLayout.CALENDAR)); render()
+            }
+            if (s.type == StartLayout.CALENDAR) {
+                // (7.46) widok, wygląd dni, szczegóły wydarzeń i rodzaje wydarzeń – zmieniane w miejscu, kalendarz pod panelem przebudowuje się od razu
+                val views = pl.iptv.tv.data.StartCalendar.VIEWS
+                choice("calview", PlayerIcon.CHAPTERS, CAL_VIEW, views.map { it.second }, views.indexOfFirst { it.first == s.arg.ifBlank { pl.iptv.tv.data.StartCalendar.VIEW_WEEK } }.coerceAtLeast(0)) { v ->
+                    StartLayout.setArg(id, views[v].first) }
+                if (s.arg != pl.iptv.tv.data.StartCalendar.VIEW_AGENDA) {
+                    choice("callook", PlayerIcon.STYLE, CAL_LOOK, StartLayout.CAL_LOOKS, st.cal, desc = "Kształt rogów ustawia „$SHAPE”, wysokość dni – „$SIZE”") { v -> StartLayout.setStyle(id) { it.copy(cal = v) } }
+                    choice("calinfo", PlayerIcon.CC, CAL_INFO, StartLayout.CAL_INFO_LABELS, st.calInfo,
+                        desc = "Automatycznie: od rozmiaru „Duży” i w widoku trzech dni – tytuł z programu TV i kanał (dla meczów także stacja z transmisją)") { v -> StartLayout.setStyle(id) { it.copy(calInfo = v) } }
+                }
+                StartLayout.CAL_KINDS.forEachIndexed { i, (_, name) ->
+                    toggle("calk$i", PlayerIcon.EYE, CAL_SHOW + name, st.calHide and (1 shl i) == 0) { on ->
+                        StartLayout.setStyle(id) { it.copy(calHide = if (on) it.calHide and (1 shl i).inv() else it.calHide or (1 shl i)) }
+                        screen.content.reloadTypes(setOf(StartLayout.CALENDAR))
+                    }
+                }
             }
             if (StartLayout.hasOwnItems(s)) row("items", PlayerIcon.GRID, ITEMS, StartLayout.itemsOf(s).size.toString(), desc = "Kolejność, dodawanie i usuwanie pozycji") { go(Page.Items(id)) }
 
@@ -369,6 +387,10 @@ object StartEditMode {
             val order = StartLayout.SCALE_ORDER
             if (s.type != StartLayout.SC_TABLE) choice("scale", PlayerIcon.ASPECT, SIZE, order.map { StartLayout.SCALE_LABELS[it] }, order.indexOf(st.scale).coerceAtLeast(0),
                 desc = if (!block && (grid || fixed)) "W siatce rozmiar wynika z liczby kolumn" else "") { v -> style { it.copy(scale = order[v]) } }
+            if (s.type == StartLayout.WIDGETS) choice("wlook", PlayerIcon.STYLE, WIDGET_LOOK, StartLayout.WIDGET_LOOKS, st.widget,
+                desc = "Szkło, minimalistyczny, neon, gradient, kolor akcentu, obrys albo jasna kartka") { v -> style { it.copy(widget = v) } }
+            if (s.type == StartLayout.MACROS) choice("btnlook", PlayerIcon.STYLE, BUTTON_LOOK, StartLayout.BUTTON_LOOKS, st.btn,
+                desc = "Karty z opisem albo przyciski: okrągłe, pigułki, kwadratowe, kolorowe, neonowe") { v -> style { it.copy(btn = v) } }
             if (StartLayout.coverFor(s.type)) choice("cover", PlayerIcon.STYLE, COVER, StartLayout.COVER_LABELS, st.cover,
                 desc = "Logo kanału / ikona aplikacji albo skrótu na całej powierzchni") { v -> style { it.copy(cover = v) } }
             if (s.type != StartLayout.SC_TABLE) choice("shape", PlayerIcon.STYLE, SHAPE, StartLayout.SHAPE_LABELS, st.shape) { v -> style { it.copy(shape = v) } }
@@ -415,6 +437,8 @@ object StartEditMode {
 
         private fun itemLabel(s: Section, key: String): String = when {
             s.type == StartLayout.MIX -> s.names[key] ?: StartLayout.mixLabel(key) { id -> screen.appsNow.firstOrNull { it.id == id }?.label }
+            s.type == StartLayout.MACROS -> StartLayout.macroLabel(key) { k -> Repository.byKey(k)?.name }
+            s.type == StartLayout.WIDGETS -> StartLayout.widgetLabel(key)
             s.type == StartLayout.FAV || s.type == StartLayout.APP_GROUP -> screen.appsNow.firstOrNull { it.id == key }?.label ?: key.substringBefore('/')
             s.type in StartLayout.WITH_ITEMS -> StartLayout.sysLabel(key)
             else -> Repository.byKey(key)?.name ?: key
@@ -431,6 +455,15 @@ object StartEditMode {
                 s.type == StartLayout.FAV -> screen.addApps()
                 s.type == StartLayout.APP_GROUP -> screen.pickGroupApps(s)
                 s.type == StartLayout.MIX -> StartCustomizeUi.mixAdd(a, s.id)
+                s.type == StartLayout.MACROS -> StartCustomizeUi.macroPick(a, s.id)
+                s.type == StartLayout.WIDGETS -> {
+                    val before = StartLayout.itemsOf(s)
+                    val keys = StartLayout.WIDGET_ITEMS.map { it.first }
+                    Dialogs.multi(a, "Widżety", StartLayout.WIDGET_ITEMS.map { it.second }, BooleanArray(keys.size) { keys[it] in before }) { checked ->
+                        val on = keys.filterIndexed { i, _ -> checked[i] }
+                        if (on.isEmpty()) toast("Sekcja musi mieć co najmniej jeden element") else StartLayout.setItems(s.id, before.filter { it in on } + on.filter { it !in before })
+                    }
+                }
                 s.type in StartLayout.WITH_ITEMS -> {
                     val before = StartLayout.itemsOf(s)
                     val all = StartLayout.sysItems()
@@ -490,7 +523,7 @@ object StartEditMode {
                 Dialogs.input(a, StartScreen.TILE_RENAME, s.names[key].orEmpty(), hint = StartLayout.mixLabel(key), neutral = "Domyślna" to { StartLayout.setName(id, key, "") }) { StartLayout.setName(id, key, it) }
             }
             row("remove", PlayerIcon.TRASH, ITEM_REMOVE) {
-                if (s.type in StartLayout.WITH_ITEMS && s.type != StartLayout.APP_GROUP && s.type != StartLayout.MIX && StartLayout.itemsOf(s).size <= 1) toast("Sekcja musi mieć co najmniej jeden element")
+                if ((s.type in StartLayout.WITH_ITEMS || s.type == StartLayout.MACROS) && s.type != StartLayout.APP_GROUP && s.type != StartLayout.MIX && StartLayout.itemsOf(s).size <= 1) toast("Sekcja musi mieć co najmniej jeden element")
                 else StartLayout.removeItem(id, key)
             }
         }

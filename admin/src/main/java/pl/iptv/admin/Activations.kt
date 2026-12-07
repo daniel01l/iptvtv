@@ -60,7 +60,7 @@ object Activations {
             val text = String(Base64.decode(o.getString("content"), Base64.DEFAULT))
             val (payload, sig) = ActivationFormat.unwrap(text)
             return Remote(ActivationFormat.entries(payload), o.getString("sha"), ActivationFormat.timestamp(payload),
-                ActivationFormat.verify(payload, sig, publicKey))
+                ActivationFormat.verify(payload, sig, publicKey)).also { remember(it.entries) }
         }
     }
 
@@ -78,7 +78,7 @@ object Activations {
             // nowy stan z zapisu (bez ponownego pobierania – GitHub przez chwilę zwraca jeszcze starą wersję pliku,
             // przez co zmiana, np. „Dodaj do Moich urządzeń”, nie była widoczna od razu po potwierdzeniu)
             val sha = runCatching { JSONObject(r.body!!.string()).getJSONObject("content").getString("sha") }.getOrNull()
-            return Remote(entries, sha ?: prev.sha, ts, true)
+            return Remote(entries, sha ?: prev.sha, ts, true).also { remember(entries) }
         }
     }
 
@@ -87,6 +87,18 @@ object Activations {
         val cur = load()
         val m = cur.entries.toMutableMap(); change(m)
         return save(m, cur, message)
+    }
+
+    /** (2.5) Aktywacja / blokada jednej wersji kodu (pobierz → zmień → zapisz) – ekran Aktywacji i akcja „Aktywuj” z powiadomienia. */
+    fun setStatus(code: String, full: Boolean, status: String, note: String? = null): Remote {
+        require(hasKey) { "Brak klucza podpisu w aplikacji" }
+        require(token.isNotBlank()) { "Brak tokenu GitHub" }
+        return update((if (status == ActivationFormat.ACTIVE) "Aktywacja " else "Blokada ") + (if (full) "pełnej " else "testowej ") + code) { m ->
+            val old = m[code] ?: Entry("")
+            val n = note ?: old.note
+            m[code] = if (full) old.copy(full = status, note = n, changed = System.currentTimeMillis())
+                else old.copy(status = status, note = n, changed = System.currentTimeMillis())
+        }
     }
 
     private fun httpError(code: Int) = when (code) {
@@ -116,20 +128,24 @@ object Activations {
     /** Pobiera nowe zgłoszenia; zwraca ich liczbę. Poza wątkiem głównym. */
     fun pollCheckins(): Int {
         if (publicKey.isBlank()) return 0
-        val since = sp.getString("since", "").orEmpty().ifBlank { "24h" }
-        val url = "$relay/${ActivationFormat.checkinTopic(publicKey)}/json?poll=1&since=$since"
+        val topic = ActivationFormat.checkinTopic(publicKey)
+        // (2.5) pozycja osobno dla serwera i tematu (zmiana przekaźnika lub klucza – odczyt z ostatniej doby)
+        val sinceKey = "since|$relay|$topic"
+        val since = sp.getString(sinceKey, "").orEmpty().ifBlank { "24h" }
+        val url = "$relay/$topic/json?poll=1&since=$since"
         val body = Admin.http.newCall(Request.Builder().url(url).build()).execute().use { if (!it.isSuccessful) throw IOException("Przekaźnik: HTTP ${it.code}"); it.body!!.string() }
         val add = ArrayList<Seen>()
         for (line in body.lines()) {
             val m = runCatching { JSONObject(line) }.getOrNull() ?: continue
             if (m.optString("event") != "message") continue
-            sp.edit().putString("since", m.optString("id")).apply()
+            sp.edit().putString(sinceKey, m.optString("id")).apply()
             val j = runCatching { JSONObject(m.optString("message")) }.getOrNull() ?: continue
             val code = ActivationFormat.normalize(j.optString("code")); if (code.length != 9) continue
             add += Seen(code, j.optString("inst").take(16), j.optLong("ts").takeIf { it > 0 } ?: m.optLong("time") * 1000, j.optString("ver").take(20), j.optString("model").take(40),
                 if (j.optString("ed") == "full") "full" else "test", j.optString("dk").take(200))
         }
         if (add.isNotEmpty()) saveSeen(seen() + add)
+        lastAdded = add
         return add.size
     }
 
@@ -149,4 +165,51 @@ object Activations {
     }
 
     fun forget(code: String) = saveSeen(seen().filter { it.code != code })
+
+    /** (2.5) Zgłoszenia z ostatniego [pollCheckins] (powiadomienia). */
+    @Volatile var lastAdded: List<Seen> = emptyList(); private set
+
+    // ---------------- (2.5) stan listy w pamięci telefonu (powiadomienia w tle bez tokenu i sieci GitHub) ----------------
+
+    /** Zapamiętany stan wpisów: kod → (test, pełna). */
+    fun known(): Map<String, Pair<String, String>> = runCatching {
+        val o = JSONObject(sp.getString("known", "{}")!!)
+        o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { it.optString(0) to it.optString(1) } }
+    }.getOrDefault(emptyMap())
+
+    fun remember(entries: Map<String, Entry>) {
+        val o = JSONObject(); entries.forEach { (k, e) -> o.put(k, JSONArray().put(e.status).put(e.full)) }
+        sp.edit().putString("known", o.toString()).apply()
+    }
+
+    /** Czy wersja [edition] kodu jest już aktywna albo zablokowana (z ostatniej znanej listy) – wtedy bez powiadomienia „czeka”. */
+    fun decided(code: String, edition: String): Boolean {
+        val k = known()[code] ?: return false
+        return (if (edition == "full") k.second else k.first).isNotBlank()
+    }
+
+    // ---------------- (2.5) sortowanie urządzeń w Aktywacjach ----------------
+    const val ASORT_RECENT = 0; const val ASORT_NAME = 1; const val ASORT_CODE = 2; const val ASORT_STATUS = 3; const val ASORT_MINE = 4; const val ASORT_EDITION = 5
+    val ASORT_LABELS = listOf("Ostatnie zgłoszenie (najnowsze)", "Nazwa / notatka (A–Z)", "Kod urządzenia", "Stan (aktywne, potem zablokowane)",
+        "Moje urządzenia najpierw", "Wersja (pełna, potem test)")
+    var sortMode: Int get() = sp.getInt("sort", ASORT_RECENT).coerceIn(0, ASORT_LABELS.size - 1); set(v) = sp.edit().putInt("sort", v).apply()
+
+    /** Kolejność kodów listy wg [mode]; [label] – etykieta (notatka / model), [lastTs] – ostatnie zgłoszenie. Remis – kod. */
+    fun sortCodes(entries: Map<String, Entry>, mode: Int, label: (String) -> String, lastTs: (String) -> Long): List<String> {
+        fun rank(e: Entry) = when {
+            e.full == ActivationFormat.ACTIVE || e.status == ActivationFormat.ACTIVE -> 0
+            e.full == ActivationFormat.BLOCKED || e.status == ActivationFormat.BLOCKED -> 1
+            else -> 2
+        }
+        val byCode = compareBy<String> { it }
+        val c: Comparator<String> = when (mode) {
+            ASORT_NAME -> compareBy<String> { label(it).lowercase() }.then(byCode)
+            ASORT_CODE -> byCode
+            ASORT_STATUS -> compareBy<String> { rank(entries.getValue(it)) }.thenByDescending { lastTs(it) }.then(byCode)
+            ASORT_MINE -> compareBy<String> { entries.getValue(it).admin.isEmpty() }.thenBy { label(it).lowercase() }.then(byCode)
+            ASORT_EDITION -> compareBy<String> { if (entries.getValue(it).full == ActivationFormat.ACTIVE) 0 else 1 }.thenByDescending { lastTs(it) }.then(byCode)
+            else -> compareByDescending<String> { lastTs(it) }.then(byCode)
+        }
+        return entries.keys.sortedWith(c)
+    }
 }

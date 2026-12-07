@@ -138,6 +138,6 @@ class V739Test {
         assertTrue(R.ROW_FOR_YOU in s); assertTrue(R.ROW_SUBS in s); assertFalse(R.ROW_LOGIN in s)
         // kategoria „Dla Ciebie” z trzema podzakładkami – ostatnia w tablicy (klucze zapisanej kolejności paska bez zmian)
         val c = R.CATEGORIES.last()
-        assertEquals(R.CAT_FOR_YOU, c.id); assertEquals(listOf("Strona główna", "Subskrypcje", "Moje linki"), c.subs.map { it.title }); assertEquals(8, R.CATEGORIES.size)
+        assertEquals(R.CAT_FOR_YOU, c.id); assertEquals(listOf("Strona główna", "Subskrypcje", "Moje linki", "Spotify"), c.subs.map { it.title }); assertEquals(8, R.CATEGORIES.size)
     }
 }

@@ -51,6 +51,8 @@ class CastProxyService : Service() {
     }
 
     private var wifi: android.net.wifi.WifiManager.WifiLock? = null
+    /** (7.46) Procesor nie zasypia przy wygaszonym ekranie – proxy strumienia i sterowanie sesją działają przez całe przesyłanie. */
+    private var wake: android.os.PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -68,6 +70,10 @@ class CastProxyService : Service() {
             @Suppress("DEPRECATION")
             (applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
                 .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "cast").apply { setReferenceCounted(false); acquire() }
+        }.getOrNull()
+        if (wake == null) wake = runCatching {
+            (applicationContext.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "diptv:cast").apply { setReferenceCounted(false); @Suppress("WakelockTimeout") acquire() }
         }.getOrNull()
         if (CastHub.session == null && CastHub.pending == null) stopSelf()
         return START_NOT_STICKY
@@ -91,6 +97,7 @@ class CastProxyService : Service() {
 
     override fun onDestroy() {
         runCatching { wifi?.release() }; wifi = null
+        runCatching { wake?.release() }; wake = null
         super.onDestroy()
     }
 }

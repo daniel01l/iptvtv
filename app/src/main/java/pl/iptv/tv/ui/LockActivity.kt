@@ -233,7 +233,7 @@ Aplikacja jest wyłącznie odtwarzaczem i nie dostarcza żadnych treści – kor
             card.addView(t)
             box.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.dp(14) })
         }
-        val row = buttonRow(button("✔ Zgadzam się", true) { if (!Activation.consent) { Activation.consent = true; render(); check() } }, button("Wyjdź", false) { finishAffinity() })
+        val row = buttonRow(button("✔ Zgadzam się", true) { if (!Activation.consent) { Activation.consent = true; render(); check(); runCatching { pl.iptv.tv.update.Updater.firstRunCheck(this) } } }, button("Wyjdź", false) { finishAffinity() })
         box.addView(row)
         Ui.style(box)
         row.getChildAt(0).requestFocus()

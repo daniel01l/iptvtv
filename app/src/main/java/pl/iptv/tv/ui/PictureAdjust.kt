@@ -25,9 +25,16 @@ object PictureAdjust {
     const val BRIGHTNESS_MIN = -50; const val BRIGHTNESS_MAX = 50
     const val CONTRAST_MIN = 50; const val CONTRAST_MAX = 150
     const val SATURATION_MIN = 0; const val SATURATION_MAX = 200
+    /** (po 7.45) Temperatura barw użytkownika: − chłodniej (niebieskawo), + cieplej (żółtawo). */
+    const val WARMTH_MIN = -50; const val WARMTH_MAX = 50
+    const val WARMTH_LABEL = "Temperatura barw"
+    const val TITLE = "Obraz i kolory"
+    const val TV_NOTE = "Korekta kolorów działa od razu, bez przerwy w odtwarzaniu. Na telewizorze obraz z korektą jest wyświetlany bez HDR – „Resetuj” przywraca pełną jakość."
+    fun signed(v: Int) = (if (v > 0) "+" else "") + v
+    fun percent(v: Int) = "$v%"
 
     /** Ustawienia: [brightness] −50…50 (0 – bez zmian), [contrast] i [saturation] w % (100 – bez zmian). */
-    data class Values(val profile: Profile = Profile.STANDARD, val brightness: Int = 0, val contrast: Int = 100, val saturation: Int = 100) {
+    data class Values(val profile: Profile = Profile.STANDARD, val brightness: Int = 0, val contrast: Int = 100, val saturation: Int = 100, val warmth: Int = 0) {
         val isDefault get() = this == DEFAULT
     }
     val DEFAULT = Values()
@@ -36,12 +43,12 @@ object PictureAdjust {
     fun current(): Values = runCatching {
         Values(Profile.entries.getOrElse(Prefs.stremioPicProfile) { Profile.STANDARD },
             Prefs.stremioBrightness.coerceIn(BRIGHTNESS_MIN, BRIGHTNESS_MAX), Prefs.stremioContrast.coerceIn(CONTRAST_MIN, CONTRAST_MAX),
-            Prefs.stremioSaturation.coerceIn(SATURATION_MIN, SATURATION_MAX))
+            Prefs.stremioSaturation.coerceIn(SATURATION_MIN, SATURATION_MAX), Prefs.stremioWarmth.coerceIn(WARMTH_MIN, WARMTH_MAX))
     }.getOrDefault(DEFAULT)
 
     fun save(v: Values) {
         Prefs.stremioPicProfile = v.profile.ordinal; Prefs.stremioBrightness = v.brightness
-        Prefs.stremioContrast = v.contrast; Prefs.stremioSaturation = v.saturation
+        Prefs.stremioContrast = v.contrast; Prefs.stremioSaturation = v.saturation; Prefs.stremioWarmth = v.warmth
     }
 
     /** Macierz: nasycenie → kontrast (wokół środka szarości) → jasność i ciepło barw. */
@@ -50,7 +57,7 @@ object PictureAdjust {
         val sat = p.saturation * v.saturation / 100f
         val con = p.contrast * v.contrast / 100f
         val bri = (p.brightness + v.brightness / 100f * 0.5f) * 255f
-        val warm = p.warmth * 255f
+        val warm = (p.warmth + v.warmth / 100f * 0.22f) * 255f
         val m = ColorMatrix().apply { setSaturation(sat) }
         val t = 128f * (1f - con)
         m.postConcat(ColorMatrix(floatArrayOf(
@@ -66,6 +73,15 @@ object PictureAdjust {
         return m
     }
 
+    private var cachedFor: Values? = null
+    private var cachedPaint: Paint? = null
+    /** Pędzel z filtrem dla [v] – tworzony raz na zestaw wartości (przytrzymana strzałka na suwaku nie tworzy śmieci). */
+    fun paint(v: Values): Paint? {
+        if (v.isDefault) return null
+        if (cachedFor != v) { cachedPaint = Paint().apply { colorFilter = ColorMatrixColorFilter(matrix(v)) }; cachedFor = v }
+        return cachedPaint
+    }
+
     /** Ostatnio nałożone ustawienia (testy). */
     var applied: Values? = null; private set
 
@@ -75,7 +91,7 @@ object PictureAdjust {
      */
     fun apply(surface: View?, v: Values): Boolean {
         val tv = surface as? TextureView ?: return false
-        tv.setLayerPaint(if (v.isDefault) null else Paint().apply { colorFilter = ColorMatrixColorFilter(matrix(v)) })
+        tv.setLayerPaint(paint(v))
         applied = v
         return true
     }

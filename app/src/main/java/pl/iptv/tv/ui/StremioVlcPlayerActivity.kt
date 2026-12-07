@@ -232,6 +232,8 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     private var startedAt = 0L
     private var playIcon = ""
     private var dialog: android.app.Dialog? = null
+    /** (po 7.45) Okno błędu w stylu motywu (testy). */
+    var failureSheet: PlayerSheet? = null; private set
     private var nextVideo: pl.iptv.tv.data.StremioVideo? = null
 
     // napisy z wtyczek (rysowane tutaj – jak w Media3) i wbudowane (LibVLC)
@@ -294,7 +296,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putLong(EXTRA_POSITION, lastPos) }
     private val v2DialogHook: (androidx.appcompat.app.AlertDialog) -> Unit = { StremioV2Hud.decorate(it) }
     override fun onResume() { super.onResume(); ModernV2.forced = v2; if (v2) Ui.dialogHook = v2DialogHook }
-    override fun onPause() { super.onPause(); ModernV2.forced = null; if (Ui.dialogHook === v2DialogHook) Ui.dialogHook = null }
+    override fun onPause() { super.onPause(); PlayerSheet.closeAll(); ModernV2.forced = null; if (Ui.dialogHook === v2DialogHook) Ui.dialogHook = null }
 
     /** (7.45) Drugi wygląd odtwarzacza (Nowoczesny ↔ Nowoczesny v2) – ekran otwierany ponownie od bieżącej pozycji. */
     fun toggleLook() {
@@ -903,58 +905,95 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         d.setOnDismissListener { if (dialog === d) dialog = null; scheduleHide() }
     }
 
-    private fun optionsMenu() = menu("Opcje", buildList {
-        add("Ścieżka dźwięku" to { audioMenu() })
-        add("Napisy" to { subtitlesMenu() })
-        add(narrator.label() to { narrator.menu() })
-        add("Opóźnienie napisów: ${delayLabel()}" to { delayMenu() })
-        add("Styl napisów" to { styleMenu() })
-        add("Dopasowanie obrazu" to { pictureMenu() })
-        if (nextVideo != null) add("Następny odcinek" to { playNext() })
-        add(ModernV2.LOOK_VIDEO + ": " + ModernV2.lookName(Prefs.stremioPlayerLook) to { toggleLook() })
-        add("Odtwórz w Media3 (Cast, okno, inne odcinki)" to { openInMedia3() })
-    })
+    /** (po 7.45) Okna odtwarzacza w stylu motywu ([PlayerSheet]) – te same co w odtwarzaczu Media3. */
+    private fun sheet(title: String, icon: String, content: PlayerSheet.Builder.() -> Unit, focus: String? = null): PlayerSheet {
+        handler.removeCallbacks(hideBar); dialog?.dismiss()
+        return PlayerSheet(this, title, icon, content = content).show(focus)
+    }
+
+    private fun optionsMenu() { sheet("Opcje", PlayerIcon.SETTINGS, {
+        row("subs", "Napisy", PlayerIcon.CC) { subtitlesMenu() }
+        row("audio", "Ścieżka dźwięku", PlayerIcon.AUDIO) { audioMenu() }
+        row("narrator", narrator.label(), PlayerIcon.MIC) { narrator.menu() }
+        row("picture", "Dopasowanie obrazu", PlayerIcon.ASPECT, value = SCALES.getOrElse(scaleIndex) { "" }) { pictureMenu() }
+        row("sources", "Inne źródła", PlayerIcon.PLUG) { otherSources() }
+        if (nextVideo != null) row("next", "Następny odcinek", PlayerIcon.NEXT) { playNext() }
+        row("look", ModernV2.LOOK_VIDEO, PlayerIcon.STYLE, value = ModernV2.lookName(Prefs.stremioPlayerLook)) { toggleLook() }
+        row("media3", "Odtwórz w Media3 (Cast, okno, kolory obrazu)", PlayerIcon.TVSET) { openInMedia3() }
+    }) }
 
     private fun usDelayLabel(us: Long) = String.format(java.util.Locale.US, "%+.2f s", us / 1_000_000f)
 
     private fun audioMenu() {
         val p = mp ?: return
-        val cur = p.audioTrack
-        val items = ArrayList<Pair<String, () -> Unit>>()
-        p.audioTracks.orEmpty().filter { it.id >= 0 }.forEach { t -> items += ((if (t.id == cur) "✔ " else "") + (t.name ?: "Ścieżka ${t.id}")) to { mp?.setAudioTrack(t.id); Unit } }
-        if (items.isEmpty()) items += "Brak ścieżek dźwięku do wyboru" to {}
-        items += "Opóźnienie dźwięku: ${usDelayLabel(p.audioDelay)}  ·  + $DELAY_STEP ms" to { mp?.let { it.setAudioDelay(it.audioDelay + DELAY_STEP * 1000L) }; audioMenu() }
-        items += "Opóźnienie dźwięku  ·  − $DELAY_STEP ms" to { mp?.let { it.setAudioDelay(it.audioDelay - DELAY_STEP * 1000L) }; audioMenu() }
-        items += narrator.label() to { narrator.menu() }
-        menu("Ścieżka dźwięku", items)
+        sheet("Ścieżka dźwięku", PlayerIcon.AUDIO, {
+            val cur = p.audioTrack
+            val tracks = p.audioTracks.orEmpty().filter { it.id >= 0 }
+            tracks.forEach { t -> row("a${t.id}", t.name ?: "Ścieżka ${t.id}", PlayerIcon.AUDIO, selected = t.id == cur) { mp?.setAudioTrack(t.id) } }
+            if (tracks.isEmpty()) note("Brak ścieżek dźwięku do wyboru")
+            slider("adelay", "Opóźnienie dźwięku", PlayerIcon.DELAY, -5000, 5000, 50, (p.audioDelay / 1000L).toInt(), { usDelayLabel(it * 1000L) }) { ms -> mp?.setAudioDelay(ms * 1000L) }
+            row("narrator", narrator.label(), PlayerIcon.MIC) { narrator.menu() }
+        })
     }
 
-    private fun subtitlesMenu() {
-        val p = mp ?: return
-        val T = pl.iptv.tv.data.SubTranslate
+    private class SubEntry(val label: String, val selected: Boolean, val offer: Boolean = false, val action: () -> Unit)
+    private var subsExpanded = false
+
+    private fun subOff(): SubEntry {
+        val cur = if (externalSub != null || subsOff) -1 else (mp?.spuTrack ?: -1)
+        return SubEntry("Wyłączone", subsOff || (externalSub == null && cur < 0)) { langManual = true; subsOff = true; clearExternal(); mp?.setSpuTrack(-1) }
+    }
+
+    /** (po 7.45) Kolejność jak w Media3 ([pl.iptv.tv.data.StremioSubLayout]); tłumaczenie napisów wbudowanych otwiera film w Media3. */
+    private fun subLayout(): pl.iptv.tv.data.StremioSubLayout.Result<SubEntry> {
+        val L = pl.iptv.tv.data.StremioSubLayout; val T = pl.iptv.tv.data.SubTranslate
+        val p = mp ?: return pl.iptv.tv.data.StremioSubLayout.Result(emptyList(), emptyList())
         val cur = if (externalSub != null || subsOff) -1 else p.spuTrack
-        val items = ArrayList<Pair<String, () -> Unit>>()
-        items += ((if (subsOff || (externalSub == null && cur < 0)) "✔ " else "") + "Wyłączone") to { langManual = true; subsOff = true; clearExternal(); mp?.setSpuTrack(-1); Unit }
-        // (7.40) pod angielskimi napisami – tłumaczenie na polski (razem najwyżej MAX_OFFERS, wbudowane pierwsze). LibVLC nie udostępnia
-        // tekstu napisów wbudowanych, więc ich tłumaczenie otwiera ten sam film w odtwarzaczu Media3
-        var offers = 0
-        p.spuTracks.orEmpty().filter { it.id >= 0 }.forEach { t ->
-            items += ((if (t.id == cur) "✔ " else "") + "Wbudowane: " + (t.name ?: "ścieżka ${t.id}")) to { langManual = true; subsOff = false; clearExternal(); mp?.setSpuTrack(t.id); Unit }
-            if (Prefs.stremioSubTranslate && offers < T.MAX_OFFERS && StremioDecoders.isEnglish(null, t.name)) { offers++; items += T.OFFER_IN_MEDIA3 to { openInMedia3() } }
+        val embedded = p.spuTracks.orEmpty().filter { it.id >= 0 }
+        fun pol(name: String?) = StremioDecoders.isPolish(null, name)
+        fun eng(name: String?) = !pol(name) && StremioDecoders.isEnglish(null, name)
+        val addons = StremioSubSearch.rank(addonSubs, Prefs.stremioSubLang, reserved = T.MAX_OFFERS).filterNot { T.isTranslated(it) }
+        fun polish(s: StremioSubtitle) = StremioDecoders.isPolishSubtitle(s.lang)
+        fun english(s: StremioSubtitle) = !polish(s) && StremioDecoders.isEnglishSubtitle(s.lang)
+        val (embOffers, addonOffers) = if (Prefs.stremioSubTranslate) L.offers(embedded.count { eng(it.name) }, addons.count { english(it) }) else 0 to 0
+        val slots = ArrayList<pl.iptv.tv.data.StremioSubLayout.Slot<SubEntry>>()
+        var eo = 0
+        embedded.forEach { t ->
+            val offer = if (eng(t.name) && eo < embOffers) { eo++; SubEntry(T.OFFER_IN_MEDIA3, false, offer = true) { openInMedia3() } } else null
+            slots += pl.iptv.tv.data.StremioSubLayout.Slot(SubEntry("Wbudowane: " + (t.name ?: "ścieżka ${t.id}"), t.id == cur) { langManual = true; subsOff = false; clearExternal(); mp?.setSpuTrack(t.id) },
+                pol(t.name), eng(t.name), true, offer)
         }
-        val seen = HashMap<String, Int>()
-        StremioSubSearch.rank(addonSubs, Prefs.stremioSubLang, reserved = offers).forEach { s ->
-            if (T.isTranslated(s)) items += ((if (externalSub?.url == s.url) "✔ " else "") + T.OFFER_LABEL) to { langManual = true; selectExternal(s) }
-            else {
-                val k = s.lang.lowercase() + "|" + s.addon; val no = (seen[k] ?: 0) + 1; seen[k] = no
-                items += ((if (externalSub?.url == s.url) "✔ " else "") + "${StremioSubs.langName(s.lang)}${if (no > 1) " ($no)" else ""}  ·  ${s.addon}") to { langManual = true; selectExternal(s) }
+        val seen = HashMap<String, Int>(); var ao = 0
+        addons.forEach { s ->
+            val k = s.lang.lowercase() + "|" + s.addon; val no = (seen[k] ?: 0) + 1; seen[k] = no
+            val offer = if (english(s) && ao < addonOffers) { ao++; T.offer(s).let { o -> SubEntry(T.OFFER_LABEL, externalSub?.url == o.url, offer = true) { langManual = true; selectExternal(o) } } } else null
+            slots += pl.iptv.tv.data.StremioSubLayout.Slot(SubEntry("${StremioSubs.langName(s.lang)}${if (no > 1) " ($no)" else ""}  ·  ${s.addon}", externalSub?.url == s.url) { langManual = true; selectExternal(s) },
+                polish(s), english(s), false, offer)
+        }
+        return L.arrange(slots)
+    }
+
+    private fun subtitlesMenu(focus: String? = null) {
+        if (mp == null) return
+        if (focus == null) subsExpanded = subLayout().rest.any { it.selected }
+        val P = StremioPlayerActivity
+        sheet("Napisy", PlayerIcon.CC, {
+            val lay = subLayout()
+            lay.top.forEachIndexed { i, e -> row("t$i", e.label.trim(), if (e.offer) null else PlayerIcon.CC, selected = e.selected, indent = e.offer) { e.action() } }
+            val off = subOff()
+            row("off", off.label, PlayerIcon.CLOSE, selected = off.selected) { off.action() }
+            if (lay.rest.isNotEmpty()) {
+                row("rest", pl.iptv.tv.data.StremioSubLayout.REST_TITLE + " (${lay.rest.count { !it.offer }})", PlayerIcon.QUEUE, value = if (subsExpanded) "▲" else "▼", close = false) { subsExpanded = !subsExpanded }
+                if (subsExpanded) lay.rest.forEachIndexed { i, e -> row("r$i", e.label.trim(), selected = e.selected, indent = true) { e.action() } }
             }
-        }
-        if (items.size == 1) items += "Brak napisów (włącz wtyczkę napisów, np. OpenSubtitles)" to {}
-        items += StremioPlayerActivity.SUBS_SEARCH_AGAIN to { I18n.makeToast(this, "Szukanie napisów…", Toast.LENGTH_SHORT).show()
-            lifecycleScope.launch { runCatching { loadAddonSubs(fresh = true) }; if (!isFinishing && mp != null) subtitlesMenu() }; Unit }
-        items += narrator.label() to { narrator.menu() }
-        menu("Napisy", items)
+            row("delay", P.SUB_DELAY_TITLE, PlayerIcon.DELAY, value = delayLabel()) { delayMenu() }
+            row("style", P.SUB_STYLE_TITLE, PlayerIcon.STYLE) { styleMenu() }
+            row("search", P.SUBS_SEARCH_AGAIN.removePrefix("⟳ "), PlayerIcon.REFRESH) {
+                I18n.makeToast(this@StremioVlcPlayerActivity, "Szukanie napisów…", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch { runCatching { loadAddonSubs(fresh = true) }; if (!isFinishing && mp != null) subtitlesMenu() } }
+            row("narrator", narrator.label(), PlayerIcon.MIC) { narrator.menu() }
+            if (lay.top.isEmpty() && lay.rest.isEmpty()) note("Brak napisów (włącz wtyczkę napisów, np. OpenSubtitles)")
+        }, focus)
     }
 
     private fun clearExternal() { externalSub = null; lines = emptyList(); shownCue = null; subView.setCues(emptyList()) }
@@ -999,26 +1038,18 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     }
 
     private fun delayMenu() {
-        handler.removeCallbacks(hideBar)
-        dialog?.dismiss()
         val D = pl.iptv.tv.data.StremioSubDelay
-        val d = Dialogs.menuLive(this, "Opóźnienie napisów") {
-            buildList {
-                add("Teraz: ${delayLabel()}  (+ napisy później, − wcześniej)" to {})
-                if (externalSub != null && lines.isNotEmpty()) {
-                    add("⏱ " + D.SNAP_NEXT to { snapDelay(true) })
-                    add("⏱ " + D.SNAP_CURRENT to { snapDelay(false) })
-                }
-                for (s in D.STEPS) {
-                    val l = if (s >= 1000) "${s / 1000} s" else "$s ms"
-                    add("+ $l" to { changeDelay(s) }); add("− $l" to { changeDelay(-s) })
-                }
-                add("Wyzeruj" to { setDelay(0) })
-                add(D.SET_DEFAULT + " (teraz domyślne: ${D.label(Prefs.stremioSubDelay)})" to { D.setDefault(delayKey(), subDelayMs) })
+        sheet(StremioPlayerActivity.SUB_DELAY_TITLE, PlayerIcon.DELAY, {
+            slider("delay", "+ napisy później, − wcześniej", PlayerIcon.DELAY, -D.RANGE_MS, D.RANGE_MS, 50, subDelayMs, { D.label(it) }) { setDelay(it) }
+            if (externalSub != null && lines.isNotEmpty()) {
+                row("snap_next", D.SNAP_NEXT, PlayerIcon.FWD, close = false) { snapDelay(true) }
+                row("snap_cur", D.SNAP_CURRENT, PlayerIcon.PLAY, close = false) { snapDelay(false) }
             }
-        }
-        dialog = d
-        d.setOnDismissListener { if (dialog === d) dialog = null; scheduleHide() }
+            row("plus", "+ 1 s", close = false) { changeDelay(1000) }
+            row("minus", "− 1 s", close = false) { changeDelay(-1000) }
+            row("zero", "Wyzeruj", PlayerIcon.REFRESH, close = false) { setDelay(0) }
+            row("default", D.SET_DEFAULT, value = D.label(Prefs.stremioSubDelay), close = false) { D.setDefault(delayKey(), subDelayMs) }
+        })
     }
 
     private fun applySubStyle() {
@@ -1031,18 +1062,21 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
 
     private fun styleMenu() {
         val P = StremioPlayerActivity
-        menu("Styl napisów", listOf(
-            "Rozmiar: ${P.SUB_SIZES.getOrElse(Prefs.stremioSubSize) { P.SUB_SIZES[1] }.second}" to {
-                Dialogs.choiceLive(this, "Rozmiar napisów", P.SUB_SIZES.map { it.second }, Prefs.stremioSubSize) { Prefs.stremioSubSize = it; applySubStyle() }; Unit },
-            "Kolor: ${P.SUB_COLORS.getOrElse(Prefs.stremioSubColor) { P.SUB_COLORS[0] }.second}" to {
-                Dialogs.choiceLive(this, "Kolor napisów", P.SUB_COLORS.map { it.second }, Prefs.stremioSubColor) { Prefs.stremioSubColor = it; applySubStyle() }; Unit },
-            "Położenie: ${P.SUB_POSITIONS.getOrElse(Prefs.stremioSubPos) { P.SUB_POSITIONS[1] }.second}" to {
-                Dialogs.choiceLive(this, "Położenie napisów", P.SUB_POSITIONS.map { it.second }, Prefs.stremioSubPos) { Prefs.stremioSubPos = it; applySubStyle() }; Unit },
-            "Styl dotyczy napisów z wtyczek (wbudowane rysuje LibVLC)" to {},
-        ))
+        sheet(P.SUB_STYLE_TITLE, PlayerIcon.STYLE, {
+            header(P.SUB_SIZE)
+            P.SUB_SIZES.forEachIndexed { i, s -> row("size$i", s.second, selected = i == Prefs.stremioSubSize.coerceIn(P.SUB_SIZES.indices), close = false) { Prefs.stremioSubSize = i; applySubStyle() } }
+            header(P.SUB_COLOR)
+            P.SUB_COLORS.forEachIndexed { i, s -> row("color$i", s.second, selected = i == Prefs.stremioSubColor.coerceIn(P.SUB_COLORS.indices), close = false) { Prefs.stremioSubColor = i; applySubStyle() } }
+            header(P.SUB_POSITION)
+            P.SUB_POSITIONS.forEachIndexed { i, s -> row("pos$i", s.second, selected = i == Prefs.stremioSubPos.coerceIn(P.SUB_POSITIONS.indices), close = false) { Prefs.stremioSubPos = i; applySubStyle() } }
+            note("Styl dotyczy napisów z wtyczek (wbudowane rysuje LibVLC)")
+        })
     }
 
-    private fun pictureMenu() = menu("Dopasowanie obrazu", SCALES.mapIndexed { i, n -> ((if (i == scaleIndex) "✔ " else "") + n) to { scaleIndex = i; applyScale() } })
+    private fun pictureMenu() { sheet("Dopasowanie obrazu", PlayerIcon.ASPECT, {
+        SCALES.forEachIndexed { i, n -> row("scale$i", n, selected = i == scaleIndex, close = false) { scaleIndex = i; applyScale() } }
+        note("Kolory obrazu (jasność, kontrast, nasycenie) są dostępne w odtwarzaczu Media3 – „Opcje” → „Odtwórz w Media3”.")
+    }) }
 
     private fun applyScale() {
         val t = when (scaleIndex) {
@@ -1075,6 +1109,8 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
             if (audio.isNotEmpty()) polishAudioKnown = polishAudio
             if (plAudio != null && p.audioTrack != plAudio.id) p.setAudioTrack(plAudio.id)
             if (polishAudio) { if (!subsOff && externalSub == null) p.setSpuTrack(-1); return@runCatching }
+            // (po 7.45) bez polskiego dźwięku drugim wyborem jest angielski (napisy polskie – jak dotąd – niżej)
+            audio.firstOrNull { StremioDecoders.isEnglish(null, it.name) }?.let { if (p.audioTrack != it.id) p.setAudioTrack(it.id) }
             val plSpu = p.spuTracks.orEmpty().filter { it.id >= 0 }.firstOrNull { StremioDecoders.isPolish(null, it.name) }
             if (plSpu != null) { if (p.spuTrack != plSpu.id) p.setSpuTrack(plSpu.id) }
             else addonSubs.firstOrNull { StremioDecoders.isPolishSubtitle(it.lang) }?.let { selectExternal(it, quiet = true) }
@@ -1153,11 +1189,12 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed) return
         loading.visibility = View.GONE
         dialog?.dismiss()
-        dialog = Ui.dialog(this).setTitle("Nie udało się odtworzyć").setMessage("$msg.\nMożesz odtworzyć to źródło odtwarzaczem Media3 albo wybrać inne źródło.")
-            .setPositiveButton("Odtwórz w Media3") { _, _ -> failed = false; openInMedia3() }
-            .setNegativeButton("Wybierz inne źródło") { _, _ -> finish() }
-            .setOnCancelListener { finish() }
-            .show()
+        handler.removeCallbacks(hideBar)
+        failureSheet = PlayerSheet(this, "Nie udało się odtworzyć", PlayerIcon.CLOSE) {
+            message("$msg.\nMożesz odtworzyć to źródło odtwarzaczem Media3 albo wybrać inne źródło.")
+            row("media3", "Odtwórz w Media3", PlayerIcon.TVSET) { failed = false; openInMedia3() }
+            row("other", StremioPlayerActivity.FAIL_OTHER, PlayerIcon.PLUG) { finish() }
+        }.also { it.onCancel = { finish() }; it.sticky = true }.show()
     }
 
     private fun positionOf(p: org.videolan.libvlc.MediaPlayer): Long = if (seeking()) lastPos else runCatching { p.time }.getOrDefault(-1).takeIf { it > 0 } ?: lastPos
@@ -1182,5 +1219,5 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
         mp?.let { p -> lastPos = positionOf(p); saveProgress(push = true); startAtMs = lastPos; releasePlayer() }
     }
 
-    override fun onDestroy() { dialog?.dismiss(); releasePlayer(); narrator.release(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
+    override fun onDestroy() { ModernV2.forced = null; dialog?.dismiss(); releasePlayer(); narrator.release(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
 }

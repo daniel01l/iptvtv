@@ -152,6 +152,8 @@ object LauncherOverride {
         recent.addLast(t); while (recent.isNotEmpty() && t - recent.first() > STORM_MS) recent.removeFirst()
         if (recent.size >= STORM_COUNT) { recent.clear(); pausedUntil = t + STORM_PAUSE_MS; return false }
         lastAt = t
+        // (po 7.45) HOME, gdy Start jest już na ekranie – ekran akcji startowej (Ustawienia → Pilot)
+        if (runCatching { HomeAgain.handle() }.getOrDefault(false)) { redirects++; return true }
         val i = intentFor(c)
         return runCatching { launcher?.invoke(c, i) ?: c.startActivity(i) }.isSuccess.also { if (it) redirects++ }
     }
@@ -163,7 +165,9 @@ object LauncherOverride {
     fun intentFor(c: Context): Intent {
         runCatching { X25Theme.refreshLauncher(c) }
         val fresh = runCatching { HomeActivity.firstSinceBoot(c) }.getOrDefault(false)
-        val first = fresh && !MainActivity.alive && BootReceiver.realBoot()
+        val woke = !fresh && runCatching { pl.iptv.tv.WakeStart.take(c) }.getOrDefault(false)
+        if (woke) MainActivity.rearmStart()
+        val first = (fresh && !MainActivity.alive && BootReceiver.realBoot()) || woke
         if (!first && runCatching { X25Theme.dashboardOn }.getOrDefault(false)) return X25Theme.dashboardIntent(c).addFlags(FLAGS)
         return Intent(c, MainActivity::class.java).addFlags(FLAGS)
             .putExtra(MainActivity.EXTRA_SKIP_START, !first).putExtra(MainActivity.EXTRA_FROM_BOOT, first)

@@ -40,6 +40,9 @@ class StartLogoView(c: Context, val variant: Variant = current()) : View(c) {
         /** Okres pulsu znaku / poświaty. */
         const val PULSE_MS = 1800L
         const val ARC_SWEEP = 96f
+        /** Tło ikony aplikacji (`ic_launcher_full`) i promień rogów względem boku. */
+        const val ICON_COLOR = 0xFF2F80ED.toInt()
+        const val ICON_RADIUS = 0.2f
         fun current(): Variant = if (ModernV2.active) Variant.V2 else Variant.V1
         /** Animacja włączona (Robolectric – wył.: nieskończona animacja blokuje opróżnianie kolejki w testach). */
         var animateForTest: Boolean? = null
@@ -56,6 +59,9 @@ class StartLogoView(c: Context, val variant: Variant = current()) : View(c) {
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tile = RectF(); private val ring = RectF()
     private val tri = Path()
+    private val icon = runCatching { androidx.core.content.ContextCompat.getDrawable(c, pl.iptv.tv.R.drawable.ic_launcher_fg)?.mutate() }.getOrNull()
+    /** Czy znak rysowany jest ikoną aplikacji (testy). */
+    val usesAppIcon: Boolean get() = icon != null
     private val sweepMatrix = Matrix()
     private var sweep: SweepGradient? = null
     private var tileRadius = 0f
@@ -82,15 +88,15 @@ class StartLogoView(c: Context, val variant: Variant = current()) : View(c) {
         ring.set(cx - s * 0.44f, cy - s * 0.44f, cx + s * 0.44f, cy + s * 0.44f)
         val t = s * (if (variant == Variant.V2) 0.27f else 0.29f)
         tile.set(cx - t, cy - t, cx + t, cy + t)
-        tileRadius = if (variant == Variant.V2) tile.width() * 0.27f else tile.width() / 2f
-        tri.reset()
-        tri.moveTo(tile.left + tile.width() * 0.39f, tile.top + tile.height() * 0.28f)
-        tri.lineTo(tile.left + tile.width() * 0.39f, tile.top + tile.height() * 0.72f)
-        tri.lineTo(tile.left + tile.width() * 0.75f, tile.top + tile.height() * 0.5f)
-        tri.close()
+        // (po 7.45) znak = ikona aplikacji (niebieski zaokrąglony kwadrat z literą „D” i trójkątem odtwarzania) – w obu motywach
+        tileRadius = tile.width() * ICON_RADIUS
+        tri.reset(); tri.addRoundRect(tile, tileRadius, tileRadius, Path.Direction.CW)
+        // pierwszy plan ikony adaptacyjnej: widoczne środkowe 72 / 108 – rysowany powiększony i przycięty do kafelka
+        val grow = tile.width() * (108f / 72f - 1f) / 2f
+        icon?.setBounds((tile.left - grow).toInt(), (tile.top - grow).toInt(), (tile.right + grow).toInt(), (tile.bottom + grow).toInt())
         track.strokeWidth = stroke; arc.strokeWidth = stroke
         if (variant == Variant.V2) {
-            fill.shader = LinearGradient(tile.left, tile.top, tile.right, tile.bottom, ObsidianGlass.FOCUS, ObsidianGlass.WAVE_VIOLET, Shader.TileMode.CLAMP)
+            fill.color = ICON_COLOR
             edge.strokeWidth = maxOf(1f, s * 0.012f); edge.color = ObsidianGlass.withAlpha(Color.WHITE, 0x40)
             track.color = ObsidianGlass.withAlpha(Color.WHITE, 0x1A)
             // łuk: przezroczysty ogon → #38BDF8 na czole (gradient obracany macierzą razem z łukiem)
@@ -100,7 +106,7 @@ class StartLogoView(c: Context, val variant: Variant = current()) : View(c) {
             glow.shader = RadialGradient(cx, cy, s * 0.5f, intArrayOf(ObsidianGlass.withAlpha(ObsidianGlass.FOCUS, 0x66), ObsidianGlass.withAlpha(ObsidianGlass.WAVE_VIOLET, 0x22), 0),
                 floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP)
         } else {
-            fill.color = accent
+            fill.color = ICON_COLOR
             track.color = ObsidianGlass.withAlpha(Ui.text2, 0x33)
             arc.color = accent
         }
@@ -121,7 +127,7 @@ class StartLogoView(c: Context, val variant: Variant = current()) : View(c) {
         c.save(); c.scale(scale, scale, cx, cy)
         c.drawRoundRect(tile, tileRadius, tileRadius, fill)
         if (variant == Variant.V2) c.drawRoundRect(tile, tileRadius, tileRadius, edge)
-        c.drawPath(tri, ink)
+        icon?.let { d -> c.save(); c.clipPath(tri); d.draw(c); c.restore() }
         c.restore()
     }
 

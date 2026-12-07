@@ -207,6 +207,7 @@ class ModernHomeActivity : BaseActivity() {
     private var epgEpoch by mutableStateOf(0)
     /** Najbliższy koniec / początek programu na pokazanych kafelkach kanałów (ms). */
     private var nextEpgChange = Long.MAX_VALUE
+    private var epgSeen = Repository.epgVersion.value
     private var feature by mutableStateOf<Feature?>(null)
     private var options by mutableStateOf(false)
     /** (Po 7.40) Panel „Profil i opcje”: okno wyboru zdjęcia profilu, bieżące zdjęcie, element pod kursorem (powrót z ustawień systemu). */
@@ -236,6 +237,7 @@ class ModernHomeActivity : BaseActivity() {
     // ---- dostęp dla testów ----
     val focusedKey get() = lastFocus
     val sectionNow get() = section
+    internal fun sectionForTest(i: Int) { section = i }
     val shelfIds get() = shelves().map { it.id }
     fun tileKeys(shelf: String) = shelves().firstOrNull { it.id == shelf }?.tiles?.map { it.key } ?: emptyList()
     val featureTitle get() = feature?.title
@@ -313,7 +315,7 @@ class ModernHomeActivity : BaseActivity() {
 
     /** (7.28+) Pulpit widoczny – automatyczna zmiana slajdów hero tylko wtedy. */
     private var screenStarted by androidx.compose.runtime.mutableStateOf(false)
-    override fun onStart() { super.onStart(); screenStarted = true; startScreen.onStart() }
+    override fun onStart() { super.onStart(); screenStarted = true; HomeAgain.shown(this); startScreen.onStart() }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -328,6 +330,7 @@ class ModernHomeActivity : BaseActivity() {
      */
     override fun onStop() {
         screenStarted = false
+        HomeAgain.hidden(this)
         startScreen.onStop()
         v2Job?.cancel(); v2Job = null
         super.onStop()
@@ -337,6 +340,10 @@ class ModernHomeActivity : BaseActivity() {
         val now = System.currentTimeMillis()
         clock = Fmt.time(now)
         if (now >= nextEpgChange) { nextEpgChange = Long.MAX_VALUE; epgEpoch++ }
+        // (po 7.45) program TV wczytany / zmieniony po narysowaniu pulpitu albo zegar ustawiony po rozruchu – sekcje od nowa
+        val ev = Repository.epgVersion.value
+        if (ev != epgSeen) { epgSeen = ev; nextEpgChange = Long.MAX_VALUE; epgEpoch++; if (loaded) refresh(force = true) }
+        EpgAuto.check()
         if (loaded && Repository.version != repoVersion) refresh()
     }
 
@@ -1483,7 +1490,7 @@ class ModernHomeActivity : BaseActivity() {
     /** „Kanały TV”: ostatnio oglądane + ulubione (bez powtórzeń), bez historii – pierwsze kanały listy. */
     private fun v2Channels(): List<Channel> = (recent + favs).distinctBy { it.key }.ifEmpty { all }.take(16)
 
-    private fun openEditor() {
+    internal fun openEditor() {
         if (Repository.allChannels.isEmpty()) { I18n.makeToast(this, "Najpierw dodaj listę kanałów", android.widget.Toast.LENGTH_SHORT).show(); return }
         val go = { startActivity(Intent(this, EditorActivity::class.java)) }
         if (Prefs.parentalSettings) ParentalUi.require(this) { go() } else go()

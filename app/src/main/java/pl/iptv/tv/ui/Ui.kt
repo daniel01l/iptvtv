@@ -281,6 +281,8 @@ object Ui {
     /** [restoring] – dawniej powrót z motywu X25 / PS5 (usunięte w 7.27); parametr zostaje dla zgodności wywołań. */
     fun applyPreset(id: String, restoring: Boolean = false) {
         themeEpoch++
+        // (Po 7.45) zmiana motywu kończy nadpisanie wyglądu ekranu odtwarzacza (odtwarzacz ustawia je ponownie w onResume)
+        ModernV2.forced = null
         if (testPreset?.id != id) testPreset = null
         // (7.7) własne zmiany bieżącego motywu zapisane, zanim nowy motyw je wyzeruje ("Własny – <motyw>" w Ustawieniach)
         if (id != Prefs.theme) runCatching { CustomThemes.autoSave() }

@@ -103,6 +103,16 @@
 
 Kanał trafia do „ostatnio oglądanych” po co najmniej 1 minucie odtwarzania.
 
+**v7.46** (7.12.2026, Admin 2.5):
+- Pulpit Start: sekcja „Widżety” (zegar cyfrowy i analogowy, kartka z datą, pogoda, teraz gra w STube, teraz w TV, stan urządzenia – pierścienie RAM i pamięci, sieć, najbliższe wydarzenie) w 7 stylach (szkło, minimalistyczny, neon, gradient, kolor akcentu, obrys, jasna kartka); „Szybkie akcje” jako przyciski (okrągłe, pigułki, kwadratowe, kolorowe, neonowe) z nowymi akcjami (szukaj wszędzie, przypomnienia, nagrania, edytor listy, VOD, losowy kanał, zwolnij RAM, uśpij, Wi-Fi, Bluetooth, aktualizacje, edytuj pulpit) – lista akcji edytowalna; sekcje „Dziś wieczorem w TV”, „Filmy w TV”, „Nagrania”; kalendarz – widoki 3 dni i 4 tygodnie, wygląd dni (kafelki, kółka, obrys, kartka), godzina, tytuł i kanał transmisji. Lżejszy pulpit na słabszych urządzeniach (mniejsze obrazy aplikacji, zegary bez sekund, bez poświat; zegary nie pracują pod Live TV).
+- Pilot: HOME na sekcji Start otwiera ekran akcji startowej (opcja w Ustawienia → Pilot); po wybudzeniu urządzenia w trybie launchera – akcja startowa zamiast ostatniego ekranu. Program TV po starcie systemu odświeżany sam (także przy zegarze cofniętym do chwili wyłączenia).
+- Aktualizacja: sprawdzenie zaraz po ekranie zgody, krok 4 „Co nowego” po instalacji; logo startowe = ikona aplikacji.
+- Cast: przesyłanie nie rozłącza się samo przy chwilowej utracie sieci ani przy końcu strumienia na żywo – ponowne połączenie z tym samym kanałem / filmem.
+- Stremio: okna odtwarzacza w stylu motywu, kolory obrazu (jasność, kontrast, nasycenie, temperatura) także na TV, nowy układ napisów (polskie, angielskie z tłumaczeniem AI, pozostałe zwinięte), Lektor AI (PL), „Inne źródła”, angielski dźwięk jako drugi wybór.
+- STube: wygaszacz „Kominek – ogień” i „Ziemia z kosmosu”. Android Auto: tekst piosenki zsynchronizowany jak na telefonie, kolejka z tytułami i okładkami, korektor (presety, przyciski, widmo i krzywa na okładce).
+- Narzędzia urządzenia (ADB): zgoda debugowania pytana raz, okna wracają po czynności, kropki bezpieczeństwa aplikacji systemowych, diagnostyka (RAM, CPU, temperatura, sieć, raport), ekran / strefa czasowa / tryb obrazu / klawiatura / ekran główny, pilot, ekrany ustawień systemu.
+- Admin 2.5: zdalne sterowanie urządzeniami (kanały, pulpit Start, ustawienia, diagnostyka kanału), powiadomienia o nowym urządzeniu do aktywacji z akcją „Aktywuj”, sortowanie listy.
+
 **v7.45** (3.12.2026):
 - Płynność pulpitu: profil kompilacji obejmuje teraz cały kod aplikacji (pulpit Start i zakładki działały jako kod interpretowany – szarpane przewijanie), rzędy pulpitu przygotowywane z wyprzedzeniem; „Narzędzia urządzenia (ADB)” → Optymalizacja → „Przyspiesz interfejs D-iptv Player (kompilacja aplikacji)” – pełna płynność od razu po aktualizacji.
 - STube: w opcjach odtwarzania „Wygaszacz po bezczynności” (Nigdy, 1, 3, 5, 10, 25 min); „Wygląd trybu muzycznego” (Nowoczesny ↔ Nowoczesny v2 – tylko tryb muzyczny) i „Wygląd odtwarzacza” w „Opcjach wideo” (tylko odtwarzacz teledysku / filmu).

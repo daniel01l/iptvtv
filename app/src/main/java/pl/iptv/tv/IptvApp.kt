@@ -134,6 +134,8 @@ class IptvApp : Application(), coil.ImageLoaderFactory {
         S.safe("youtubeTokens") { pl.iptv.tv.data.YouTubeTokens.init(this) }
         S.safe("youtubeSession") { pl.iptv.tv.data.YtSession.init(this) }
         S.safe("youtubeLounge") { pl.iptv.tv.ui.YtLoungeHost.init(this) }
+        S.safe("epgAuto") { pl.iptv.tv.ui.EpgAuto.init(this) }   // (po 7.45) program TV: zmiana zegara po rozruchu, ponawianie pobierania
+        S.safe("wakeStart") { WakeStart.init(this) }   // (po 7.45) akcja startowa po wybudzeniu z uśpienia
         S.safe("spotifyAccount") { pl.iptv.tv.data.SpotifyAccount.init(this) }
         S.safe("subTranslate") { pl.iptv.tv.data.SubTranslate.init(this) }
         S.safe("stubeHistory") { pl.iptv.tv.data.StubeHistory.init(this) }
@@ -184,6 +186,7 @@ class IptvApp : Application(), coil.ImageLoaderFactory {
             override fun onActivityResumed(a: Activity) { pl.iptv.tv.ui.OrientationPolicy.apply(a); pl.iptv.tv.ui.I18n.attach(a.window); pl.iptv.tv.ui.AutoFrameRate.keep(a)
                 runCatching { pl.iptv.tv.ui.CastHub.onActivityResumed(a) }
                 top = java.lang.ref.WeakReference(a)
+                runCatching { WakeStart.onResumed(a) }
                 runCatching { pl.iptv.tv.update.Updater.onForeground(a) } }   // (7.28) pilot Cast na każdym ekranie w trakcie sesji
             override fun onActivityPaused(a: Activity) {}
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}

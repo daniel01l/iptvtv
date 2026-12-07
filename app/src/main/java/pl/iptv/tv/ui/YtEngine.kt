@@ -350,6 +350,17 @@ object YtEngine {
         }
     }
 
+    /** (Po 7.45) Długość fragmentów SponsorBlock pominiętych przed [posMs] (ta sama reguła na telefonie i w aucie). */
+    fun skippedBefore(posMs: Long, segs: List<SbSegment> = segments): Long {
+        var covered = 0L; var sum = 0L
+        for (s in segs.sortedBy { it.startMs }) {
+            val a = maxOf(s.startMs, covered); val b = minOf(s.endMs, posMs)
+            if (b > a) sum += b - a
+            covered = maxOf(covered, s.endMs)
+        }
+        return sum
+    }
+
     /** Następna propozycja (bez składanek, bez ostatnio odtworzonych, wykonawcy przeplatani) – autoodtwarzanie. */
     fun nextSuggestion(cur: String?): YtVideo? {
         val p = playable ?: return null

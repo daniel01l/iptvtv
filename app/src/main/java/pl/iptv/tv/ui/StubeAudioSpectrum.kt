@@ -41,6 +41,8 @@ object StubeAudioSpectrumAnalyzer {
 
     /** Wygaszacz na ekranie – procesor zapisuje próbki do pierścienia. */
     @Volatile var active = false
+    /** (Po 7.45) Wizualizacja korektora na ekranie Android Auto – próbki kopiowane także bez wygaszacza. */
+    @Volatile var autoActive = false
 
     private val ring = FloatArray(FFT_SIZE)
     @Volatile private var ringPos = 0
@@ -211,7 +213,7 @@ class StubeSpectrumProcessor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         // pusty bufor (wspólny EMPTY_BUFFER potoku – ten sam obiekt, który zwraca replaceOutputBuffer(0)) – nic do zrobienia
         if (!inputBuffer.hasRemaining()) return
-        if (StubeAudioSpectrumAnalyzer.active && channels > 0 && bytesPerFrame > 0) {
+        if ((StubeAudioSpectrumAnalyzer.active || StubeAudioSpectrumAnalyzer.autoActive) && channels > 0 && bytesPerFrame > 0) {
             val a = StubeAudioSpectrumAnalyzer
             var p = inputBuffer.position(); val end = inputBuffer.limit() - bytesPerFrame
             val inv = 1f / channels

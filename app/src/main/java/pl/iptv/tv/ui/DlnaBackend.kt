@@ -179,9 +179,13 @@ class DlnaBackend : CastHub.Backend {
             val state = tag(av("GetTransportInfo"), "CurrentTransportState").orEmpty()
             paused = state == "PAUSED_PLAYBACK"
             if (state == "PLAYING") sawPlaying = true
-            if (state == "STOPPED" && sawPlaying && gen == generation) {
+            if ((state == "STOPPED" || state == "NO_MEDIA_PRESENT") && sawPlaying && gen == generation) {
                 val near = lastDur > 0 && lastPos >= lastDur - 5_000
-                generation++; cb?.invoke(CastHub.Result.Ended(lastPos, finished = near)); return
+                // (7.46) film zatrzymany na TV bez przerwy w strumieniu = świadome zatrzymanie; strumień na żywo nie kończy się sam,
+                // a zatrzymanie tuż po przerwie w źródle (proxy) to awaria – CastHub wczytuje materiał ponownie
+                val live = lastMedia?.live == true
+                val manual = !near && !live && !CastProxy.brokeRecently()
+                generation++; cb?.invoke(CastHub.Result.Ended(lastPos, finished = near, byReceiver = manual)); return
             }
         }
         io.schedule({ poll(gen) }, POLL_MS, TimeUnit.MILLISECONDS)

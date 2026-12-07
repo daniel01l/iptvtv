@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -67,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -205,7 +208,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
 
     /** Pogoda (pigułka paska / kafelek): z pamięci [pl.iptv.tv.data.Weather] (pobieranie najwyżej co 30 min), tylko gdy jest pokazywana. */
     private suspend fun refreshWeather() {
-        val shown = StartLayout.BAR_WEATHER in StartLayout.bar() || StartLayout.visible().any { StartLayout.SYS_WEATHER in it.items }
+        val shown = StartLayout.BAR_WEATHER in StartLayout.bar() || StartLayout.visible().any { StartLayout.SYS_WEATHER in it.items || (it.type == StartLayout.WIDGETS && StartLayout.W_WEATHER in StartLayout.itemsOf(it)) }
         if (!shown) return
         val w = runCatching { pl.iptv.tv.data.Weather.refresh() }.getOrNull()?.takeIf { it.isNotBlank() } ?: runCatching { Prefs.weatherText }.getOrDefault("")
         if (w != weather) weather = w
@@ -214,7 +217,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
     private fun openSettingsTab(n: Int) = a.startActivity(SettingsActivity.intentFrom(a).putExtra("tab", n))
 
     /** „Sprawdź aktualizacje”: ekran postępu aktualizacji (sprawdzenie, pobranie, instalacja). */
-    private fun checkUpdate() {
+    internal fun checkUpdate() {
         if (!runCatching { pl.iptv.tv.update.Updater.begin(a, pl.iptv.tv.update.Updater.Source.Url) }.getOrDefault(false)) toast("Nie można teraz sprawdzić aktualizacji")
     }
 
@@ -275,7 +278,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
 
     private fun toast(t: String) = X25Actions.toast(a, t)
 
-    private fun boost() {
+    internal fun boost() {
         if (boosting) return
         boosting = true
         a.lifecycleScope.launch {
@@ -628,6 +631,14 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                     if (s.style.layout == StartLayout.LAYOUT_CAROUSEL) { if (shown.isNotEmpty()) entries += Entry(s.id + "/car", "appsCar", s.id) { AppsCarousel(s, shown, start, lk) } }
                     else shown.chunked(cols).forEachIndexed { i, row -> entries += Entry(s.id + "/row" + i, "appsRow", s.id) { AppsGridRow(s, row, cols, start, lk) } }
                 }
+                StartLayout.WIDGETS -> {
+                    // (Po 7.45) widżety: większe karty z treścią na żywo w stylu sekcji
+                    if (!lk.grid) entries += Entry(s.id, "widgets", s.id) { WidgetsRow(s, start, lk) }
+                    else {
+                        entries += Entry(s.id, "head", s.id) { Header(s, start) }
+                        lk.cut(StartLayout.itemsOf(s)).chunked(lk.cols).forEachIndexed { i, row -> entries += Entry(s.id + "/g" + i, "wRow", s.id) { WidgetsGridRow(s, row, lk, start) } }
+                    }
+                }
                 StartLayout.SYSTEM, StartLayout.SHORTCUTS -> {
                     if (!lk.grid) entries += Entry(s.id, "system", s.id) { SystemRow(s, start, lk) }
                     else {
@@ -658,6 +669,16 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                         entries += Entry(s.id, "calHead", s.id) { CalHead(s, start, block, today) }
                         days.chunked(7).forEachIndexed { i, week ->
                             entries += Entry(s.id + "/c" + i, "calRow", s.id) { CalWeek(s, block, week, byDay, today, start, lk) }
+                        }
+                    }
+                    else if (s.type == StartLayout.MACROS && s.style.btn != StartLayout.BTN_CARDS) {
+                        // (Po 7.45) szybkie akcje jako przyciski (okrągłe, pigułki, kwadratowe, kolorowe, neonowe)
+                        if (!lk.grid) entries += Entry(s.id, "buttons", s.id) { ButtonsRow(s, row, start, lk) }
+                        else {
+                            entries += Entry(s.id, "head", s.id) { Header(s, start) }
+                            lk.cut(row.items.filterIsInstance<StartContent.TileItem>().map { it.tile }.distinctBy { it.key }).chunked(lk.cols).forEachIndexed { i, cells ->
+                                entries += Entry(s.id + "/g" + i, "btnRow", s.id) { ButtonsGridRow(s, cells, i * lk.cols, lk, start) }
+                            }
                         }
                     }
                     else if (!lk.grid) entries += Entry(s.id, "content", s.id) { ContentRow(s, row, start, lk) }
@@ -1089,6 +1110,439 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         }
     }
 
+    // ---------------- (Po 7.45) widżety i przyciski szybkich akcji ----------------
+
+    /** Zegar widżetów: sekunda (stan tylko w widżetach, które go czytają – reszta pulpitu nie jest przebudowywana). */
+    @Composable
+    private fun nowTicker(stepMs: Long = 1_000L): Long {
+        // (Po 7.45) tylko gdy pulpit jest na ekranie (pod Live TV / odtwarzaczem zegar nie budzi wątku co sekundę)
+        @Suppress("DEPRECATION") val life = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+        val t = androidx.compose.runtime.produceState(System.currentTimeMillis(), stepMs, life) {
+            life.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                while (true) { value = System.currentTimeMillis(); delay(stepMs - System.currentTimeMillis() % stepMs + 5) }
+            }
+        }
+        return t.value
+    }
+
+    /** Kolory treści widżetu w stylu [look] (jasna kartka – ciemny tekst). */
+    private class WInk(val text: Color, val sub: Color, val accent: Color)
+
+    @Composable
+    private fun wInk(look: Int, focused: Boolean): WInk {
+        val c = LocalModern.current
+        return when (look) {
+            StartLayout.WL_PAPER -> WInk(Color(0xFF0F172A), Color(0xFF475569), if (focused) Color(0xFF1D4ED8) else Color(0xFF2563EB))
+            StartLayout.WL_ACCENT, StartLayout.WL_GRADIENT -> WInk(Color.White, Color.White.copy(alpha = 0.78f), Color.White)
+            StartLayout.WL_NEON -> WInk(Color.White, c.text2, if (isV2) Color(0xFF38BDF8) else c.accent)
+            else -> WInk(c.text, c.text2, if (isV2) Color(0xFF38BDF8) else c.accent)
+        }
+    }
+
+    /** Tło widżetu w stylu [look]: szkło, sam tekst, neon (ramka z poświatą), gradient, kolor akcentu, obrys, jasna kartka. */
+    @Composable
+    private fun Modifier.widgetSurface(look: Int, r: Dp, focused: Boolean): Modifier {
+        val c = LocalModern.current
+        val accent = if (isV2) Color(0xFF38BDF8) else c.accent
+        val shape = RoundedCornerShape(r)
+        return when (look) {
+            StartLayout.WL_MINIMAL -> if (focused) this.background(Color.White.copy(alpha = 0.08f), shape) else this
+            // (Po 7.45) obiekty rysowania liczone raz na rozmiar (drawWithCache) – w klatce bez alokacji; tryb szybki – bez poświaty
+            StartLayout.WL_NEON -> this.drawWithCache {
+                val cr = androidx.compose.ui.geometry.CornerRadius(r.toPx())
+                val glow = if (c.lowPerf) emptyList() else (3 downTo 1).map { i ->
+                    val g = (i * 3).dp.toPx()
+                    Triple(i, androidx.compose.ui.geometry.Offset(-g / 2, -g / 2), Triple(androidx.compose.ui.geometry.Size(size.width + g, size.height + g),
+                        androidx.compose.ui.geometry.CornerRadius(r.toPx() + g / 2), androidx.compose.ui.graphics.drawscope.Stroke(g)))
+                }
+                val edge = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx())
+                val fill = Color(0xF0070B14); val ring = accent.copy(alpha = if (focused) 1f else 0.75f)
+                onDrawWithContent {
+                    for ((i, o, rest) in glow) drawRoundRect(accent.copy(alpha = (if (focused) 0.16f else 0.09f) / i), topLeft = o, size = rest.first, cornerRadius = rest.second, style = rest.third)
+                    drawRoundRect(fill, cornerRadius = cr)
+                    drawContent()
+                    drawRoundRect(ring, cornerRadius = cr, style = edge)
+                }
+            }
+            StartLayout.WL_GRADIENT -> {
+                val b = remember(accent) { Brush.linearGradient(listOf(accent, Color(0xFF6D28D9), Color(0xFFDB2777))) }
+                this.background(b, shape)
+            }
+            StartLayout.WL_ACCENT -> this.background(if (focused) lerp(accent, Color.White, 0.12f) else accent, shape)
+            StartLayout.WL_OUTLINE -> this.border(1.5.dp, Color.White.copy(alpha = if (focused) 0.7f else 0.3f), shape)
+                .then(if (focused) Modifier.background(Color.White.copy(alpha = 0.06f), shape) else Modifier)
+            StartLayout.WL_PAPER -> this.background(if (focused) Color.White else Color(0xFFF1F5F9), shape)
+            else -> this.tileSurface(r, focused)
+        }
+    }
+
+    /** Wymiary widżetu [key] (szer., wys.) – zegar analogowy i kartka z datą są kwadratowe. */
+    private fun widgetSize(key: String, lk: Look): Pair<Dp, Dp> {
+        val up = lk.scale.coerceAtLeast(0.7f)
+        val h = (if (d.compact) 148.dp else 172.dp) * up
+        val w = (if (d.portrait) (d.availW - 40.dp).coerceAtMost(360.dp) else if (d.compact) 290.dp else 340.dp) * up
+        return if (key == StartLayout.W_ACLOCK || key == StartLayout.W_DATE) h to h else w to h
+    }
+
+    @Composable
+    private fun WidgetsRow(s: Section, start: Dp, lk: Look) {
+        val keys = lk.cut(StartLayout.itemsOf(s))
+        val maxH = keys.maxOfOrNull { widgetSize(it, lk).second } ?: 0.dp
+        Column(Modifier.fillMaxWidth().raiseOnFocus()) {
+            Header(s, start)
+            SmoothScrolling {
+                LazyRow(with(a) { Modifier.fillMaxWidth().rowEntry("r:${s.id}|") }.focusGroup(), state = rememberDashRowState(),
+                    contentPadding = PaddingValues(start = start + lk.side(widgetSize(keys.firstOrNull() ?: "", lk).first), end = 48.dp, top = lk.pad(maxH), bottom = lk.pad(maxH) - 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
+                    itemsIndexed(keys, key = { _, k -> k }, contentType = { _, k -> "w:$k" }) { i, k ->
+                        val (w, h) = widgetSize(k, lk)
+                        Widget(s, k, first = i == 0, lk = lk, m = Modifier.size(w, h))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun WidgetsGridRow(s: Section, row: List<String>, lk: Look, start: Dp) {
+        val h = row.maxOf { widgetSize(it, lk).second }
+        Row(Modifier.fillMaxWidth().raiseOnFocus().padding(start = start + ROW_PAD, end = 28.dp, top = gridTop(lk, false)),
+            horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
+            row.forEachIndexed { i, k -> key(k) { Widget(s, k, first = i == 0, lk = lk, m = Modifier.weight(1f).height(h)) } }
+            repeat(lk.cols - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+
+    /** Akcja widżetu (OK / dotknięcie). */
+    private fun widgetRun(key: String): () -> Unit = when (key) {
+        StartLayout.W_CLOCK, StartLayout.W_ACLOCK -> { { StartSystem.openSettings(a, Settings.ACTION_DATE_SETTINGS) } }
+        StartLayout.W_DATE, StartLayout.W_NEXT -> { {
+            val next = nextEvent()
+            if (key == StartLayout.W_NEXT && next != null) StartCalendarUi.event(a, next) else StartCalendarUi.day(a, java.time.LocalDate.now())
+        } }
+        StartLayout.W_WEATHER -> { { openSettingsTab(StartContent.SCORES_TAB) } }
+        StartLayout.W_MUSIC -> { {
+            if (YtEngine.video != null) a.startActivity(Intent(a, YtPlayerActivity::class.java).putExtra(YtPlayerActivity.EXTRA_RESUME_CURRENT, true))
+            else { Prefs.ytMusicView = true; X25Actions.run(a, X25Action(X25Action.STUBE_ROW, STubeScreen.ROW_MUSIC)) }
+        } }
+        StartLayout.W_TV -> { {
+            pl.iptv.tv.data.Repository.byKey(Prefs.lastChannel)?.let { X25Actions.playChannel(a, it) } ?: X25Actions.run(a, X25Action(X25Action.LIVE))
+        } }
+        StartLayout.W_DEVICE -> { { boost() } }
+        StartLayout.W_NET -> { { StartSystem.openSettings(a, Settings.ACTION_WIFI_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS) } }
+        else -> { {} }
+    }
+
+    /** Najbliższe zapisane wydarzenie kalendarza (od teraz). */
+    private fun nextEvent(): StartCalendar.Event? {
+        val now = System.currentTimeMillis()
+        return runCatching { StartCalendar.saved() }.getOrDefault(emptyList()).filter { it.end > now }.minByOrNull { it.start }
+    }
+
+    @Composable
+    private fun Widget(s: Section, key: String, first: Boolean, lk: Look, m: Modifier) {
+        val look = s.style.widget
+        val focused = remember { mutableStateOf(false) }
+        val r = lk.radius(if (look == StartLayout.WL_MINIMAL) 10.dp else 18.dp, full = false)
+        val ink = wInk(look, focused.value)
+        Box(with(a) {
+            m.zIndex(if (focused.value) 1f else 0f).semantics { contentDescription = StartLayout.widgetLabel(key) }
+                .item("r:${s.id}|w:$key", r, lk.zoom, focused, frame = lk.frame && look != StartLayout.WL_NEON, toRail = first, onClick = widgetRun(key), onLong = { menu(s) })
+        }.rest(lk, focused.value).widgetSurface(look, r, focused.value).clip(RoundedCornerShape(r)).padding(if (d.compact) 12.dp else 16.dp)) {
+            when (key) {
+                StartLayout.W_CLOCK -> WClock(ink, lk)
+                StartLayout.W_ACLOCK -> WAnalog(ink)
+                StartLayout.W_DATE -> WDate(ink, look)
+                StartLayout.W_WEATHER -> WWeather(ink, lk)
+                StartLayout.W_MUSIC -> WMusic(ink, lk)
+                StartLayout.W_TV -> WTv(ink, lk)
+                StartLayout.W_DEVICE -> WDevice(ink, lk)
+                StartLayout.W_NET -> WNet(ink, lk)
+                StartLayout.W_NEXT -> WNext(ink, lk)
+            }
+        }
+    }
+
+    private fun big(lk: Look, base: Int) = (base * lk.scale.coerceIn(0.7f, 1.6f)).sp
+
+    @Composable
+    private fun WClock(ink: WInk, lk: Look) {
+        // tryb szybki: odświeżanie co minutę, bez sekund
+        val lite = LocalModern.current.lowPerf
+        val now = nowTicker(if (lite) 60_000L else 1_000L)
+        val z = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault())
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                BasicText("%02d:%02d".format(z.hour, z.minute), style = ModernType.hero.copy(color = ink.text, fontSize = big(lk, 54), fontWeight = FontWeight.Bold, letterSpacing = 0.sp))
+                if (!lite) BasicText(":%02d".format(z.second), Modifier.padding(start = 4.dp, bottom = 8.dp), style = ModernType.meta.copy(color = ink.accent, fontSize = big(lk, 18), fontWeight = FontWeight.SemiBold))
+            }
+            BasicText(StartCalendarUi.dateTitle(z.toLocalDate()), style = ModernType.meta.copy(color = ink.sub, fontSize = big(lk, 15)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (weather.isNotBlank()) BasicText(weather, Modifier.padding(top = 4.dp), style = ModernType.small.copy(color = ink.sub), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    @Composable
+    private fun WAnalog(ink: WInk) {
+        val lite = LocalModern.current.lowPerf
+        val now = nowTicker(if (lite) 60_000L else 1_000L)
+        val z = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault())
+        Canvas(Modifier.fillMaxSize()) {
+            val rad = size.minDimension / 2f; val cx = size.width / 2f; val cy = size.height / 2f
+            val o = androidx.compose.ui.geometry.Offset(cx, cy)
+            drawCircle(ink.text.copy(alpha = 0.10f), rad, o)
+            for (i in 0 until 60) {
+                val a = Math.toRadians(i * 6.0); val major = i % 5 == 0
+                val r1 = rad * (if (major) 0.80f else 0.88f); val r2 = rad * 0.94f
+                drawLine(ink.text.copy(alpha = if (major) 0.9f else 0.35f), androidx.compose.ui.geometry.Offset(cx + (r1 * Math.sin(a)).toFloat(), cy - (r1 * Math.cos(a)).toFloat()),
+                    androidx.compose.ui.geometry.Offset(cx + (r2 * Math.sin(a)).toFloat(), cy - (r2 * Math.cos(a)).toFloat()), if (major) rad * 0.035f else rad * 0.015f, androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+            fun hand(deg: Double, len: Float, w: Float, col: Color) {
+                val a = Math.toRadians(deg)
+                drawLine(col, androidx.compose.ui.geometry.Offset(cx - (len * 0.15f * Math.sin(a)).toFloat(), cy + (len * 0.15f * Math.cos(a)).toFloat()),
+                    androidx.compose.ui.geometry.Offset(cx + (len * Math.sin(a)).toFloat(), cy - (len * Math.cos(a)).toFloat()), w, androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+            hand((z.hour % 12 + z.minute / 60.0) * 30.0, rad * 0.5f, rad * 0.07f, ink.text)
+            hand((z.minute + z.second / 60.0) * 6.0, rad * 0.72f, rad * 0.045f, ink.text)
+            if (!lite) hand(z.second * 6.0, rad * 0.8f, rad * 0.018f, ink.accent)
+            drawCircle(ink.accent, rad * 0.05f, o)
+        }
+    }
+
+    @Composable
+    private fun WDate(ink: WInk, look: Int) {
+        val now = nowTicker(60_000L)
+        val day = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(if (look == StartLayout.WL_ACCENT || look == StartLayout.WL_GRADIENT) Color.White else ink.accent))
+            Spacer(Modifier.weight(0.3f))
+            BasicText(StartCalendarUi.DAY_NAMES[day.dayOfWeek.value - 1].let { pl.iptv.tv.ui.I18n.ts(it) }.uppercase(), style = ModernType.small.copy(color = ink.accent, fontWeight = FontWeight.Bold, letterSpacing = 1.sp))
+            BasicText(day.dayOfMonth.toString(), style = ModernType.hero.copy(color = ink.text, fontSize = 50.sp, fontWeight = FontWeight.Bold))
+            BasicText(pl.iptv.tv.ui.I18n.ts(StartCalendarUi.MONTHS[day.monthValue - 1]) + " " + day.year, style = ModernType.small.copy(color = ink.sub), maxLines = 1)
+            Spacer(Modifier.weight(0.3f))
+        }
+    }
+
+    @Composable
+    private fun WIconTitle(icon: String, ink: WInk, title: String, sub: String, lk: Look, size: Dp = 40.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Canvas(Modifier.size(size)) { StartSystem.draw(this, icon, ink.accent) }
+            Column(Modifier.padding(start = 12.dp)) {
+                BasicText(title, style = ModernType.card.copy(color = ink.text, fontSize = big(lk, 17), fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (sub.isNotBlank()) BasicText(sub, style = ModernType.small.copy(color = ink.sub), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+
+    @Composable
+    private fun WProgress(f: Float, ink: WInk) {
+        Box(Modifier.padding(top = 8.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(ink.text.copy(alpha = 0.18f))) {
+            Box(Modifier.fillMaxWidth(f.coerceIn(0f, 1f)).fillMaxHeight().background(ink.accent))
+        }
+    }
+
+    @Composable
+    private fun WWeather(ink: WInk, lk: Look) {
+        val city = runCatching { Prefs.weatherCity }.getOrDefault("")
+        val (temp, rest) = weather.split(',', limit = 2).let { it[0].trim() to it.getOrNull(1)?.trim().orEmpty() }
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Canvas(Modifier.size(52.dp)) { StartSystem.draw(this, StartSystem.IC_WEATHER, ink.accent) }
+                BasicText(temp.ifBlank { "Pogoda" }, Modifier.padding(start = 12.dp), style = ModernType.hero.copy(color = ink.text, fontSize = big(lk, if (temp.length <= 6) 40 else 22), fontWeight = FontWeight.Bold), maxLines = 1)
+            }
+            BasicText(listOf(rest, city.ifBlank { "Ustaw miejscowość w Ustawieniach" }).filter { it.isNotBlank() }.joinToString(" · "), Modifier.padding(top = 6.dp),
+                style = ModernType.meta.copy(color = ink.sub), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    @Composable
+    private fun WMusic(ink: WInk, lk: Look) {
+        val v = YtEngine.video
+        // postęp tylko przy utworze (bez utworu – sprawdzenie co 5 s); tryb szybki – co 5 s
+        val now = nowTicker(if (v == null || LocalModern.current.lowPerf) 5_000L else 1_000L)
+        val p = YtEngine.player
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.fillMaxHeight().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(ink.text.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
+                if (v != null) TileImage(v.thumb.ifBlank { "https://i.ytimg.com/vi/${v.id}/hqdefault.jpg" }, "", Modifier.fillMaxSize(), ContentScale.Crop, ModernType.small, sizePx = 240)
+                else Canvas(Modifier.fillMaxSize(0.5f)) { StartSystem.draw(this, ModernIcons.PLAYLIST, ink.accent) }
+            }
+            Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                BasicText(if (v == null) "STube" else if (p?.isPlaying == true) "TERAZ GRA" else "WSTRZYMANE", style = ModernType.small.copy(color = ink.accent, fontWeight = FontWeight.Bold, letterSpacing = 1.sp))
+                BasicText(v?.title ?: "Nic nie gra – OK: muzyka", style = ModernType.card.copy(color = ink.text, fontSize = big(lk, 16), fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (v != null) BasicText(v.channel.removeSuffix(" - Topic"), style = ModernType.small.copy(color = ink.sub), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val dur = p?.duration?.takeIf { it > 0 && it != androidx.media3.common.C.TIME_UNSET } ?: 0L
+                if (v != null && dur > 0) { now.hashCode(); WProgress(p!!.currentPosition.toFloat() / dur, ink) }
+            }
+        }
+    }
+
+    @Composable
+    private fun WTv(ink: WInk, lk: Look) {
+        val now = nowTicker(30_000L)
+        val ch = pl.iptv.tv.data.Repository.byKey(Prefs.lastChannel)
+        val prog = ch?.let { runCatching { pl.iptv.tv.data.Repository.current(it, now) }.getOrNull() }
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.fillMaxHeight(0.62f).aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(ink.text.copy(alpha = 0.1f)).padding(6.dp), contentAlignment = Alignment.Center) {
+                if (ch != null && ch.logo.isNotBlank()) TileImage(ch.logo, ch.name.take(3), Modifier.fillMaxSize(), ContentScale.Fit, ModernType.small.copy(color = ink.text), sizePx = 160)
+                else Canvas(Modifier.fillMaxSize(0.7f)) { StartSystem.draw(this, X25Action.LIVE, ink.accent) }
+            }
+            Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                BasicText(ch?.name ?: "Telewizja", style = ModernType.small.copy(color = ink.accent, fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicText(prog?.title ?: if (ch == null) "OK – lista kanałów" else "Brak informacji o programie", style = ModernType.card.copy(color = ink.text, fontSize = big(lk, 16), fontWeight = FontWeight.Bold),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (prog != null) {
+                    BasicText(Fmt.time(prog.start) + " – " + Fmt.time(prog.end), style = ModernType.small.copy(color = ink.sub), maxLines = 1)
+                    WProgress((now - prog.start).toFloat() / (prog.end - prog.start).coerceAtLeast(1), ink)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun WRing(f: Float, label: String, sub: String, ink: WInk, m: Modifier) {
+        Column(m, horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.weight(1f).aspectRatio(1f), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val w = size.minDimension * 0.11f
+                    val st = androidx.compose.ui.graphics.drawscope.Stroke(w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                    val inset = w / 2
+                    val sz = androidx.compose.ui.geometry.Size(size.minDimension - w, size.minDimension - w)
+                    drawArc(ink.text.copy(alpha = 0.16f), 0f, 360f, false, androidx.compose.ui.geometry.Offset(inset, inset), sz, style = st)
+                    if (f >= 0f) drawArc(if (f > 0.9f) Color(0xFFEF4444) else ink.accent, -90f, 360f * f, false, androidx.compose.ui.geometry.Offset(inset, inset), sz, style = st)
+                }
+                BasicText(if (f >= 0f) "${(f * 100).toInt()}%" else "–", style = ModernType.card.copy(color = ink.text, fontWeight = FontWeight.Bold))
+            }
+            BasicText(label, Modifier.padding(top = 4.dp), style = ModernType.small.copy(color = ink.text, fontWeight = FontWeight.SemiBold), maxLines = 1)
+            BasicText(sub, style = ModernType.small.copy(color = ink.sub, fontSize = 10.sp), maxLines = 1)
+        }
+    }
+
+    @Composable
+    private fun WDevice(ink: WInk, lk: Look) {
+        val st = status
+        fun used(free: Long, total: Long) = if (total > 0) (1f - free.toFloat() / total).coerceIn(0f, 1f) else -1f
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            WRing(used(st.ramFree, st.ramTotal), if (boosting) "Zwalnianie…" else "RAM", if (st.ramTotal > 0) "wolne " + StartSystem.gb(st.ramFree) else "", ink, Modifier.weight(1f).fillMaxHeight())
+            WRing(used(st.diskFree, st.diskTotal), "Pamięć", if (st.diskTotal > 0) "wolne " + StartSystem.gb(st.diskFree) else "", ink, Modifier.weight(1f).fillMaxHeight())
+        }
+    }
+
+    @Composable
+    private fun WNet(ink: WInk, lk: Look) {
+        val st = status
+        val (icon, title) = when (st.net) {
+            StartSystem.NET_WIFI -> X25Icons.WIFI to "Wi-Fi"
+            StartSystem.NET_ETH -> X25Icons.ETHERNET to "Ethernet"
+            StartSystem.NET_MOBILE -> StartSystem.IC_MOBILE to "Sieć komórkowa"
+            else -> X25Icons.OFFLINE to "Brak sieci"
+        }
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+            WIconTitle(icon, ink, title, st.netName, lk, 46.dp)
+            BasicText(if (st.btKnown) (if (st.btOn) "Bluetooth wł." + (if (st.btDevices > 0) " · urządzenia: ${st.btDevices}" else "") else "Bluetooth wył.") else "",
+                Modifier.padding(top = 10.dp), style = ModernType.small.copy(color = ink.sub), maxLines = 1)
+        }
+    }
+
+    @Composable
+    private fun WNext(ink: WInk, lk: Look) {
+        val now = nowTicker(60_000L)
+        val e = remember(now, StartCalendar.changes.collectAsState().value) { nextEvent() }
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+            BasicText("NAJBLIŻSZE", style = ModernType.small.copy(color = ink.accent, fontWeight = FontWeight.Bold, letterSpacing = 1.sp))
+            if (e == null) WIconTitle(StartSystem.IC_CALENDAR, ink, "Brak wydarzeń", "OK – kalendarz dnia", lk)
+            else {
+                val d0 = StartCalendar.dateOf(e.start)
+                val day = if (d0 == java.time.LocalDate.now()) "Dziś" else StartCalendarUi.dateTitle(d0)
+                WIconTitle(StartCalendarUi.kindIcon(e.kind), ink, e.title, day + ", " + Fmt.time(e.start) + (if (e.sub.isNotBlank()) " · " + e.sub else ""), lk)
+            }
+        }
+    }
+
+    /** Przyciski szybkich akcji w wybranym wyglądzie ([StartLayout.BUTTON_LOOKS]); wymiary (szer., wys.) jednego przycisku. */
+    private fun buttonSize(lk: Look, btn: Int): Pair<Dp, Dp> {
+        val up = lk.scale.coerceAtLeast(0.6f)
+        return when (btn) {
+            StartLayout.BTN_ROUND, StartLayout.BTN_NEON -> (if (d.compact) 84.dp else 96.dp) * up to ((if (d.compact) 84.dp else 96.dp) + (if (lk.labels) 34.dp else 0.dp)) * up
+            StartLayout.BTN_PILL -> (if (d.compact) 190.dp else 220.dp) * up to (if (d.compact) 46.dp else 52.dp) * up.coerceAtMost(1.3f)
+            else -> (if (d.compact) 112.dp else 128.dp) * up to (if (d.compact) 112.dp else 128.dp) * up
+        }
+    }
+
+    /** Kolory „Kolorowych kafelków” (po kolei). */
+    private val BUTTON_COLORS = listOf(0xFF2563EB, 0xFF7C3AED, 0xFFDB2777, 0xFFEA580C, 0xFF059669, 0xFF0891B2, 0xFFCA8A04, 0xFFDC2626).map { Color(it) }
+
+    @Composable
+    private fun ButtonsRow(s: Section, row: StartContent.Row, start: Dp, lk: Look) {
+        val tiles = remember(row, lk.max) { lk.cut(row.items.filterIsInstance<StartContent.TileItem>().map { it.tile }.distinctBy { it.key }) }
+        val (w, h) = buttonSize(lk, s.style.btn)
+        Column(Modifier.fillMaxWidth().raiseOnFocus()) {
+            Header(s, start)
+            SmoothScrolling {
+                LazyRow(with(a) { Modifier.fillMaxWidth().rowEntry("r:${s.id}|") }.focusGroup(), state = rememberDashRowState(),
+                    contentPadding = PaddingValues(start = start + lk.side(w), end = 48.dp, top = lk.pad(h), bottom = lk.pad(h) - 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
+                    itemsIndexed(tiles, key = { _, t -> t.key }, contentType = { _, _ -> "btn" }) { i, t -> ActionButton(s, t, i, first = i == 0, lk = lk, m = Modifier.size(w, h)) }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ButtonsGridRow(s: Section, row: List<ModernHomeActivity.Tile>, offset: Int, lk: Look, start: Dp) {
+        val (_, h) = buttonSize(lk, s.style.btn)
+        Row(Modifier.fillMaxWidth().raiseOnFocus().padding(start = start + ROW_PAD, end = 28.dp, top = gridTop(lk, false)),
+            horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
+            row.forEachIndexed { i, t -> key(t.key) { ActionButton(s, t, offset + i, first = i == 0, lk = lk, m = Modifier.weight(1f).height(h)) } }
+            repeat(lk.cols - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+
+    @Composable
+    private fun ActionButton(s: Section, t: ModernHomeActivity.Tile, index: Int, first: Boolean, lk: Look, m: Modifier) {
+        val c = LocalModern.current
+        val btn = s.style.btn
+        val focused = remember { mutableStateOf(false) }
+        val accent = if (isV2) Color(0xFF38BDF8) else c.accent
+        val round = btn == StartLayout.BTN_ROUND || btn == StartLayout.BTN_NEON
+        val pill = btn == StartLayout.BTN_PILL
+        val faceR = if (round) 400.dp else if (pill) 400.dp else lk.radius(18.dp, full = false)
+        val label = ModernType.small.copy(color = if (focused.value && !round) Color.White else c.text, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Box(with(a) {
+            m.zIndex(if (focused.value) 1f else 0f).semantics { contentDescription = t.title }
+                .item("r:${s.id}|${t.key}", if (round) 400.dp else faceR, lk.zoom, focused, frame = lk.frame && btn != StartLayout.BTN_NEON && !round,
+                    toRail = first, onClick = t.run, onLong = { menu(s) })
+        }.rest(lk, focused.value)) {
+            when {
+                round -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val face = if (btn == StartLayout.BTN_NEON) Modifier.widgetSurface(StartLayout.WL_NEON, 400.dp, focused.value)
+                        else Modifier.clip(CircleShape).background(if (focused.value) accent else Color.White.copy(alpha = 0.10f))
+                            .then(if (focused.value) Modifier.border(2.dp, Color.White, CircleShape) else Modifier)
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).then(face), contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.fillMaxSize(0.42f)) { StartSystem.draw(this, t.icon, if (btn == StartLayout.BTN_NEON) accent else Color.White) }
+                    }
+                    if (lk.labels) BasicText(t.title, Modifier.padding(top = 6.dp), style = label.copy(color = c.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                pill -> Row(Modifier.fillMaxSize().clip(RoundedCornerShape(faceR)).background(if (focused.value) accent else Color.White.copy(alpha = 0.10f)).padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Canvas(Modifier.size(22.dp)) { StartSystem.draw(this, t.icon, if (focused.value) Color.White else accent) }
+                    BasicText(t.title, Modifier.padding(start = 10.dp).weight(1f), style = label.copy(textAlign = TextAlign.Start), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                else -> {
+                    val bg = when (btn) {
+                        StartLayout.BTN_COLOR -> Modifier.background(BUTTON_COLORS[index % BUTTON_COLORS.size].let { if (focused.value) lerp(it, Color.White, 0.15f) else it }, RoundedCornerShape(faceR))
+                        else -> Modifier.tileSurface(faceR, focused.value)
+                    }
+                    Column(Modifier.fillMaxSize().then(bg).clip(RoundedCornerShape(faceR)).padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spacer(Modifier.weight(1f))
+                        Canvas(Modifier.fillMaxWidth(0.4f).aspectRatio(1f)) { StartSystem.draw(this, t.icon, if (btn == StartLayout.BTN_COLOR) Color.White else accent) }
+                        Spacer(Modifier.weight(0.5f))
+                        if (lk.labels) BasicText(t.title, style = label.copy(color = if (btn == StartLayout.BTN_COLOR || focused.value) Color.White else c.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.weight(0.4f))
+                    }
+                }
+            }
+        }
+    }
+
     // ---------------- sekcje treści ----------------
 
     /**
@@ -1108,7 +1562,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         val up = lk.scale.coerceAtLeast(1f)
         return when (type) {
             StartLayout.GUIDE -> wideCardW * lk.scale to (if (d.compact) 120.dp else 150.dp) * up
-            StartLayout.SPORT, StartLayout.SPORT_LIVE, StartLayout.SPORT_NEXT -> sportW * lk.scale to (if (d.compact) 104.dp else 122.dp) * up
+            StartLayout.SPORT, StartLayout.SPORT_LIVE, StartLayout.SPORT_NEXT, StartLayout.TV_PRIME, StartLayout.TV_MOVIES -> sportW * lk.scale to (if (d.compact) 104.dp else 122.dp) * up
             StartLayout.SC_RESULTS, StartLayout.SC_ROUND, StartLayout.SC_TEAM -> sportW * lk.scale to (if (d.compact) 100.dp else 116.dp) * up
             StartLayout.CALENDAR -> sportW * lk.scale to (if (d.compact) 96.dp else 112.dp) * up
             else -> wideCardW * lk.scale to (if (d.compact) 104.dp else 118.dp) * up
@@ -1117,7 +1571,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
 
     /** Sekcje kart informacyjnych (treść wewnątrz karty, bez podpisów pod spodem). */
     private val SEARCH_H = 46.dp
-    private fun infoSection(type: String) = type == StartLayout.NOW || type == StartLayout.GUIDE || type in StartLayout.SPORT_TYPES ||
+    private fun infoSection(type: String) = type == StartLayout.NOW || type == StartLayout.GUIDE || type in StartLayout.SPORT_TYPES || type in StartLayout.TV_PICK_TYPES ||
         type == StartLayout.SC_RESULTS || type == StartLayout.SC_ROUND || type == StartLayout.SC_TEAM || type == StartLayout.CALENDAR
 
     private fun posterSection(type: String) = type == StartLayout.TOP10 || type == StartLayout.ST_CONTINUE || type == StartLayout.ST_LIBRARY || type == StartLayout.CINEMA
@@ -1505,14 +1959,14 @@ internal class StartScreen(private val a: ModernHomeActivity) {
 
     // ---------------- kalendarz ----------------
 
-    /** Nagłówek kalendarza: dzisiejsza data z bieżącą godziną; w widoku miesiąca – nazwy dni tygodnia nad kolumnami. */
+    /** Nagłówek kalendarza: dzisiejsza data z bieżącą godziną; w widokach siatki (miesiąc, cztery tygodnie) – nazwy dni tygodnia nad kolumnami. */
     @Composable
     private fun CalHead(s: Section, start: Dp, x: StartContent.CalItem, today: java.time.LocalDate) {
         val c = LocalModern.current
         Column(Modifier.fillMaxWidth()) {
             Header(s, start, StartCalendarUi.dateTitle(today) + "  ·  " + a.clockNow +
                 if (x.view == StartCalendar.VIEW_MONTH) "  ·  " + I18n.ts(StartCalendarUi.MONTH_NAMES[today.monthValue - 1]) + " " + today.year else "")
-            if (x.view == StartCalendar.VIEW_MONTH) Row(Modifier.fillMaxWidth().padding(start = start + ROW_PAD, end = 28.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(CAL_GAP)) {
+            if (StartCalendar.isGrid(x.view)) Row(Modifier.fillMaxWidth().padding(start = start + ROW_PAD, end = 28.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(CAL_GAP)) {
                 StartContent.WEEKDAYS.forEach { n ->
                     BasicText(n, Modifier.weight(1f), style = ModernType.small.copy(color = c.text2, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center), maxLines = 1)
                 }
@@ -1522,66 +1976,142 @@ internal class StartScreen(private val a: ModernHomeActivity) {
 
     @Composable
     private fun CalWeek(s: Section, x: StartContent.CalItem, week: List<java.time.LocalDate>, byDay: Map<Int, List<StartCalendar.Event>>, today: java.time.LocalDate, start: Dp, lk: Look) {
-        Row(Modifier.fillMaxWidth().raiseOnFocus().padding(start = start + ROW_PAD, end = 28.dp, top = if (x.view == StartCalendar.VIEW_MONTH) CAL_GAP else 10.dp),
+        val cols = StartCalendar.columns(x.view)
+        Row(Modifier.fillMaxWidth().raiseOnFocus().padding(start = start + ROW_PAD, end = 28.dp, top = if (StartCalendar.isGrid(x.view)) CAL_GAP else 10.dp),
             horizontalArrangement = Arrangement.spacedBy(CAL_GAP)) {
             week.forEachIndexed { i, day ->
                 key(StartCalendar.dayKey(day)) { DayCell(s, x, day, byDay[StartCalendar.dayKey(day)].orEmpty(), today, Modifier.weight(1f), first = i == 0, lk = lk) }
             }
-            repeat(7 - week.size) { Spacer(Modifier.weight(1f)) }
+            repeat(cols - week.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+
+    /** Znaczniki wydarzeń dnia (kropki w barwie rodzaju; [plain] – białe, na tle akcentu / fokusu). */
+    @Composable
+    private fun EventDots(events: List<StartCalendar.Event>, plain: Boolean) {
+        val c = LocalModern.current
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            events.take(3).forEach { e -> Box(Modifier.size(5.dp).clip(CircleShape).background(if (plain) Color.White else kindColor(e.kind))) }
+            if (events.size > 3) BasicText("+", style = ModernType.small.copy(fontSize = 9.sp, color = if (plain) Color.White else c.text2), maxLines = 1)
         }
     }
 
     /**
-     * Komórka dnia: numer (dziś – w kole akcentu; widoki tygodniowe – ze skrótem dnia tygodnia), do [CAL_LINES] wydarzeń z godziną
-     * i kropką rodzaju (wąska komórka – same kropki), „+N” przy większej liczbie. OK – okno dnia (wydarzenia, dodawanie).
+     * (7.46) Wiersze wydarzeń dnia – najwyżej [lines]. [full]: pasek w barwie rodzaju, „godzina tytuł” (tytuł z programu TV) i pod
+     * spodem kanał / rozgrywki ([StartCalendar.Event.place] – dla meczu także stacja z transmisją); inaczej kropka i „godzina tytuł”.
+     * Więcej wydarzeń niż miejsca – ostatni wiersz „+N więcej” (przy jednym wierszu – „+N” na jego końcu).
+     */
+    @Composable
+    private fun EventLines(events: List<StartCalendar.Event>, lines: Int, full: Boolean, size: Int, focused: Boolean) {
+        val c = LocalModern.current
+        val over = events.size > lines
+        val shown = events.take(if (over && lines > 1) lines - 1 else lines)
+        val ink = if (focused) Color.White else c.text.copy(alpha = 0.88f)
+        val soft = if (focused) Color.White.copy(alpha = 0.85f) else c.text2
+        shown.forEach { e ->
+            Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (full) {
+                    Box(Modifier.width(3.dp).height((size * 2 + 3).dp).clip(RoundedCornerShape(2.dp)).background(kindColor(e.kind)))
+                    Column(Modifier.padding(start = 5.dp).weight(1f)) {
+                        BasicText(Fmt.time(e.start) + "  " + e.title, style = ModernType.small.copy(fontSize = size.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BasicText(e.place.ifBlank { I18n.ts(StartCalendarUi.kindLabel(e)) }, style = ModernType.small.copy(fontSize = (size - 1).sp, color = soft), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                } else {
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(kindColor(e.kind)))
+                    BasicText(Fmt.time(e.start) + " " + e.title, Modifier.padding(start = 5.dp).weight(1f), style = ModernType.small.copy(fontSize = size.sp, color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (over && lines == 1) BasicText("+" + (events.size - 1), Modifier.padding(start = 4.dp), style = ModernType.small.copy(fontSize = (size - 1).sp, color = soft), maxLines = 1, softWrap = false)
+            }
+        }
+        if (over && lines > 1) BasicText("+" + (events.size - shown.size) + " więcej", Modifier.padding(top = 3.dp),
+            style = ModernType.small.copy(fontSize = size.sp, color = soft), maxLines = 1, softWrap = false)
+    }
+
+    /**
+     * Komórka dnia. Wygląd z [StartLayout.Style.cal]: kafelek, koło z numerem dnia (wydarzenia pod kołem), sam obrys albo
+     * „kartka z kalendarza” (pasek dnia u góry); rogi z kształtu sekcji. Szczegóły z [StartLayout.Style.calInfo]: automatycznie –
+     * wąska komórka same znaczniki, zwykła „godzina tytuł”, a od rozmiaru „Duży” i w widoku trzech dni pełne wiersze (tytuł
+     * z programu TV + kanał / rozgrywki); liczba wierszy wynika z wysokości komórki (rozmiar sekcji). OK – okno dnia.
      */
     @Composable
     private fun DayCell(s: Section, x: StartContent.CalItem, day: java.time.LocalDate, events: List<StartCalendar.Event>, today: java.time.LocalDate, m: Modifier, first: Boolean, lk: Look) {
         val c = LocalModern.current
         val focused = remember { mutableStateOf(false) }
-        val month = x.view == StartCalendar.VIEW_MONTH
+        val st = s.style
+        val grid = StartCalendar.isGrid(x.view)
+        val three = x.view == StartCalendar.VIEW_3DAYS
         val isToday = day == today
-        val dim = month && day.month != today.month
+        val dim = x.view == StartCalendar.VIEW_MONTH && day.month != today.month
         val past = day.isBefore(today)
-        val narrowCell = (d.availW - 48.dp) / 7 < 86.dp
-        val up = lk.scale.coerceAtLeast(0.8f)
-        val h = (if (month) (if (d.compact) 50.dp else 66.dp) else if (d.compact) 72.dp else 96.dp) * up
-        val lines = if (narrowCell) 0 else if (month) (if (d.compact) 1 else 2) else if (d.compact) 2 else CAL_LINES
+        val cols = StartCalendar.columns(x.view)
+        val cellW = (d.availW - 48.dp - CAL_GAP * (cols - 1)) / cols
+        val narrowCell = cellW < 86.dp
+        val up = lk.scale.coerceAtLeast(0.62f)
+        val h = (when { grid -> if (d.compact) 50.dp else 66.dp; three -> if (d.compact) 104.dp else 132.dp; else -> if (d.compact) 72.dp else 96.dp }) * up
+        val info = calInfo(st.calInfo, narrowCell, three, lk.scale)
+        val full = info == StartLayout.CAL_INFO_FULL
+        val big = lk.scale >= 1.5f
+        val size = (if (d.compact) 9 else 10) + (if (big) 1 else 0)
+        val lineH = ((if (full) size * 2 + 7 else size + 5) + 3).dp
+        val key = "r:${s.id}|d:${StartCalendar.dayKey(day)}"
+        val desc = StartCalendarUi.dateTitle(day) + ", wydarzenia: ${events.size}"
+        val restAlpha = if (dim) 0.4f else if (past) 0.62f else 1f
+        val focusBg = if (isV2) ObsidianGlass.Tokens.FocusTint else c.accent.copy(alpha = 0.5f)
+        val numStyle = ModernType.card.copy(fontWeight = FontWeight.Bold, fontSize = if (d.compact) 12.sp else 14.sp)
+        val weekday = StartContent.WEEKDAYS[day.dayOfWeek.value - 1]
+
+        if (st.cal == StartLayout.CAL_CIRCLES) {
+            val dia = minOf(cellW, h, (if (d.compact) 46.dp else 58.dp) * up.coerceAtLeast(1f)).coerceAtLeast(30.dp)
+            val lines = if (info == StartLayout.CAL_INFO_DOTS) 0 else calLines(h - dia - 2.dp, lineH)
+            Column(m.height(h).zIndex(if (focused.value) 1f else 0f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(with(a) {
+                    Modifier.size(dia).semantics { contentDescription = desc }
+                        .item(key, dia / 2, if (lk.zoom > 1f) 1.06f else 1f, focused, frame = lk.frame, toRail = first, onClick = { StartCalendarUi.day(a, day) }, onLong = { menu(s) })
+                }.graphicsLayer { alpha = if (focused.value) 1f else restAlpha; compositingStrategy = CompositingStrategy.ModulateAlpha }
+                    .clip(CircleShape).background(when { focused.value -> focusBg; isToday -> c.accent; else -> Color.White.copy(alpha = 0.07f) }), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (!grid && dia >= 44.dp) BasicText(weekday, style = ModernType.small.copy(fontSize = 9.sp, color = if (isToday || focused.value) Color.White else c.text2), maxLines = 1, softWrap = false)
+                        BasicText(day.dayOfMonth.toString(), style = numStyle, maxLines = 1, softWrap = false)
+                        if (events.isNotEmpty() && lines == 0) Box(Modifier.padding(top = 2.dp)) { EventDots(events, plain = isToday || focused.value) }
+                    }
+                }
+                if (lines > 0) Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp).graphicsLayer { alpha = restAlpha; compositingStrategy = CompositingStrategy.ModulateAlpha }) {
+                    EventLines(events, lines, full, size, focused = false)
+                }
+            }
+            return
+        }
+
+        val sheet = st.cal == StartLayout.CAL_SHEET
+        val outline = st.cal == StartLayout.CAL_OUTLINE
+        val headH = if (sheet) (if (d.compact) 18.dp else 22.dp) else 20.dp
+        val lines = if (info == StartLayout.CAL_INFO_DOTS) 0 else calLines(h - headH - (if (sheet) 8.dp else 12.dp), lineH)
         val r = lk.radius(12.dp, full = false)
+        val shape = RoundedCornerShape(r)
         Box(with(a) {
-            m.height(h).zIndex(if (focused.value) 1f else 0f).semantics { contentDescription = StartCalendarUi.dateTitle(day) + ", wydarzenia: ${events.size}" }
-                .item("r:${s.id}|d:${StartCalendar.dayKey(day)}", r, if (lk.zoom > 1f) 1.03f else 1f, focused, frame = lk.frame, toRail = first, onClick = { StartCalendarUi.day(a, day) }, onLong = { menu(s) })
-        }.graphicsLayer { alpha = if (focused.value) 1f else if (dim) 0.4f else if (past) 0.62f else 1f; compositingStrategy = CompositingStrategy.ModulateAlpha }
-            .clip(RoundedCornerShape(r)).background(when {
-                focused.value -> if (isV2) ObsidianGlass.Tokens.FocusTint else c.accent.copy(alpha = 0.5f)
+            m.height(h).zIndex(if (focused.value) 1f else 0f).semantics { contentDescription = desc }
+                .item(key, r, if (lk.zoom > 1f) 1.03f else 1f, focused, frame = lk.frame, toRail = first, onClick = { StartCalendarUi.day(a, day) }, onLong = { menu(s) })
+        }.graphicsLayer { alpha = if (focused.value) 1f else restAlpha; compositingStrategy = CompositingStrategy.ModulateAlpha }
+            .clip(shape).background(when {
+                focused.value -> focusBg
+                outline -> Color.Transparent
                 isToday -> c.accent.copy(alpha = 0.2f)
                 else -> Color.White.copy(alpha = 0.055f)
-            }).padding(horizontal = if (narrowCell) 4.dp else 8.dp, vertical = 6.dp)) {
-            Column(Modifier.fillMaxSize(), horizontalAlignment = if (narrowCell) Alignment.CenterHorizontally else Alignment.Start) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val numStyle = ModernType.card.copy(fontWeight = FontWeight.Bold, fontSize = if (d.compact) 12.sp else 14.sp)
-                    if (isToday) BasicText(day.dayOfMonth.toString(), Modifier.clip(CircleShape).background(c.accent).padding(horizontal = 6.dp, vertical = 1.dp), style = numStyle, maxLines = 1, softWrap = false)
-                    else BasicText(day.dayOfMonth.toString(), style = numStyle, maxLines = 1, softWrap = false)
-                    if (!month && !narrowCell) BasicText(StartContent.WEEKDAYS[day.dayOfWeek.value - 1], Modifier.padding(start = 6.dp),
-                        style = ModernType.small.copy(color = if (focused.value) Color.White else c.text2, fontSize = 11.sp), maxLines = 1, softWrap = false)
+            }).then(if (outline && !focused.value) Modifier.border(if (isToday) 1.5.dp else 1.dp, if (isToday) c.accent else Color.White.copy(alpha = 0.2f), shape) else Modifier)) {
+            Column(Modifier.fillMaxSize()) {
+                if (sheet) Box(Modifier.fillMaxWidth().height(headH).background(if (isToday) c.accent else Color.White.copy(alpha = if (focused.value) 0.22f else 0.1f)), contentAlignment = Alignment.Center) {
+                    BasicText(if (grid || narrowCell) day.dayOfMonth.toString() else weekday + " " + day.dayOfMonth, style = numStyle.copy(fontSize = if (d.compact) 11.sp else 12.sp), maxLines = 1, softWrap = false)
                 }
-                if (lines > 0) {
-                    val over = events.size > lines
-                    events.take(if (over) lines - 1 else lines).forEach { e ->
-                        Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(5.dp).clip(CircleShape).background(kindColor(e.kind)))
-                            BasicText(Fmt.time(e.start) + " " + e.title, Modifier.padding(start = 5.dp), style = ModernType.small.copy(fontSize = if (d.compact) 9.sp else 10.sp,
-                                color = if (focused.value) Color.White else c.text.copy(alpha = 0.86f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                Column(Modifier.fillMaxSize().padding(horizontal = if (narrowCell) 4.dp else 8.dp, vertical = if (sheet) 4.dp else 6.dp),
+                    horizontalAlignment = if (narrowCell) Alignment.CenterHorizontally else Alignment.Start) {
+                    if (!sheet) Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isToday) BasicText(day.dayOfMonth.toString(), Modifier.clip(CircleShape).background(c.accent).padding(horizontal = 6.dp, vertical = 1.dp), style = numStyle, maxLines = 1, softWrap = false)
+                        else BasicText(day.dayOfMonth.toString(), style = numStyle, maxLines = 1, softWrap = false)
+                        if (!grid && !narrowCell) BasicText(weekday, Modifier.padding(start = 6.dp),
+                            style = ModernType.small.copy(color = if (focused.value) Color.White else c.text2, fontSize = 11.sp), maxLines = 1, softWrap = false)
                     }
-                    if (over) BasicText("+" + (events.size - (lines - 1)) + " więcej", Modifier.padding(top = 3.dp),
-                        style = ModernType.small.copy(fontSize = if (d.compact) 9.sp else 10.sp, color = if (focused.value) Color.White else c.text2), maxLines = 1, softWrap = false)
-                } else if (events.isNotEmpty()) {
-                    Spacer(Modifier.weight(1f))
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        events.take(3).forEach { e -> Box(Modifier.size(5.dp).clip(CircleShape).background(kindColor(e.kind))) }
-                        if (events.size > 3) BasicText("+", style = ModernType.small.copy(fontSize = 9.sp, color = c.text2), maxLines = 1)
-                    }
+                    if (lines > 0) EventLines(events, lines, full, size, focused.value)
+                    else if (events.isNotEmpty()) { Spacer(Modifier.weight(1f)); EventDots(events, plain = false) }
                 }
             }
         }
@@ -1590,6 +2120,15 @@ internal class StartScreen(private val a: ModernHomeActivity) {
     companion object {
         val TABLE_NUM = 26.dp; val TABLE_DIFF = 34.dp; val TABLE_PTS = 36.dp; val CAL_GAP = 6.dp
         const val CAL_LINES = 3
+        /** (7.46) Szczegóły wydarzeń komórki dnia: ustawienie sekcji albo automatycznie wg szerokości komórki, widoku i rozmiaru. */
+        fun calInfo(setting: Int, narrow: Boolean, threeDays: Boolean, scale: Float): Int = when {
+            setting != StartLayout.CAL_INFO_AUTO -> setting
+            narrow -> StartLayout.CAL_INFO_DOTS
+            threeDays || scale >= 1.25f -> StartLayout.CAL_INFO_FULL
+            else -> StartLayout.CAL_INFO_TITLES
+        }
+        /** Liczba wierszy wydarzeń mieszczących się w [space]. */
+        fun calLines(space: Dp, lineH: Dp): Int = if (space.value <= 0f || lineH.value <= 0f) 0 else (space.value / lineH.value).toInt().coerceIn(0, 12)
         const val KEY_BT = "h:st:bt"; const val KEY_RAM = "h:st:ram"; const val KEY_POWER = "h:st:power"; const val KEY_CUSTOMIZE = "h:st:edit"
         const val ADD_KEY = "add"
         const val SEED_PINNED = 6

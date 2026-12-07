@@ -239,8 +239,8 @@ class ModernTest {
         assertEquals(listOf(StartLayout.FAV, StartLayout.APPS, s.id, StartLayout.SYSTEM), a.startScreen.sectionIds)
         StartLayout.resetForTest()
         assertEquals(listOf(StartLayout.FAV, StartLayout.APPS, s.id, StartLayout.SYSTEM), StartLayout.sections().map { it.id })
-        // rodzaj pojedynczy nie da się dodać drugi raz; usunięcie czyści rząd
-        assertFalse(StartLayout.canAdd(StartLayout.MACROS))
+        // (Po 7.45) „Szybkie akcje” – kilka sekcji (np. karty i przyciski); usunięcie czyści rząd
+        assertTrue(StartLayout.canAdd(StartLayout.MACROS))
         StartLayout.remove(s.id); a.startScreen.layoutChanged(); idle()
         waitFor { a.startScreen.content.rows[s.id] == null }
         assertNull(a.startScreen.content.rows[s.id])

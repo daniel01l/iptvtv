@@ -42,11 +42,23 @@ class ActivationsActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(14)); setBackgroundColor(Color.parseColor("#0F1218")) }
         root.addView(text("🔐 Aktywacje – D-iptv Player", 21f, ACCENT, bold = true))
         info = text("", 13f, Color.LTGRAY)
-        root.addView(row(button("⟳ Odśwież") { refresh() }, info))
+        root.addView(row(button("⟳ Odśwież") { refresh() }, button("↕ Sortuj") { chooseSort() }, button(alertsLabel()) { toggleAlerts() }.apply { tag = "alerts" }))
+        root.addView(info)
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         render(); refresh()
+    }
+
+    // ---------------- (2.5) sortowanie i powiadomienia ----------------
+    private fun chooseSort() = AlertDialog.Builder(this).setTitle("Sortuj urządzenia")
+        .setSingleChoiceItems(Activations.ASORT_LABELS.toTypedArray(), Activations.sortMode) { d, w -> d.dismiss(); Activations.sortMode = w; render() }
+        .setNegativeButton("Anuluj", null).show()
+    private fun alertsLabel() = if (Alerts.enabled(this)) "🔔 Powiadomienia" else "🔕 Bez powiadomień"
+    private fun toggleAlerts() {
+        Alerts.setEnabled(this, !Alerts.enabled(this))
+        window.decorView.findViewWithTag<Button>("alerts")?.text = alertsLabel()
+        toast(if (Alerts.enabled(this)) "Powiadomienia o aktywacjach włączone (telefon i zegarek)" else "Powiadomienia o aktywacjach wyłączone")
     }
 
     // ---------------- widoki ----------------
@@ -138,7 +150,9 @@ class ActivationsActivity : AppCompatActivity() {
                 addView(row(button("✔ Aktywuj ${ed(edition)}") { setStatus(code, edition == "full", ActivationFormat.ACTIVE, null) }, button("Ukryj") { Activations.forget(code); render() }))
             })
         }
-        entries.toSortedMap().forEach { (code, e) ->
+        if (entries.isNotEmpty()) body.addView(text("Kolejność: ${Activations.ASORT_LABELS[Activations.sortMode]}", 12f, Color.GRAY))
+        val lastTs = seen.groupBy { it.code }.mapValues { (_, v) -> v.maxOf { it.ts } }
+        Activations.sortCodes(entries, Activations.sortMode, { labelFor(it, entries[it]) }, { lastTs[it] ?: 0L }).forEach { code -> val e = entries.getValue(code)
             val last = seen.filter { it.code == code }.maxByOrNull { it.ts }
             val dup = Activations.duplicates(code)
             val anyActive = e.status == ActivationFormat.ACTIVE || e.full == ActivationFormat.ACTIVE

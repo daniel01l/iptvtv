@@ -47,7 +47,7 @@ object Updater {
     data class Info(val versionCode: Long, val versionName: String, val apkUrl: String, val notes: String)
 
     /** Etapy aktualizacji z ekranem postępu. */
-    enum class Stage { IDLE, CHECKING, DOWNLOADING, VERIFYING, NEED_PERMISSION, INSTALLING, CONFIRM, UP_TO_DATE, FAILED }
+    enum class Stage { IDLE, CHECKING, DOWNLOADING, VERIFYING, NEED_PERMISSION, INSTALLING, CONFIRM, UP_TO_DATE, FAILED, DONE }
 
     /** [progress] 0…1 albo −1 (nieokreślony); [version] – instalowana wersja (gdy znana). */
     data class State(val stage: Stage = Stage.IDLE, val progress: Float = -1f, val message: String = "", val version: String = "", val notes: String = "")
@@ -243,6 +243,7 @@ object Updater {
      * systemowi (`setStagingProgress`) – ekran postępu czyta go razem z postępem samej instalacji ([watchSession]).
      */
     fun install(c: Context, f: File) {
+        markInstalling(c)
         val pi = c.packageManager.packageInstaller
         // porzucone sesje wcześniejszych, przerwanych prób – zwolnienie miejsca (APK ~100 MB każda)
         runCatching { pi.mySessions.forEach { s -> runCatching { pi.abandonSession(s.sessionId) } } }
@@ -484,13 +485,84 @@ object Updater {
 
     /** Aplikacja wróciła na ekran: odłożona automatyczna aktualizacja albo kolejne sprawdzenie (aplikacja działająca całymi dniami). */
     fun onForeground(a: Activity) {
-        if (a is UpdateActivity) return
+        if (a is UpdateActivity) { main.removeCallbacks(raiseDone); return }
+        if (uiEnabled) { loadDone(a); if (_state.value.stage == Stage.DONE) { main.removeCallbacks(raiseDone); main.postDelayed(raiseDone, DONE_DELAY_MS); return } }
         val info = pendingAuto
         if (info != null) { if (!autoBlocked() && !busy) { pendingAuto = null; begin(a, Source.Known(info)) } }
         else if (uiEnabled) autoCheck(a)
     }
 
-    fun resetForTest() { job?.cancel(); job = null; _state.value = State(); pendingAuto = null; autoScheduled = false; uiForTest = null; confirmIntent = null; sessionId = -1 }
+    // ---------------- (po 7.45) krok 4 „Co nowego” po instalacji, sprawdzenie zaraz po ekranie zgody ----------------
+
+    const val POINTS_MAX = 7
+    const val POINT_CHARS = 170
+    /** Ekran „Co nowego” pokazywany po tylu ms spokoju od pokazania ekranu aplikacji (powrót na ekran sprzed aktualizacji trwa). */
+    const val DONE_DELAY_MS = 1_500L
+    const val DONE_MAX_AGE_MS = 24 * 3_600_000L
+    private val VERSION_PREFIX = Regex("^(Player|Wersja|D-iptv Player)?\\s*v?\\d+(\\.\\d+)*\\s*[:–-]\\s*", RegexOption.IGNORE_CASE)
+    @Volatile private var doneLoaded = false
+    /** Pokazania ekranu „Co nowego” (testy). */
+    var doneShows = 0; private set
+    var firstRunChecks = 0; private set
+
+    private val POINT_SPLIT = Regex("[\\n;•]|\\.\\s+(?=\\p{Lu})")
+    private val LANG_SPLIT = Regex("(?<=[.!)])\\s+/\\s+(?=\\p{Lu})")
+    /** Opis dwujęzyczny „English. / Polski.” → część w języku interfejsu ([polish]); jeden język – bez zmian. */
+    fun localized(notes: String, polish: Boolean = runCatching { Prefs.language == "pl" }.getOrDefault(true)): String {
+        val halves = notes.split(LANG_SPLIT)
+        return if (halves.size == 2) halves[if (polish) 1 else 0].trim() else notes
+    }
+
+    /** Opis zmian jako kilka czytelnych punktów (podział po wierszach / średnikach / punktorach; długi jeden akapit – po zdaniach). */
+    fun points(notes: String, max: Int = POINTS_MAX): List<String> {
+        fun clean(s: String) = s.trim().trimStart('-', '–', '*', ' ').trim().trimEnd('.', ',', ';').trim()
+        val parts = localized(notes).replace(VERSION_PREFIX, "").split(POINT_SPLIT).map { clean(it) }.filter { it.length >= 3 }
+        return parts.map { p -> p.replaceFirstChar { it.uppercase() } }.map { if (it.length > POINT_CHARS) it.take(POINT_CHARS - 1).trimEnd() + "…" else it }.take(max)
+    }
+
+    /** Tuż przed instalacją: z jakiej wersji i z jakim opisem zmian – nowa wersja pokaże po starcie krok 4. */
+    private fun markInstalling(c: Context) = runCatching {
+        val s = _state.value
+        Prefs.updateDone = JSONObject().put("from", currentCode(c)).put("name", currentName(c)).put("notes", s.notes).put("at", System.currentTimeMillis()).toString()
+    }
+
+    /** Zapis sprzed instalacji → stan [Stage.DONE] (raz na proces); nieudana instalacja (ta sama wersja) i stary zapis – pomijane. */
+    fun loadDone(c: Context, now: Long = System.currentTimeMillis()) {
+        if (doneLoaded) return
+        doneLoaded = true
+        val raw = Prefs.updateDone; if (raw.isBlank()) return
+        val o = runCatching { JSONObject(raw) }.getOrNull()
+        if (o == null || now - o.optLong("at") > DONE_MAX_AGE_MS) { Prefs.updateDone = ""; return }
+        if (currentCode(c) <= o.optLong("from") || busy) return
+        _state.value = State(Stage.DONE, 1f, o.optString("name"), currentName(c), o.optString("notes"))
+    }
+
+    private val raiseDone = Runnable {
+        val top = IptvApp.topActivity
+        if (_state.value.stage == Stage.DONE && IptvApp.isForeground && top != null && top !is UpdateActivity) {
+            doneShows++
+            runCatching { top.startActivity(Intent(top, UpdateActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
+        }
+    }
+
+    /** „OK” na kroku 4: ekran aktualizacji zamknięty, opis zmian już się nie pokaże. */
+    fun ack() { main.removeCallbacks(raiseDone); Prefs.updateDone = ""; if (_state.value.stage == Stage.DONE) _state.value = State() }
+
+    /**
+     * Pierwsze uruchomienie, zaraz po ekranie zgody: ciche sprawdzenie wersji; jest nowsza – zwykły ekran aktualizacji
+     * (ten sam co z Ustawień), nie ma – nic się nie pokazuje.
+     */
+    fun firstRunCheck(a: Activity) {
+        if (!uiEnabled || busy || Prefs.updateUrl.isBlank()) return
+        firstRunChecks++
+        val app = a.applicationContext
+        scope.launch {
+            val info = runCatching { check(app) }.getOrNull() ?: return@launch
+            if (info.versionCode > 0 && !busy && IptvApp.isForeground) begin(IptvApp.topActivity ?: app, Source.Known(info))
+        }
+    }
+
+    fun resetForTest() { main.removeCallbacks(raiseDone); doneLoaded = false; doneShows = 0; firstRunChecks = 0; job?.cancel(); job = null; _state.value = State(); pendingAuto = null; autoScheduled = false; uiForTest = null; confirmIntent = null; sessionId = -1 }
 }
 
 /** Wynik instalacji; prośba o potwierdzenie otwiera systemowe okno. */

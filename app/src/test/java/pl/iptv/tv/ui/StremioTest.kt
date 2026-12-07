@@ -456,14 +456,15 @@ class StremioTest {
         p.onError(decoderInitError(androidx.media3.common.MimeTypes.AUDIO_TRUEHD), 91_000); idle()
         assertEquals("Telewizor nie potrafi zdekodować formatu Dolby TrueHD.", p.failure)
         assertFalse(p.player!!.playWhenReady && p.player!!.playbackState != androidx.media3.common.Player.STATE_IDLE)
-        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
-        assertTrue(d.isShowing)
-        assertEquals("Wybierz inne źródło", d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).text)
-        assertEquals("Odtwórz w zewnętrznym odtwarzaczu", d.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).text)
+        // (po 7.45) okno błędu w stylu motywu: komunikat i dwie karty z ikonami
+        val d = p.failureDialog!!
+        assertTrue(d.isShowing); assertEquals(listOf("other", "external"), d.keys)
+        assertEquals("Wybierz inne źródło", d.row("other")!!.label); assertEquals("Odtwórz w zewnętrznym odtwarzaczu", d.row("external")!!.label)
+        assertEquals(PlayerIcon.PLUG, d.row("other")!!.icon); assertTrue(d.notes.single().startsWith("Telewizor nie potrafi"))
         // bez zewnętrznego odtwarzacza – komunikat, okno wraca
-        d.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick(); idle()
+        d.click("external"); idle()
         assertFalse(p.isFinishing)
-        assertTrue((ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog).isShowing)
+        assertTrue(p.failureDialog!!.isShowing)
         // z zainstalowanym odtwarzaczem – okno wyboru aplikacji z tym strumieniem
         shadowOf(ctx.packageManager).addResolveInfoForIntent(D.externalView(s.url, "Film Testowy", 0, emptyMap()),
             android.content.pm.ResolveInfo().apply { activityInfo = android.content.pm.ActivityInfo().apply { packageName = "org.videolan.vlc"; name = "Player" } })
@@ -483,8 +484,7 @@ class StremioTest {
         // błąd sieci – bez prób z dekoderem, od razu okno; „Wybierz inne źródło” zamyka odtwarzacz (pod spodem lista źródeł)
         p.onError(androidx.media3.common.PlaybackException("x", null, androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED), 0); idle()
         assertEquals(D.Stage.NORMAL, p.decoderStage)
-        val d = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
-        d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick(); idle()
+        p.failureDialog!!.click("other"); idle()
         assertTrue(p.isFinishing)
     }
 }

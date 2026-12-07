@@ -90,6 +90,7 @@ object RemoteRelay {
             .put("epg", Repository.allChannels.count { it.epgKey != null }).put("lists", pl.iptv.tv.data.Playlists.all().size)
             .put("watching", Repository.byKey(Prefs.lastChannel)?.name ?: "").put("msg", msg).put("ts", System.currentTimeMillis())
             // kod aktywacji (XXXX-XXXX) – administrator łączy raport z wpisem w „Moich urządzeniach”
+            .put("rc", RemoteControl.VERSION)
             .put("act", runCatching { pl.iptv.tv.data.Activation.code }.getOrDefault(""))
             // listy na urządzeniu – wybór aktywnej listy z panelu administratora
             .put("playlists", org.json.JSONArray().apply {
@@ -100,14 +101,38 @@ object RemoteRelay {
             })
     }
 
-    /** Wysyła stan urządzenia do skrzynki administratora (wiadomość tekstowa, szyfrowana kodem administratora). */
-    fun report(msg: String = "") {
+    /** Wysyła stan urządzenia do skrzynki administratora (szyfrowany kodem administratora; [rid] – odpowiedź na polecenie). */
+    fun report(msg: String = "", rid: String = "") {
         val admin = Prefs.adminCode
         if (RelayCrypto.normalize(admin).length != 12) return
-        val body = Base64.encodeToString(encrypt(admin, status(msg).toString().toByteArray()), Base64.NO_WRAP)
-        val req = Request.Builder().url("$server/${RelayCrypto.adminTopic(admin)}").post(body.toRequestBody("text/plain".toMediaType())).build()
-        Repository.http.newCall(req).execute().use { if (!it.isSuccessful) throw IOException("Przekaźnik: HTTP ${it.code}") }
+        val st = status(msg); if (rid.isNotBlank()) st.put("rid", rid)
+        post(admin, st, compress = false)      // raport czytają też starsze wersje Admina (bez rozpakowywania)
         Prefs.adminLastReport = System.currentTimeMillis()
+    }
+
+    /**
+     * (Po 7.45) Wiadomość do skrzynki administratora: mała – tekst (base64), duża – załącznik (PUT z nazwą pliku); treść
+     * szyfrowana, a przy [compress] – kompresowana ([RelayCrypto.pack]; tylko odpowiedzi dla Admina 2.5+).
+     */
+    fun post(admin: String, j: JSONObject, compress: Boolean = true) {
+        val blob = if (compress) RelayCrypto.pack(admin, j.toString()) else RelayCrypto.encrypt(admin, j.toString().toByteArray())
+        val url = "$server/${RelayCrypto.adminTopic(admin)}"
+        val b64 = Base64.encodeToString(blob, Base64.NO_WRAP)
+        val req = if (b64.length <= TEXT_MAX) Request.Builder().url(url).post(b64.toRequestBody("text/plain".toMediaType())).build()
+            else Request.Builder().url(url).header("Filename", "wynik.bin").put(blob.toRequestBody("application/octet-stream".toMediaType())).build()
+        Repository.http.newCall(req).execute().use { if (!it.isSuccessful) throw IOException("Przekaźnik: HTTP ${it.code}") }
+    }
+    /** Najdłuższa wiadomość tekstowa przekaźnika (ntfy: 4096 bajtów – dłuższa byłaby obcięta albo odrzucona). */
+    const val TEXT_MAX = 3_800
+
+    /** (Po 7.45) Odpowiedź na polecenie zdalnego sterowania (`rc_…`) – z tym samym `rid`. */
+    fun result(rid: String, cmd: String, r: RemoteControl.CmdResult) {
+        val admin = Prefs.adminCode
+        if (RelayCrypto.normalize(admin).length != 12) return
+        val j = JSONObject().put("type", "result").put("id", deviceId()).put("rid", rid).put("cmd", cmd).put("ok", r.ok).put("msg", r.msg)
+            .put("ts", System.currentTimeMillis()).put("rc", RemoteControl.VERSION)
+        r.data?.let { j.put("data", it) }
+        post(admin, j)
     }
 
     /** Polecenie od administratora; zwraca opis wyniku. */
@@ -149,7 +174,56 @@ object RemoteRelay {
 
     // ---------------- odbiór (telewizor) ----------------
 
-    /** Jednorazowe sprawdzenie skrzynki; zwraca liczbę odebranych list. Poza wątkiem głównym. */
+    /** Identyfikatory przetworzonych wiadomości (strumień i odpytywanie mogą dostarczyć tę samą wiadomość). */
+    private val seen = LinkedHashSet<String>()
+    /** Polecenia wykonywane po kolei poza wątkiem odbioru (diagnostyka kanału trwa kilkanaście sekund). */
+    private val commands = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "RemoteCmd").apply { isDaemon = true } }
+    /** Polecenia wykonywane od razu w wątku odbioru (Robolectric – testy czytają odpowiedź zaraz po odpytaniu). */
+    var directForTest = android.os.Build.FINGERPRINT == "robolectric"
+
+    /** Wynik [process]: nic, dane (lista / aktualizacja – raport „Odebrano dane”), polecenie (raportuje samo). */
+    const val P_NONE = 0; const val P_DATA = 1; const val P_CMD = 2
+
+    /** Jedna wiadomość przekaźnika (zdarzenie `message`). */
+    fun process(m: JSONObject, code: String): Int {
+        if (m.optString("event") != "message") return P_NONE
+        val mid = m.optString("id")
+        synchronized(seen) {
+            if (mid.isNotBlank() && !seen.add("$server|${m.optString("topic", code)}|$mid")) return P_NONE
+            while (seen.size > 300) seen.remove(seen.first())
+        }
+        if (mid.isNotBlank()) Prefs.relaySince = mid
+        val blob = runCatching {
+            m.optJSONObject("attachment")?.optString("url")?.takeIf { it.isNotBlank() }?.let { u ->
+                Repository.http.newCall(Request.Builder().url(u).build()).execute().use { r -> r.body!!.bytes() }
+            } ?: Base64.decode(m.optString("message"), Base64.DEFAULT)
+        }.getOrNull() ?: return P_NONE
+        val json = runCatching { JSONObject(RelayCrypto.unpack(code, blob)) }.getOrNull() ?: return P_NONE   // nie nasz / zły kod
+        // wersja zabezpieczona: bez zdalnych poleceń i instalacji (administrator tylko aktywuje / blokuje)
+        if (pl.iptv.tv.BuildConfig.SECURE && json.optString("type") in setOf("cmd", "apk")) return P_NONE
+        if (json.optString("type") == "cmd") {
+            if (json.optString("pin") != Prefs.remotePin) return P_NONE
+            val cmd = json.optString("cmd"); val rid = json.optString("rid")
+            val job = Runnable {
+                if (cmd.startsWith("rc_")) {
+                    val r = RemoteControl.execute(RemoteServer.appContext, json)
+                    runCatching { result(rid, cmd, r) }.onFailure { android.util.Log.w("RemoteRelay", "odpowiedź: ${it.message}") }
+                } else { val res = command(json); runCatching { report(res, rid) } }
+            }
+            if (directForTest) job.run() else commands.execute(job)
+            return P_CMD
+        }
+        if (json.optString("type") == "apk")
+            return if (RemoteServer.receiveApk(json.optString("pin"), Base64.decode(json.optString("apk"), Base64.DEFAULT)).first) P_DATA else P_NONE
+        val file = json.optString("file").takeIf { it.isNotEmpty() }?.let { Base64.decode(it, Base64.DEFAULT) } ?: ByteArray(0)
+        return if (RemoteServer.receive(json.optString("pin"), json.optString("name"), json.optString("url"), file,
+            json.optString("epg"), json.optString("expiry"), json.optBoolean("activate", false)).first) P_DATA else P_NONE
+    }
+
+    /** Dane (listy, aktualizacje) w ostatnim [pollOnce] – raport „Odebrano dane” tylko dla nich (polecenia raportują same). */
+    @Volatile var lastPollData = 0; private set
+
+    /** Jednorazowe sprawdzenie skrzynki; zwraca liczbę przyjętych wiadomości (dane i polecenia). Poza wątkiem głównym. */
     fun pollOnce(): Int {
         val code = ensureCode()
         val since = Prefs.relaySince.ifBlank { "all" }
@@ -157,35 +231,66 @@ object RemoteRelay {
         val body = Repository.http.newCall(req).execute().use {
             if (!it.isSuccessful) throw IOException("Przekaźnik: HTTP ${it.code}"); it.body!!.string()
         }
-        var n = 0
+        var n = 0; var data = 0
         for (line in body.lines()) {
             if (line.isBlank()) continue
             val m = runCatching { JSONObject(line) }.getOrNull() ?: continue
-            if (m.optString("event") != "message") continue
-            Prefs.relaySince = m.optString("id").ifBlank { Prefs.relaySince }
-            val blob = runCatching {
-                m.optJSONObject("attachment")?.optString("url")?.takeIf { it.isNotBlank() }?.let { u ->
-                    Repository.http.newCall(Request.Builder().url(u).build()).execute().use { r -> r.body!!.bytes() }
-                } ?: Base64.decode(m.optString("message"), Base64.DEFAULT)
-            }.getOrNull() ?: continue
-            val json = runCatching { JSONObject(String(decrypt(code, blob))) }.getOrNull() ?: continue   // nie nasz / zły kod
-            // wersja zabezpieczona: bez zdalnych poleceń i instalacji (administrator tylko aktywuje / blokuje)
-            if (pl.iptv.tv.BuildConfig.SECURE && json.optString("type") in setOf("cmd", "apk")) continue
-            if (json.optString("type") == "cmd") {
-                if (json.optString("pin") == Prefs.remotePin) { val m = command(json); runCatching { report(m) }; n++ }
-                continue
-            }
-            if (json.optString("type") == "apk") {
-                val res = RemoteServer.receiveApk(json.optString("pin"), Base64.decode(json.optString("apk"), Base64.DEFAULT))
-                if (res.first) n++
-                continue
-            }
-            val file = json.optString("file").takeIf { it.isNotEmpty() }?.let { Base64.decode(it, Base64.DEFAULT) } ?: ByteArray(0)
-            val res = RemoteServer.receive(json.optString("pin"), json.optString("name"), json.optString("url"), file,
-                json.optString("epg"), json.optString("expiry"), json.optBoolean("activate", false))
-            if (res.first) n++
+            val k = runCatching { process(m, code) }.getOrDefault(P_NONE)
+            if (k != P_NONE) n++; if (k == P_DATA) data++
         }
+        lastPollData = data
         return n
+    }
+
+    // ---------------- (Po 7.45) strumień: polecenia od razu, bez czekania na odpytanie ----------------
+
+    /** Połączenie strumieniowe ze skrzynką (ntfy wysyła wiadomości od razu, co ~45 s znak życia). */
+    @Volatile private var streamAt = 0L
+    @Volatile private var streamCall: okhttp3.Call? = null
+    private var streamThread: Thread? = null
+    /** Strumień działa (ostatni znak życia w [STREAM_ALIVE_MS]) – odpytywanie co 30 s pomijane. */
+    val streamAlive: Boolean get() = android.os.SystemClock.elapsedRealtime() - streamAt < STREAM_ALIVE_MS
+    const val STREAM_ALIVE_MS = 100_000L
+    val STREAM_BACKOFF = listOf(3_000L, 10_000L, 30_000L, 60_000L)
+    /** Wiadomości odebrane strumieniem (testy / dziennik). */
+    @Volatile var streamed = 0; private set
+    private val streamHttp by lazy { Repository.http.newBuilder().readTimeout(STREAM_ALIVE_MS, java.util.concurrent.TimeUnit.MILLISECONDS).callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build() }
+
+    /** Jedna sesja strumienia (do zerwania); wiadomości przekazywane do [process]. */
+    fun streamOnce(onLine: (String) -> Unit = {}) {
+        val code = ensureCode()
+        val req = Request.Builder().url("$server/${topic(code)}/json?since=${Prefs.relaySince.ifBlank { "all" }}").build()
+        val call = streamHttp.newCall(req); streamCall = call
+        call.execute().use { r ->
+            if (!r.isSuccessful) throw IOException("Przekaźnik: HTTP ${r.code}")
+            val src = r.body!!.source()
+            streamAt = android.os.SystemClock.elapsedRealtime()
+            while (true) {
+                val line = src.readUtf8Line() ?: break
+                streamAt = android.os.SystemClock.elapsedRealtime()
+                if (line.isBlank()) continue
+                onLine(line)
+                val m = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                when (runCatching { process(m, code) }.getOrDefault(P_NONE)) {
+                    P_DATA -> { streamed++; runCatching { report("Odebrano dane") } }
+                    P_CMD -> streamed++
+                }
+            }
+        }
+    }
+
+    private fun startStream() {
+        if (streamThread != null || android.os.Build.FINGERPRINT == "robolectric") return
+        streamThread = Thread({
+            var fails = 0
+            while (thread != null) {
+                val ok = runCatching { streamOnce() }.isSuccess
+                streamAt = 0
+                if (thread == null) break
+                fails = if (ok) 0 else fails + 1
+                runCatching { Thread.sleep(STREAM_BACKOFF[(fails - 1).coerceIn(0, STREAM_BACKOFF.size - 1)].let { if (ok) 1_000L else it }) }
+            }
+        }, "RemoteRelayStream").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     }
 
     fun start(c: Context) {
@@ -197,14 +302,19 @@ object RemoteRelay {
         val h = Handler(t.looper); handler = h
         val loop = object : Runnable {
             override fun run() {
-                runCatching { if (pollOnce() > 0) report("Odebrano dane") }
+                // strumień działa – wiadomości przychodzą nim od razu; odpytywanie tylko jako zapas
+                if (!streamAlive) runCatching { pollOnce(); if (lastPollData > 0) report("Odebrano dane") }
                 if (Prefs.adminCode.isNotBlank() && !reportedToday()) runCatching { report("Pierwsze włączenie dzisiaj") }
                 h.postDelayed(this, POLL_MS)
             }
         }
         h.post(loop)
+        startStream()
     }
 
-    fun stop() { thread?.quitSafely(); thread = null; handler = null }
+    fun stop() {
+        thread?.quitSafely(); thread = null; handler = null
+        runCatching { streamCall?.cancel() }; streamThread = null
+    }
     val running get() = thread != null
 }

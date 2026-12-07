@@ -1032,19 +1032,11 @@ class YtPlayerActivity : AppCompatActivity() {
             val sec = (player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L) / 1000
             lifecycleScope.launch {
                 val t = YtLyrics.find(title, ch, sec, id)
-                if (videoId == id && ::stage.isInitialized) { stage.setLyricDelay(YtLyrics.delayFor(id)); stage.setLyrics(t) }
+                if (videoId == id && ::stage.isInitialized) { stage.setLyricDelay(YtLyrics.delayFor(id)); stage.setLyrics(t); YtLyrics.shown(id, t) }
             }
         }
         override fun lyricDelayChanged(ms: Long) { YtLyrics.saveDelay(videoId, ms) }
-        override fun skippedBefore(posMs: Long): Long {
-            var covered = 0L; var sum = 0L
-            for (s in segments.sortedBy { it.startMs }) {
-                val a = maxOf(s.startMs, covered); val b = minOf(s.endMs, posMs)
-                if (b > a) sum += b - a
-                covered = maxOf(covered, s.endMs)
-            }
-            return sum
-        }
+        override fun skippedBefore(posMs: Long): Long = YtEngine.skippedBefore(posMs, segments)
     }
 
     // ---------------- obraz w obrazie (PiP) ----------------

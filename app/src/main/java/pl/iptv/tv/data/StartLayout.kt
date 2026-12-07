@@ -22,7 +22,11 @@ object StartLayout {
                      /** Logo / ikona na całym kafelku ([COVER_LABELS]) i kształt rogów ([SHAPE_LABELS]). */
                      val cover: Int = COVER_OFF, val shape: Int = SHAPE_ROUND,
                      /** (7.42) Nagłówek sekcji ([HEAD_LABELS]), kolor znacznika ([DOT_LABELS]), limit kafelków ([LIMITS]; 0 – bez limitu). */
-                     val head: Int = HEAD_NORMAL, val dot: Int = 0, val max: Int = 0) {
+                     val head: Int = HEAD_NORMAL, val dot: Int = 0, val max: Int = 0,
+                     /** (7.46) Kalendarz: wygląd dni ([CAL_LOOKS]), szczegóły wydarzeń ([CAL_INFO_LABELS]), ukryte rodzaje wydarzeń (maska bitów wg [CAL_KINDS]). */
+                     val cal: Int = CAL_TILES, val calInfo: Int = CAL_INFO_AUTO, val calHide: Int = 0,
+                     /** (Po 7.45) Widżety: styl karty ([WIDGET_LOOKS]); szybkie akcje: wygląd przycisków ([BUTTON_LOOKS]; 0 – karty z opisem). */
+                     val widget: Int = WL_GLASS, val btn: Int = BTN_CARDS) {
         val isDefault get() = this == DEFAULT_STYLE
         val scaleFactor get() = SCALES.getOrElse(scale) { 1f }
         val alphaFactor get() = ALPHAS.getOrElse(alpha) { 100 } / 100f
@@ -45,6 +49,17 @@ object StartLayout {
     /** Wyniki ([Scores] / [ScoreData]): mecze obserwowanych / ligi / drużyny, tabela ligi, nadchodząca kolejka, terminarz drużyny. */
     const val SC_RESULTS = "scores"; const val SC_TABLE = "sctable"; const val SC_ROUND = "scround"; const val SC_TEAM = "scteam"
     const val CALENDAR = "calendar"
+    /** (7.46) Program TV: „Dziś wieczorem” (główne pozycje wieczoru), „Filmy w TV” (filmy z programu na najbliższą dobę); nagrania. */
+    const val TV_PRIME = "tvprime"; const val TV_MOVIES = "tvmovies"; const val RECORDINGS = "recordings"
+    val TV_PICK_TYPES = setOf(TV_PRIME, TV_MOVIES)
+    // ---- kalendarz: wygląd dni i szczegóły wydarzeń ----
+    const val CAL_TILES = 0; const val CAL_CIRCLES = 1; const val CAL_OUTLINE = 2; const val CAL_SHEET = 3
+    val CAL_LOOKS = listOf("Kafelki", "Kółka z numerem dnia", "Obrys (bez wypełnienia)", "Kartka z kalendarza (pasek dnia)")
+    const val CAL_INFO_AUTO = 0; const val CAL_INFO_DOTS = 1; const val CAL_INFO_TITLES = 2; const val CAL_INFO_FULL = 3
+    val CAL_INFO_LABELS = listOf("Automatycznie (wg rozmiaru)", "Same znaczniki", "Godzina i tytuł", "Pełne: godzina, tytuł z programu TV i kanał")
+    /** Rodzaje wydarzeń kalendarza w kolejności bitów [Style.calHide]. */
+    val CAL_KINDS = listOf(StartCalendar.TV to "Transmisje TV", StartCalendar.MATCH to "Mecze", StartCalendar.REMINDER to "Przypomnienia", StartCalendar.NOTE to "Notatki")
+    fun calShows(st: Style, kind: String): Boolean { val i = CAL_KINDS.indexOfFirst { it.first == kind }; return i < 0 || st.calHide and (1 shl i) == 0 }
     /** Źródła [SC_RESULTS]: puste – obserwowane, `l:` + liga, `t:` + [ScoreData.teamArg]. */
     const val SC_LEAGUE = "l:"; const val SC_TEAM_PREFIX = "t:"
     val SPORT_TYPES = setOf(SPORT, SPORT_LIVE, SPORT_NEXT)
@@ -53,6 +68,23 @@ object StartLayout {
     fun isBlock(type: String) = type == SC_TABLE || type == CALENDAR
     /** (Tryb Edycji) Własna grupa aplikacji (np. „Gry”, „Streaming”) i własny rząd skrótów / widżetów systemu. */
     const val APP_GROUP = "appgroup"; const val SHORTCUTS = "shortcuts"
+    /**
+     * (Po 7.45) Widżety: większe karty z treścią na żywo (zegar cyfrowy i analogowy, kartka z datą, pogoda, teraz gra w STube,
+     * teraz w TV, stan urządzenia, sieć, najbliższe wydarzenie) – elementy w [Section.items] ([WIDGET_ITEMS]), styl kart [Style.widget].
+     */
+    const val WIDGETS = "widgets"
+    const val W_CLOCK = "clock"; const val W_ACLOCK = "aclock"; const val W_DATE = "date"; const val W_WEATHER = "weather"; const val W_MUSIC = "music"
+    const val W_TV = "tv"; const val W_DEVICE = "device"; const val W_NET = "net"; const val W_NEXT = "next"
+    val WIDGET_ITEMS = listOf(W_CLOCK to "Zegar cyfrowy", W_ACLOCK to "Zegar analogowy", W_DATE to "Kartka z datą", W_WEATHER to "Pogoda",
+        W_MUSIC to "Teraz gra w STube", W_TV to "Teraz w TV (ostatni kanał)", W_DEVICE to "Stan urządzenia (RAM i pamięć)", W_NET to "Sieć i adres IP",
+        W_NEXT to "Najbliższe wydarzenie z kalendarza")
+    val WIDGET_DEFAULT = listOf(W_CLOCK, W_WEATHER, W_MUSIC, W_DEVICE)
+    fun widgetLabel(key: String) = WIDGET_ITEMS.firstOrNull { it.first == key }?.second ?: key
+    const val WL_GLASS = 0; const val WL_MINIMAL = 1; const val WL_NEON = 2; const val WL_GRADIENT = 3; const val WL_ACCENT = 4; const val WL_OUTLINE = 5; const val WL_PAPER = 6
+    val WIDGET_LOOKS = listOf("Szklana karta", "Minimalistyczny (sam tekst)", "Neon (świecąca ramka)", "Gradient kolorowy", "Pełny kolor akcentu", "Obrys", "Jasna kartka")
+    /** Wygląd przycisków „Szybkich akcji”. */
+    const val BTN_CARDS = 0; const val BTN_ROUND = 1; const val BTN_PILL = 2; const val BTN_SQUARE = 3; const val BTN_COLOR = 4; const val BTN_NEON = 5
+    val BUTTON_LOOKS = listOf("Karty z opisem", "Okrągłe ikony", "Pigułki z ikoną", "Duże kwadratowe przyciski", "Kolorowe kafelki", "Neonowe przyciski")
     /**
      * (7.42) Sekcja mieszana – kafelki z różnych kategorii układane ręcznie. Elementy w [Section.items] z przedrostkiem rodzaju:
      * [MIX_APP] + identyfikator aplikacji, [MIX_CH] + klucz kanału, [MIX_SYS] + klucz skrótu ([sysItems]), [MIX_YT] – playlista / kanał STube ([ytItem]).
@@ -121,8 +153,10 @@ object StartLayout {
     const val SRC_FAV = "fav"; const val SRC_RECENT = "recent"; const val SRC_KEYS = "k:"
     /** Zakładki STube ([STUBE]). */
     const val YT_FOR_YOU = "foryou"; const val YT_SUBS = "subs"; const val YT_MIXES = "mixes"; const val YT_TRENDING = "trending"; const val YT_LINKS = "links"
+    /** (7.46) Z historii STube: rozpoczęte filmy, „Do obejrzenia później”, ostatnio oglądane. */
+    const val YT_CONTINUE = "continue"; const val YT_LATER = "later"; const val YT_HISTORY = "history"
     val YT_SOURCES = listOf(YT_FOR_YOU to "Dla Ciebie", YT_SUBS to "Subskrypcje", YT_MIXES to "Składanki / Playlisty muzyczne",
-        YT_TRENDING to "Na czasie", YT_LINKS to "Zapisane linki")
+        YT_TRENDING to "Na czasie", YT_LINKS to "Zapisane linki", YT_CONTINUE to "Kontynuuj oglądanie", YT_LATER to "Do obejrzenia później", YT_HISTORY to "Ostatnio oglądane")
 
     // ---- wygląd kart ----
     const val SCALE_DEFAULT = 1
@@ -164,7 +198,7 @@ object StartLayout {
     fun ratiosFor(type: String): List<Int> = when (type) {
         FAV, APP_GROUP, APPS -> listOf(RATIO_AUTO, RATIO_16_9, RATIO_1_1, RATIO_2_3, RATIO_PILL)
         SYSTEM, SHORTCUTS -> listOf(RATIO_AUTO, RATIO_1_1, RATIO_PILL)
-        NOW, GUIDE, SPORT, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_ROUND, SC_TEAM, SC_TABLE, CALENDAR -> listOf(RATIO_AUTO)
+        NOW, GUIDE, SPORT, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_ROUND, SC_TEAM, SC_TABLE, CALENDAR, TV_PRIME, TV_MOVIES -> listOf(RATIO_AUTO)
         else -> listOf(RATIO_AUTO, RATIO_16_9, RATIO_1_1, RATIO_2_3)
     }
     /** Sekcja „Wszystkie aplikacje” jest zawsze siatką – układu nie zmienia, tylko liczbę kolumn. */
@@ -187,13 +221,13 @@ object StartLayout {
     val SYS_DEFAULT = listOf(SYS_DISK, SYS_USB, SYS_ANDROID, SYS_DISPLAY, SYS_SOUND, SYS_APPS, SYS_ACCESS, SYS_DIPTV)
 
     /** Rodzaje, których może być kilka na pulpicie (różne źródła / zawartość). */
-    val MULTI = setOf(MIX, CHANNELS, NOW, GUIDE, TOP10, STUBE, APP_GROUP, SHORTCUTS, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM, CALENDAR)
+    val MULTI = setOf(MIX, WIDGETS, MACROS, CHANNELS, NOW, GUIDE, TOP10, STUBE, APP_GROUP, SHORTCUTS, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM, CALENDAR, TV_PRIME, TV_MOVIES)
     /** Rodzaje z parametrem źródła („Konfiguruj źródło”). */
-    val CONFIGURABLE = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, MACROS, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM, CALENDAR)
+    val CONFIGURABLE = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, MACROS, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM, CALENDAR, TV_PRIME, TV_MOVIES)
     /** Rodzaje, których źródło trzeba wskazać już przy dodawaniu (liga / drużyna). */
     val SOURCE_REQUIRED = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, SC_TABLE, SC_ROUND, SC_TEAM)
     /** Rodzaje z własną listą elementów w [Section.items]. */
-    val WITH_ITEMS = setOf(APP_GROUP, SHORTCUTS, SYSTEM, MIX)
+    val WITH_ITEMS = setOf(APP_GROUP, SHORTCUTS, SYSTEM, MIX, WIDGETS)
     const val MAX = 24
 
     /** Kategorie okna „+ Dodaj sekcję”. */
@@ -206,7 +240,9 @@ object StartLayout {
 
     /** [key] – pozycja okna dodawania (jeden rodzaj może mieć kilka gotowych wariantów: [preset] elementów i [presetTitle] nagłówka). */
     class Kind(val type: String, val label: String, val note: String, val cat: Int = CAT_PLAYER, val key: String = type,
-               val preset: List<String> = emptyList(), val presetTitle: String = "")
+               val preset: List<String> = emptyList(), val presetTitle: String = "",
+               /** (Po 7.45) Wygląd nowej sekcji (np. przyciski okrągłe, widżety neonowe); null – domyślny. */
+               val style: Style? = null)
     /** Rodzaje sekcji w oknie „+ Dodaj sekcję” (kolejność okna). */
     val KINDS = listOf(
         Kind(FAV, "Ulubione aplikacje", "Przypięte aplikacje jako banery 16:9", CAT_APPS),
@@ -224,7 +260,10 @@ object StartLayout {
         Kind(CHANNELS, "Kanały TV", "Ulubione, ostatnio oglądane albo wybrana grupa"),
         Kind(NOW, "Co teraz leci w TV", "Bieżące audycje z postępem i następną pozycją"),
         Kind(GUIDE, "Program TV", "Nadchodzące audycje wybranych kanałów"),
-        Kind(CALENDAR, "Kalendarz", "Tydzień, dwa tygodnie, miesiąc albo lista – transmisje, mecze obserwowanych, przypomnienia, notatki"),
+        Kind(TV_PRIME, "Dziś wieczorem w TV", "Główne pozycje wieczoru (19:30–22:30) na wybranych kanałach – z przypomnieniem i kalendarzem"),
+        Kind(TV_MOVIES, "Filmy w TV", "Filmy z programu TV na najbliższą dobę – trwające i nadchodzące"),
+        Kind(RECORDINGS, "Nagrania", "Trwające, zaplanowane i gotowe nagrania – odtwarzanie jednym kliknięciem"),
+        Kind(CALENDAR, "Kalendarz", "Trzy dni, tydzień, dwa lub cztery tygodnie, miesiąc albo lista – transmisje z kanałem, mecze obserwowanych, przypomnienia, notatki"),
         Kind(SHORTCUTS, "Aktualizacja aplikacji", "Bieżąca wersja i przycisk „Sprawdź aktualizacje”", CAT_PLAYER, "shortcuts:update", listOf(SYS_UPDATE), "Aktualizacja"),
         Kind(SHORTCUTS, "Skróty ustawień D-iptv Player", "Wybrane karty Ustawień jako kafelki (Listy, Wygląd, Odtwarzanie…)", CAT_PLAYER, "shortcuts:app",
             listOf(SYS_SET + 0, SYS_SET + 1, SYS_SET + 3, SYS_SET + 4, SYS_SET + 8), "Ustawienia aplikacji"),
@@ -241,6 +280,12 @@ object StartLayout {
         Kind(ST_LIBRARY, "Stremio – Moja biblioteka / Nowe odcinki", "Tytuły „Do obejrzenia” z oznaczeniem nowych odcinków"),
         Kind(CINEMA, "Obecnie w kinach / Premiery", "Repertuar kin z TMDB"),
         Kind(MACROS, "Szybkie akcje D-iptv Player", "Ostatni kanał, tryb muzyczny STube, ostatnie wideo, wybrane kanały"),
+        Kind(WIDGETS, "Widżety", "Zegar, pogoda, teraz gra, stan urządzenia – większe karty z treścią na żywo w wybranym stylu", CAT_SYSTEM),
+        Kind(WIDGETS, "Widżet: zegar analogowy i data", "Duży zegar ze wskazówkami i kartka z kalendarza", CAT_SYSTEM, "widgets:clock", listOf(W_ACLOCK, W_DATE, W_WEATHER), "Zegar i data", Style(widget = WL_NEON)),
+        Kind(WIDGETS, "Widżet: teraz gra", "Bieżący utwór STube i audycja ostatniego kanału z postępem", CAT_PLAYER, "widgets:now", listOf(W_MUSIC, W_TV), "Teraz gra", Style(widget = WL_GRADIENT)),
+        Kind(WIDGETS, "Widżet: stan urządzenia", "Pierścienie RAM i pamięci, sieć i adres IP", CAT_SYSTEM, "widgets:device", listOf(W_DEVICE, W_NET), "Urządzenie", Style(widget = WL_OUTLINE)),
+        Kind(MACROS, "Przyciski szybkich akcji", "Szukaj, przypomnienia, nagrania, losowy kanał, zwolnij RAM, uśpij – okrągłe przyciski", CAT_PLAYER, "macros:buttons",
+            listOf("search", "reminders", "random", "recordings", "boost", "sleep").map { "m:" + it }, "Przyciski", Style(btn = BTN_ROUND)),
     )
     fun kind(type: String) = KINDS.firstOrNull { it.type == type }
 
@@ -257,13 +302,16 @@ object StartLayout {
 
     private fun styleJson(s: Style) = JSONObject().put("sc", s.scale).put("r", s.ratio).put("l", s.layout).put("c", s.columns)
         .put("lb", s.labels).put("al", s.alpha).put("g", s.gap).put("f", s.focus).put("cv", s.cover).put("sh", s.shape).put("hd", s.head).put("dt", s.dot).put("mx", s.max)
+        .apply { if (s.cal != CAL_TILES) put("cl", s.cal); if (s.calInfo != CAL_INFO_AUTO) put("ci", s.calInfo); if (s.calHide != 0) put("ck", s.calHide); if (s.widget != WL_GLASS) put("wg", s.widget); if (s.btn != BTN_CARDS) put("bt", s.btn) }
 
     private fun styleOf(o: JSONObject?): Style = if (o == null) DEFAULT_STYLE else Style(
         o.optInt("sc", SCALE_DEFAULT).coerceIn(0, SCALES.size - 1), o.optInt("r", RATIO_AUTO).coerceIn(0, RATIO_LABELS.size - 1),
         o.optInt("l", LAYOUT_ROW).coerceIn(0, 2), o.optInt("c", COLUMNS_DEFAULT).coerceIn(COLUMNS_MIN, COLUMNS_MAX), o.optBoolean("lb", true),
         o.optInt("al", 0).coerceIn(0, ALPHAS.size - 1), o.optInt("g", GAP_DEFAULT).coerceIn(0, GAPS.size - 1), o.optInt("f", FOCUS_THEME).coerceIn(0, FOCUS_LABELS.size - 1),
         o.optInt("cv", COVER_OFF).coerceIn(0, COVER_LABELS.size - 1), o.optInt("sh", SHAPE_ROUND).coerceIn(0, SHAPE_LABELS.size - 1),
-        o.optInt("hd", HEAD_NORMAL).coerceIn(0, HEAD_LABELS.size - 1), o.optInt("dt", 0).coerceIn(0, DOT_LABELS.size - 1), o.optInt("mx", 0).let { if (it in LIMITS) it else 0 })
+        o.optInt("hd", HEAD_NORMAL).coerceIn(0, HEAD_LABELS.size - 1), o.optInt("dt", 0).coerceIn(0, DOT_LABELS.size - 1), o.optInt("mx", 0).let { if (it in LIMITS) it else 0 },
+        o.optInt("cl", CAL_TILES).coerceIn(0, CAL_LOOKS.size - 1), o.optInt("ci", CAL_INFO_AUTO).coerceIn(0, CAL_INFO_LABELS.size - 1), o.optInt("ck", 0).coerceIn(0, (1 shl CAL_KINDS.size) - 1),
+        o.optInt("wg", WL_GLASS).coerceIn(0, WIDGET_LOOKS.size - 1), o.optInt("bt", BTN_CARDS).coerceIn(0, BUTTON_LOOKS.size - 1))
 
     private fun sectionJson(s: Section) = JSONObject().put("id", s.id).put("t", s.type).put("a", s.arg).apply {
         if (s.hidden) put("h", true)
@@ -352,7 +400,7 @@ object StartLayout {
     // ---------------- zakładki sekcji (Po 7.43) ----------------
 
     /** Rodzaje sekcji, które mogą mieć kilka źródeł jako zakładki (pigułki pod nagłówkiem sekcji). */
-    val TABBED get() = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM)
+    val TABBED get() = setOf(CHANNELS, NOW, GUIDE, TOP10, STUBE, SPORT_LIVE, SPORT_NEXT, SC_RESULTS, SC_TABLE, SC_ROUND, SC_TEAM, TV_PRIME, TV_MOVIES)
     const val TAB_MAX = 8
     /** Zakładki sekcji w kolejności; pusta lista – sekcja ma jedno źródło. */
     fun tabsOf(s: Section): List<String> = if (s.type in TABBED && s.tabs.size >= 2) s.tabs else emptyList()
@@ -401,10 +449,36 @@ object StartLayout {
     fun hasOwnItems(s: Section) = s.type !in SCORE_TYPES && s.type != CALENDAR && s.type != TOP10 && s.type != STUBE && hasOwn(s)
     private fun hasOwn(s: Section) = s.type == FAV || s.type in WITH_ITEMS || s.arg.startsWith(SRC_KEYS) || s.type == MACROS
 
+    // ---- „Szybkie akcje” ([MACROS]) – lista elementów jak w innych sekcjach ----
+    const val MACRO_ACT = "m:"; const val MACRO_CH = "c:"
+    /** Akcje do wyboru: identyfikator → nazwa. */
+    val MACRO_ITEMS = listOf("last" to "Ostatni kanał", "fav" to "Ulubione kanały", "music" to "Tryb muzyczny STube", "video" to "Ostatnie wideo",
+        "resume" to "Wznów film / serial", "guide" to "Program TV", "live" to "Telewizja na żywo", "stube" to "STube", "stremio" to "Stremio",
+        "epgsearch" to "Szukaj w programie TV", "apps" to "Wszystkie aplikacje", "settings" to "Ustawienia D-iptv Player",
+        "search" to "Szukaj wszędzie", "reminders" to "Przypomnienia", "recordings" to "Nagrania", "editor" to "Edytor listy kanałów", "vod" to "VOD z listy",
+        "random" to "Losowy kanał", "boost" to "Zwolnij pamięć RAM", "sleep" to "Uśpij urządzenie", "wifi" to "Wi-Fi", "bt" to "Bluetooth",
+        "update" to "Sprawdź aktualizacje", "editstart" to "Edytuj pulpit")
+    /** Akcje sekcji bez własnego wyboru (jak przed wprowadzeniem listy). */
+    val MACRO_DEFAULT = listOf("last", "fav", "music", "video", "resume", "guide")
+    fun macroLabel(item: String, channel: (String) -> String? = { null }): String = when {
+        item.startsWith(MACRO_ACT) -> MACRO_ITEMS.firstOrNull { it.first == item.removePrefix(MACRO_ACT) }?.second ?: item
+        item.startsWith(MACRO_CH) -> channel(item.removePrefix(MACRO_CH)) ?: item.removePrefix(MACRO_CH)
+        else -> item
+    }
+    /**
+     * Elementy „Szybkich akcji”: własna lista ([Section.items]) albo – dopóki użytkownik jej nie zmienił – dawny stały zestaw
+     * (ostatni kanał, kanały wskazane w źródle, pozostałe akcje domyślne).
+     */
+    fun macroItems(s: Section): List<String> = s.items.ifEmpty {
+        listOf(MACRO_ACT + "last") + keysOf(s.arg).map { MACRO_CH + it } + MACRO_DEFAULT.drop(1).map { MACRO_ACT + it }
+    }
+
     /** Elementy sekcji w kolejności wyświetlania (identyfikatory aplikacji / klucze skrótów / klucze kanałów). */
     fun itemsOf(s: Section): List<String> = when {
+        s.type == MACROS -> macroItems(s)
         s.type == FAV -> pinned()
         s.type == SYSTEM -> s.items.ifEmpty { SYS_DEFAULT }
+        s.type == WIDGETS -> s.items.ifEmpty { WIDGET_DEFAULT }
         s.type in WITH_ITEMS -> s.items
         else -> keysOf(s.arg)
     }
@@ -412,7 +486,7 @@ object StartLayout {
     private fun putItems(s: Section, l: List<String>) {
         when {
             s.type == FAV -> setPinned(l)
-            s.type in WITH_ITEMS -> setItems(s.id, l)
+            s.type in WITH_ITEMS || s.type == MACROS -> setItems(s.id, l)
             else -> setArg(s.id, keysArg(l))
         }
     }

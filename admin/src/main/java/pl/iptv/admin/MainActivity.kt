@@ -48,16 +48,41 @@ class MainActivity : AppCompatActivity() {
             addView(row(button("Kopiuj") { copy(Admin.code) }, button("Serwer") { editServer() }, button("Nowy kod") { newCode() }))
         })
         info = text("", 13f, Color.LTGRAY)
-        root.addView(row(button("⟳ Odśwież") { refresh() }, button("📚 Listy") { listsManager() }, info))
+        root.addView(row(button("⟳ Odśwież") { refresh() }, button("📚 Listy") { listsManager() }, button("↕ Sortuj") { chooseSort() }))
+        root.addView(info)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         render()
+        // (2.5) powiadomienia o aktywacjach (telefon i zegarek): kanał, zgoda (Android 13+), sprawdzanie w tle
+        Alerts.ensureChannel(this); Alerts.schedule(this)
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !getSharedPreferences("alerts", MODE_PRIVATE).getBoolean("asked", false)) {
+            getSharedPreferences("alerts", MODE_PRIVATE).edit().putBoolean("asked", true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+        }
     }
+
+    /** (2.5) Raporty urządzeń na żywo, gdy panel jest na ekranie (strumień skrzynki administratora). */
+    private var streamJob: kotlinx.coroutines.Job? = null
+    private val renderSoon = Runnable { render() }
+    override fun onStart() {
+        super.onStart()
+        Admin.listener = { type, _ -> if (type == "status") runOnUiThread { handler.removeCallbacks(renderSoon); handler.postDelayed(renderSoon, 300) } }
+        streamJob = lifecycleScope.launch { Admin.stream() }
+    }
+    override fun onStop() { super.onStop(); streamJob?.cancel(); streamJob = null; if (Admin.listener != null) Admin.listener = null }
+
+    private fun chooseSort() = AlertDialog.Builder(this).setTitle("Sortuj moje urządzenia")
+        .setSingleChoiceItems(Admin.SORT_LABELS.toTypedArray(), Admin.sortMode) { d, w -> d.dismiss(); Admin.sortMode = w; render() }
+        .setNegativeButton("Anuluj", null).show()
 
     private val auto = object : Runnable { override fun run() { refresh(quiet = true); handler.postDelayed(this, 30_000) } }
     // po powrocie (np. z Aktywacji) lista od razu z aktualnego stanu, potem pobranie raportów
-    override fun onResume() { super.onResume(); render(); handler.post(auto) }
+    override fun onResume() {
+        super.onResume(); render(); handler.post(auto)
+        lifecycleScope.launch(Dispatchers.IO) { runCatching { Activations.init(this@MainActivity); Alerts.check(this@MainActivity) } }
+    }
     override fun onPause() { super.onPause(); handler.removeCallbacks(auto) }
 
     // ---------------- widoki ----------------
@@ -80,7 +105,7 @@ class MainActivity : AppCompatActivity() {
     private fun render() {
         list.removeAllViews()
         val ds = Admin.devices()
-        list.addView(text("🏠 Moje urządzenia", 18f, ACCENT, bold = true))
+        list.addView(text("🏠 Moje urządzenia  •  ${Admin.SORT_LABELS[Admin.sortMode]}", 18f, ACCENT, bold = true))
         if (ds.isEmpty()) list.addView(text("Brak urządzeń. Wpisz powyższy kod na telewizorze – urządzenie pojawi się w ciągu minuty.", 15f, Color.LTGRAY))
         else list.addView(text("🟢 raport z dzisiaj (wysyłany przy pierwszym włączeniu TV). Aktualny stan: dotknij urządzenia → „Poproś o raport”.", 12f, Color.GRAY))
         ds.forEach { d ->
@@ -113,6 +138,7 @@ class MainActivity : AppCompatActivity() {
             }
             c.addView(text("Lista: ${j.optString("list").ifBlank { "—" }} – $dTxt", 15f, dCol, bold = true))
             d.playlists.takeIf { it.size > 1 }?.let { pl -> c.addView(text("Listy na urządzeniu: " + pl.joinToString(", ") { (if (it.active) "✔ " else "") + it.name }, 13f, Color.LTGRAY)) }
+            if (d.rc > 0) c.addView(text("🎮 zdalne sterowanie dostępne", 12f, Color.parseColor("#64B5F6")))
             c.addView(text("Wersja ${j.optString("ver")} • kanały ${j.optInt("channels")} • z EPG ${j.optInt("epg")} • ${j.optString("model")}", 13f, Color.GRAY))
             j.optString("watching").takeIf { it.isNotBlank() }?.let { c.addView(text("Ostatni kanał: $it", 13f, Color.GRAY)) }
             c.addView(text("Raport: ${ago(d.ts)}" + j.optString("msg").takeIf { it.isNotBlank() }?.let { " – $it" }.orEmpty(), 13f, Color.GRAY))
@@ -146,6 +172,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun actions(d: Device) {
         val items = linkedMapOf<String, () -> Unit>(
+            "🎮 Zdalne sterowanie (kanały, diagnostyka, pulpit, ustawienia)…" to { startActivity(RemoteActivity.intent(this, d.id)) },
             "📋 Wybierz aktywną listę…" to { chooseDeviceList(d) },
             "📚 Wyślij zapisaną listę…" to { chooseSavedList(d) },
             "Wyślij listę (plik .m3u)" to { pickFile { b, n -> b?.let { askList(d, "", it, n) } } },

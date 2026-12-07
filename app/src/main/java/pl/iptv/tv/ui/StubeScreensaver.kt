@@ -40,12 +40,17 @@ object StubeSaver {
     /** Pozycja zapisanego czasu na liście (dawne wartości 2 / 15 / 30 – najbliższa). */
     fun timeIndex(min: Int = pl.iptv.tv.data.Prefs.ytAmbientMin): Int = TIMES.indices.minByOrNull { kotlin.math.abs(TIMES[it] - min) } ?: 3
     /** Style equalizera (kolejność = zapis w [Prefs.ytSaverStyle]). */
-    enum class Style(val label: String) {
+    enum class Style(val label: String, val scene: Boolean = false) {
         NEON_PEAKS("Słupki Neon + Szczyty"),
         MIRROR_WAVE("Lustrzana Fala"),
         PULSAR("Pulsar Kołowy"),
         OLED_MINIMAL("OLED Minimal"),
+        /** (Po 7.45) Ruchome sceny ([SaverScene]) – ogień reaguje na bas. */
+        FIREPLACE("Kominek – ogień", true),
+        EARTH("Ziemia z kosmosu", true),
     }
+    /** Styl z napisami jak w „Pulsarze” (obraz na środku, tytuł pod nim, tekst u góry). */
+    fun centered(s: Style) = s == Style.PULSAR || s == Style.EARTH
 
     const val STYLE_TITLE = "Styl wygaszacza"
     const val MUSIC_TOGGLE = "Wygaszacz z equalizerem podczas muzyki"
@@ -206,7 +211,29 @@ object StubeSaver {
  */
 class StubeScreensaverVisualizer(c: Context) : View(c) {
     var style: StubeSaver.Style = StubeSaver.style
-        set(v) { field = v; shaderKey = 0; invalidate() }
+        set(v) { field = v; shaderKey = 0; updateScene(); invalidate() }
+
+    /** (Po 7.45) Scena ruchoma dla stylów [StubeSaver.Style.scene] – liczona w wątku tła ([SceneWorker]) tylko na ekranie. */
+    var scene: SaverScene? = null; private set
+    private var worker: SceneWorker? = null
+    private var bass = 0f
+
+    private fun updateScene() {
+        val want = style.takeIf { it.scene && isAttachedToWindow }
+        val cur = scene
+        val ok = cur != null && want != null && ((want == StubeSaver.Style.FIREPLACE) == (cur is FireScene))
+        if (ok) return
+        worker?.stop(); worker = null; cur?.release(); scene = null
+        if (want == null) return
+        val s = runCatching {
+            if (want == StubeSaver.Style.FIREPLACE) FireScene(context, low) else EarthScene(context, low)
+        }.getOrNull() ?: return
+        s.host = this; scene = s
+        if (!StubeSaver.testMode) worker = SceneWorker(s).also { it.start() }
+    }
+
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); updateScene() }
+    override fun onDetachedFromWindow() { worker?.stop(); worker = null; scene?.release(); scene = null; super.onDetachedFromWindow() }
     /** Odtwarzanie trwa (false – paski opadają do zera). */
     var playing: () -> Boolean = { false }
     var cover: Bitmap? = null
@@ -283,7 +310,7 @@ class StubeScreensaverVisualizer(c: Context) : View(c) {
                 bar.shader = null
                 bg.shader = LinearGradient(0f, 0f, 0f, h, intArrayOf(Color.BLACK, dim(c1, 0.14f)), null, Shader.TileMode.CLAMP)
             }
-            StubeSaver.Style.OLED_MINIMAL -> { bar.shader = null; bg.shader = null }
+            else -> { bar.shader = null; bg.shader = null }
         }
         glow.shader = bar.shader; glow.alpha = 46
         cap.color = if (style == StubeSaver.Style.NEON_PEAKS) Color.WHITE else c1
@@ -298,6 +325,17 @@ class StubeScreensaverVisualizer(c: Context) : View(c) {
         val play = playing()
         val bands = StubeAudioSpectrumAnalyzer.frame(now, play)
         lastBands = bands; frames++
+        scene?.let { sc ->
+            // bas (pierwsze pasma) – wygładzony, do reakcji sceny na muzykę
+            var lv = 0f; val nb = minOf(6, bands.size); for (i in 0 until nb) lv += bands[i]
+            lv = if (nb > 0) lv / nb else 0f
+            bass += (lv - bass) * (if (lv > bass) 0.35f else 0.08f)
+            sc.level = if (play) bass.coerceIn(0f, 1f) else 0f
+            if (StubeSaver.testMode) sc.step()
+            sc.draw(canvas, w, h, topInset, bottomInset, dt)
+            if (sc.continuous && isShown && !StubeSaver.testMode) postInvalidateOnAnimation()
+            return
+        }
         ensureShaders(w, h)
         if (style == StubeSaver.Style.OLED_MINIMAL) canvas.drawColor(Color.BLACK) else canvas.drawRect(0f, 0f, w, h, bg)
         when (style) {
@@ -305,6 +343,7 @@ class StubeScreensaverVisualizer(c: Context) : View(c) {
             StubeSaver.Style.MIRROR_WAVE -> drawMirror(canvas, w, h, bands)
             StubeSaver.Style.PULSAR -> drawPulsar(canvas, w, h, bands, dt, play)
             StubeSaver.Style.OLED_MINIMAL -> drawOled(canvas, w, h, bands)
+            else -> canvas.drawColor(Color.BLACK)          // scena niegotowa (np. styl zmieniony przed dołączeniem)
         }
         if (isShown && !StubeSaver.testMode) postInvalidateOnAnimation()
     }
@@ -511,7 +550,7 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         val drX = Ui.dp(StubeSaver.DRIFT_X_DP); val drY = Ui.dp(StubeSaver.DRIFT_Y_DP)
         val mx = (sw * 0.05f).toInt() + drX; val my = Ui.dp(24) + drY
         val rowH = Ui.dp(52)
-        val pulsar = s == StubeSaver.Style.PULSAR
+        val pulsar = StubeSaver.centered(s)
         val textBand = StubeSaver.textOn && cues.isNotEmpty()
         // tytuł: jeden wiersz w „Pulsarze” (wyśrodkowany pod kołem) i na niskich ekranach poziomych – więcej miejsca dla equalizera
         titleTv.maxLines = if (pulsar || (wide && sh < Ui.dp(620))) 1 else 2
@@ -529,7 +568,7 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         var top = 0; var bottom = 0
         val lyricLp: LayoutParams
         when (s) {
-            StubeSaver.Style.PULSAR -> {
+            StubeSaver.Style.PULSAR, StubeSaver.Style.EARTH -> {
                 info.layoutParams = LayoutParams(infoW, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(mx, 0, mx, my) }
                 val lyricTop = my + if (underRow) rowH else 0
                 if (!underRow) lyricW = minOf(lyricW, sw - 2 * (mx + Ui.dp(130))).coerceAtLeast(Ui.dp(120))      // obok zegara
@@ -647,7 +686,7 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         if (titleChanged) titleTv.text = title
         val pos = src.positionMs; val dur = src.durationMs
         val time = if (dur > 0) StubeSaver.time(pos) + " / " + StubeSaver.time(dur) else StubeSaver.time(pos)
-        val pulsar = visualizer.style == StubeSaver.Style.PULSAR
+        val pulsar = StubeSaver.centered(visualizer.style)
         // „Pulsar”: wykonawca i czas w jednym wierszu pod tytułem (zwarty blok pod kołem)
         val artistLine = if (pulsar) listOf(src.artist, time).filter { it.isNotBlank() }.joinToString("   ·   ") else src.artist
         if (artistTv.text.toString() != artistLine) artistTv.text = artistLine

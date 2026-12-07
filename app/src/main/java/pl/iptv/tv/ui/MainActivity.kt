@@ -15,6 +15,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.launch
@@ -49,6 +50,8 @@ class MainActivity : BaseActivity() {
         const val EXTRA_AFTER_UPDATE = "after_update"
         /** (7.40) Akcja startowa wykonana w tym procesie (ponowne otwarcie po włączeniu urządzenia tylko przywraca ekran). */
         @Volatile var startActionRan = false; private set
+        /** (po 7.45) Wybudzenie urządzenia – akcja startowa ma się wykonać ponownie ([pl.iptv.tv.WakeStart]). */
+        fun rearmStart() { startActionRan = false }
         private var instances = 0
         /** Lista kanałów istnieje (pod pulpitem / odtwarzaczem). */
         val alive: Boolean get() = aliveForTest ?: (instances > 0)
@@ -116,6 +119,9 @@ class MainActivity : BaseActivity() {
     private var focusedChannel: Channel? = null
     private var shownEpgFor: Channel? = null
     private var initialLoadDone = false
+    /** (po 7.45) Lista z pamięci gotowa (akcja startowa możliwa); akcja startowa zlecona przed wczytaniem listy. */
+    private var listReady = false
+    private var pendingStart = false
     private val searching get() = searchRow.visibility == View.VISIBLE
 
     private val tick = object : Runnable {
@@ -429,6 +435,13 @@ class MainActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // (po 7.45) program TV wczytany / zmieniony w tle albo zegar ustawiony po rozruchu – wiersze kanałów i ramówka od nowa
+        lifecycleScope.launch {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                var seen = Repository.epgVersion.value
+                Repository.epgVersion.collect { v -> if (v != seen) { seen = v; if (listReady) runCatching { refreshEpgOnly() } } }
+            }
+        }
         // (7.40) spóźniony zapasowy start po aktualizacji (alarm / powiadomienie), gdy aplikacja już wróciła na swój ekran:
         // druga lista kanałów nie powstaje – ekran pod spodem zostaje taki, jak jest
         if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_AFTER_UPDATE, false) && alive &&
@@ -707,7 +720,9 @@ class MainActivity : BaseActivity() {
         if (intent.getBooleanExtra(EXTRA_AFTER_UPDATE, false)) return
         // (7.40) tylko gdy akcja startowa jeszcze się w tym procesie nie wykonała (lista otwarta inną drogą) – ponowne
         // otwarcie po włączeniu urządzenia nie uruchamia kanału / ekranu startowego drugi raz
-        if (intent.getBooleanExtra(EXTRA_FROM_BOOT, false) && initialLoadDone && !startActionRan) runStartAction()
+        // (po 7.45) ekran odtworzony przez system po wybudzeniu (lista jeszcze się wczytuje) – akcja startowa zaraz po wczytaniu listy
+        if (intent.getBooleanExtra(EXTRA_FROM_BOOT, false) && !listReady && !startActionRan) pendingStart = true
+        else if (intent.getBooleanExtra(EXTRA_FROM_BOOT, false) && (initialLoadDone || listReady) && !startActionRan) runStartAction()
         // HOME (launcher) przy motywie X25 – pulpit
         // (7.4) „Live TV” z pulpitu (lista już istniała pod pulpitem) – lista zostaje; dawniej od razu wracał pulpit
         else if (intent.getBooleanExtra(EXTRA_SKIP_START, false) && !intent.getBooleanExtra(EXTRA_FROM_DASHBOARD, false) && X25Theme.dashboardOn)
@@ -716,6 +731,7 @@ class MainActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
+        EpgAuto.check()     // (po 7.45) program TV aktualny także w aplikacji działającej dniami
         isResumedNow = true
         // właśnie włączony motyw X25 (Ustawienia) – od razu pulpit
         if (X25Theme.consumeJustEnabled() && X25Theme.dashboardOn) X25Theme.openDashboard(this)
@@ -967,14 +983,14 @@ class MainActivity : BaseActivity() {
             startActivity(Intent(this@MainActivity, SetupActivity::class.java))
             hideStartCover(0)
         } else if (resume != null) restoreAfterUpdate(resume)
-        else firstRunThen { if (runStartAction) runStartAction() else if (!startSettled) settleStart(false) }
+        else firstRunThen { if (runStartAction || pendingStart) { pendingStart = false; runStartAction() } else if (!startSettled) settleStart(false) }; listReady = true
         // (7.40) akcja startowa otwarła ekran (kanał, przewodnik, STube…): najpierw program TV z pamięci urządzenia (pasek
         // informacji kanału ma go od razu), a pobieranie listy i EPG z sieci dopiero po chwili – parsowanie dużej listy
         // w pierwszych sekundach odtwarzania zacinało start kanału na słabszych urządzeniach
-        if (startLaunched) {
-            if (!Repository.epgAutoBlocked && Repository.epg.programmes.isEmpty()) { Repository.loadEpgFromCache(); refreshEpgOnly() }
-            kotlinx.coroutines.delay(startSettleMs)
-        }
+        // (po 7.45) EPG z pamięci zawsze przed odświeżaniem listy z sieci – także gdy start kończy się na pulpicie / liście
+        // (dawniej sekcje Startu i lista czekały na nie do końca pobierania listy: „Brak informacji o programie”)
+        if (!Repository.epgAutoBlocked && Repository.epg.programmes.isEmpty() && Repository.allChannels.isNotEmpty()) { Repository.loadEpgFromCache(); refreshEpgOnly() }
+        if (startLaunched) kotlinx.coroutines.delay(startSettleMs)
         val src = Prefs.playlistSource
         // odświeżenie listy z sieci: pełna przebudowa tylko, gdy zmienił się skład kanałów
         val before = Repository.allChannels.map { it.key }
@@ -1007,7 +1023,7 @@ class MainActivity : BaseActivity() {
         epgLoading = true
         status.text = "Pobieranie EPG…"
         runCatching { Repository.loadEpg() }
-            .onFailure { I18n.makeToast(this@MainActivity, "EPG: ${it.message}", Toast.LENGTH_LONG).show() }
+            .onFailure { I18n.makeToast(this@MainActivity, "EPG: ${it.message}", Toast.LENGTH_LONG).show(); EpgAuto.failed() }
         epgLoading = false
         status.text = ""
         refreshEpgOnly()

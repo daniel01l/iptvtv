@@ -42,6 +42,7 @@ object AiNarrator {
     val MODE_SHORT = listOf("wyłączony", "automatyczny", "zawsze")
     const val SHOW_SUBS = "Pokaż napisy podczas pracy Lektora AI"
     const val VOICE_TITLE = "Głos lektora"
+    const val MODE_HEADER = "Tryb pracy"; const val OPTIONS_HEADER = "Ustawienia"
     const val DUCK_TITLE = "Głośność filmu podczas kwestii lektora"
     /** Poziomy do wyboru: 10…100 % co 10 (100 % – bez ściszania); domyślnie [DUCK_DEFAULT]. */
     val DUCK_LEVELS = (10..100 step 10).toList()
@@ -534,16 +535,22 @@ class AiNarratorLink(private val a: Activity, private val scope: CoroutineScope,
 
     /** Menu podręczne odtwarzacza (pilot i dotyk, okno w stylu motywu): tryb, napisy na ekranie, głos. */
     fun menu() {
-        val items = ArrayList<Pair<String, () -> Unit>>()
-        val m = AiNarrator.mode
-        AiNarrator.MODE_LABELS.forEachIndexed { i, l -> items += ((if (i == m) "✔ " else "") + l) to { setMode(i) } }
-        items += ((if (Prefs.narratorShowSubs) "✔ " else "") + AiNarrator.SHOW_SUBS) to { Prefs.narratorShowSubs = !Prefs.narratorShowSubs; sync() }
-        val voice = Prefs.narratorVoice.coerceIn(NarratorTts.LABELS.indices)
-        items += (AiNarrator.VOICE_TITLE + ": " + NarratorTts.LABELS[voice]) to {
-            Dialogs.choiceCards(a, AiNarrator.VOICE_TITLE, NarratorTts.LABELS, voice, NarratorTts.NOTES) { v -> Prefs.narratorVoice = v; voiceChanged() }
-            Unit
-        }
-        Dialogs.menu(a, AiNarrator.TITLE, items)
+        PlayerSheet(a, AiNarrator.TITLE, PlayerIcon.MIC) {
+            header(AiNarrator.MODE_HEADER)
+            AiNarrator.MODE_LABELS.forEachIndexed { i, l -> row("mode$i", l, selected = i == AiNarrator.mode, close = false) { setMode(i) } }
+            header(AiNarrator.OPTIONS_HEADER)
+            row("subs", AiNarrator.SHOW_SUBS, PlayerIcon.CC, value = if (Prefs.narratorShowSubs) "Tak" else "Nie", close = false) { Prefs.narratorShowSubs = !Prefs.narratorShowSubs; sync() }
+            val voice = Prefs.narratorVoice.coerceIn(NarratorTts.LABELS.indices)
+            row("voice", AiNarrator.VOICE_TITLE, PlayerIcon.AUDIO, detail = NarratorTts.LABELS[voice]) { voiceMenu() }
+        }.show()
+    }
+
+    /** Wybór głosu – to samo okno w stylu motywu (opis usługi pod nazwą). */
+    fun voiceMenu() {
+        PlayerSheet(a, AiNarrator.VOICE_TITLE, PlayerIcon.AUDIO) {
+            val voice = Prefs.narratorVoice.coerceIn(NarratorTts.LABELS.indices)
+            NarratorTts.LABELS.forEachIndexed { i, l -> row("voice$i", l, selected = i == voice, close = false, detail = NarratorTts.NOTES.getOrElse(i) { "" }) { Prefs.narratorVoice = i; voiceChanged() } }
+        }.show()
     }
 
     /** Inny głos / klucz: bufor od nowa (pliki poprzedniego głosu nie są używane). */

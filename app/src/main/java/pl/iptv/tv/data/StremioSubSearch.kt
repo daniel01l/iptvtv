@@ -197,3 +197,35 @@ object StremioSubDelay {
 
     fun label(ms: Int): String = String.format(java.util.Locale.US, "%+.2f s", ms / 1000f)
 }
+
+/**
+ * (Po 7.45) Układ listy napisów w odtwarzaczu Stremio: na górze polskie (najwyżej [MAX_POLISH]), potem angielskie wbudowane
+ * w plik (najwyżej [MAX_EN_EMBEDDED]; pod każdymi – tłumaczenie AI, gdy jest), potem inne angielskie (najwyżej [MAX_EN_OTHER]);
+ * wszystko pozostałe trafia do zwijanej grupy „Pozostałe napisy” w kolejności: polskie, angielskie, reszta.
+ */
+object StremioSubLayout {
+    const val MAX_POLISH = 3
+    const val MAX_EN_EMBEDDED = 3
+    const val MAX_EN_OTHER = 2
+    const val REST_TITLE = "Pozostałe napisy"
+
+    /** Pozycja listy: [item] + opcjonalna pozycja tłumaczenia [offer] pokazywana tuż pod nią. */
+    class Slot<T>(val item: T, val polish: Boolean, val english: Boolean, val embedded: Boolean, val offer: T? = null)
+    class Result<T>(val top: List<T>, val rest: List<T>)
+
+    fun <T> arrange(slots: List<Slot<T>>): Result<T> {
+        val pl = slots.filter { it.polish }
+        val enEmb = slots.filter { !it.polish && it.english && it.embedded }
+        val enOther = slots.filter { !it.polish && it.english && !it.embedded }
+        val other = slots.filter { !it.polish && !it.english }
+        fun flat(l: List<Slot<T>>) = l.flatMap { listOfNotNull(it.item, it.offer) }
+        return Result(flat(pl.take(MAX_POLISH) + enEmb.take(MAX_EN_EMBEDDED) + enOther.take(MAX_EN_OTHER)),
+            flat(pl.drop(MAX_POLISH) + enEmb.drop(MAX_EN_EMBEDDED) + enOther.drop(MAX_EN_OTHER) + other))
+    }
+
+    /** Ile pierwszych pozycji dostaje propozycję tłumaczenia: wbudowane angielskie mają pierwszeństwo, razem najwyżej [budget]. */
+    fun offers(embeddedEnglish: Int, otherEnglish: Int, budget: Int = SubTranslate.MAX_OFFERS): Pair<Int, Int> {
+        val e = minOf(embeddedEnglish, MAX_EN_EMBEDDED, budget)
+        return e to minOf(otherEnglish, MAX_EN_OTHER, budget - e).coerceAtLeast(0)
+    }
+}

@@ -52,6 +52,17 @@ object CastProxy {
             .connectTimeout(8, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).retryOnConnectionFailure(true).build()
     }
 
+    /** (7.46) Chwila ostatniej przerwy w źródle (koniec / błąd odczytu w trakcie przekazywania) i liczba ponownych połączeń ze źródłem. */
+    @Volatile var lastBreakAt = 0L; private set
+    @Volatile var upstreamReconnects = 0; private set
+    fun brokeRecently(windowMs: Long = BREAK_WINDOW_MS) = lastBreakAt > 0 && android.os.SystemClock.elapsedRealtime() - lastBreakAt < windowMs
+    const val BREAK_WINDOW_MS = 20_000L
+    /** Kolejne nieudane ponowienia źródła (bez żadnych danych): strumień na żywo ≈ 2 min, plik – kilka prób. */
+    const val LIVE_RETRIES = 40
+    const val FILE_RETRIES = 8
+    const val RETRY_STEP_MS = 300L
+    const val RETRY_MAX_MS = 3_000L
+
     val running get() = server != null
     val port get() = server?.localPort ?: 0
 
@@ -220,13 +231,63 @@ object CastProxy {
             sb.append("Connection: close\r\n\r\n")
             write(out, sb.toString())
             if (head || body == null) { out.flush(); return }
-            body.byteStream().use { src -> copy(src, out) }
+            val total = r.header("Content-Length")?.toLongOrNull() ?: -1L
+            relay(out, e, url, body.byteStream(), r.code, total, rangeStart(r.header("Content-Range"), range))
         }
     }
 
-    private fun copy(src: InputStream, out: OutputStream) {
+    /** Początek zakresu z `Content-Range: bytes N-M/T` albo z żądania `Range: bytes=N-`. */
+    fun rangeStart(contentRange: String?, range: String?): Long =
+        contentRange?.substringAfter("bytes", "")?.trim()?.substringBefore('-')?.trim()?.toLongOrNull()
+            ?: range?.substringAfter("bytes=", "")?.substringBefore('-')?.trim()?.toLongOrNull() ?: 0L
+
+    /**
+     * (7.46) Przekazywanie treści odporne na przerwy w źródle – odbiornik dostaje jeden ciągły strumień:
+     * - strumień na żywo (bez zadeklarowanej długości): koniec albo błąd odczytu źródła = ponowne połączenie i dalszy zapis do tego
+     *   samego gniazda (MPEG-TS – dekoder odbiornika sam łapie synchronizację); dawniej koniec odpowiedzi = „koniec materiału”
+     *   na TV i zakończone przesyłanie,
+     * - plik o znanej długości: błąd odczytu w trakcie = ponowne żądanie z `Range` od miejsca przerwania.
+     * Błąd zapisu (odbiornik zamknął połączenie) kończy od razu. Po [LIVE_RETRIES] / [FILE_RETRIES] nieudanych ponowieniach
+     * z rzędu – koniec odpowiedzi (CastHub wczyta materiał ponownie).
+     */
+    private fun relay(out: OutputStream, e: Entry, url: String, first: InputStream, code: Int, total: Long, startAt: Long) {
         val buf = ByteArray(BUF)
-        while (true) { val n = src.read(buf); if (n < 0) break; out.write(buf, 0, n) }
+        val liveLoop = e.live && total < 0
+        val canResume = !e.live && total > 0 && (code == 200 || code == 206)
+        var src: InputStream? = first
+        var extra: okhttp3.Response? = null
+        var sent = 0L
+        var fails = 0
+        try {
+            while (true) {
+                val cur = src
+                if (cur != null) {
+                    val n = try { cur.read(buf) } catch (_: java.io.IOException) { -2 }
+                    if (n > 0) { out.write(buf, 0, n); sent += n; fails = 0; continue }
+                    if (n == 0) continue
+                    if (!liveLoop && n == -1 && (total < 0 || sent >= total)) break      // plik w całości
+                    src = null
+                }
+                if (!liveLoop && !canResume) break
+                lastBreakAt = android.os.SystemClock.elapsedRealtime()
+                runCatching { extra?.close() }; extra = null
+                if (server == null || entries.values.none { it === e }) break
+                if (++fails > (if (liveLoop) LIVE_RETRIES else FILE_RETRIES)) break
+                out.flush()
+                try { Thread.sleep(minOf(RETRY_STEP_MS * fails, RETRY_MAX_MS)) } catch (_: InterruptedException) { break }
+                val rb = Request.Builder().url(url)
+                e.headers.forEach { (k, v) -> runCatching { rb.header(k, v) } }
+                if (!liveLoop) rb.header("Range", "bytes=${startAt + sent}-")
+                val r2 = try { http.newCall(rb.build()).execute() } catch (_: java.io.IOException) { continue }
+                val b2 = r2.body
+                if (!r2.isSuccessful || b2 == null || (!liveLoop && r2.code != 206)) {
+                    val stop = !liveLoop && r2.code == 200      // serwer bez zakresów – nie da się dokleić
+                    runCatching { r2.close() }
+                    if (stop) break else continue
+                }
+                extra = r2; src = b2.byteStream(); upstreamReconnects++
+            }
+        } finally { runCatching { extra?.close() } }
         out.flush()
     }
 

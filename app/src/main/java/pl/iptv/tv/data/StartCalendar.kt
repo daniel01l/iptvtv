@@ -19,9 +19,39 @@ object StartCalendar {
     const val MATCH_MS = 115 * 60_000L; const val NOTE_MS = 60 * 60_000L
     const val KEEP_PAST_MS = 2 * 86_400_000L
     const val MAX = 300; const val AUTO_SOURCES = 8; const val HIDDEN_MAX = 200
+    /** (7.46) Szukanie transmisji meczu w programie TV: najbliższe mecze (do [TV_LOOKUPS], w ciągu [TV_AHEAD_MS]), wynik pamiętany [TV_TTL_MS]. */
+    const val TV_LOOKUPS = 12; const val TV_AHEAD_MS = 4 * 86_400_000L; const val TV_TTL_MS = 30 * 60_000L
+    private class TvHit(val at: Long, val key: String, val name: String)
+    private val tvCache = java.util.concurrent.ConcurrentHashMap<String, TvHit>()
+    /** Testy: własne wyszukiwanie transmisji (klucz kanału, nazwa) albo null. */
+    @Volatile var broadcastForTest: ((Scores.Match) -> Pair<String, String>?)? = null
+
+    private fun broadcastOf(m: Scores.Match): TvHit {
+        val t = now()
+        tvCache[m.id]?.takeIf { t - it.at < TV_TTL_MS }?.let { return it }
+        val hit = runCatching {
+            broadcastForTest?.let { f -> f(m) } ?: Scores.broadcasts(m).let { l -> l.firstOrNull { it.sure } ?: l.firstOrNull() }?.let { it.channel.key to it.channel.name }
+        }.getOrNull()
+        return TvHit(t, hit?.first.orEmpty(), hit?.second.orEmpty()).also { tvCache[m.id] = it }
+    }
+
+    /** Mecze z [list] uzupełnione o kanał transmisji z programu TV (tylko najbliższe; liczone w tle). */
+    private suspend fun withBroadcasts(list: List<Pair<Event, Scores.Match>>): List<Event> {
+        val t = now()
+        val near = list.filter { (e, _) -> e.end > t && e.start < t + TV_AHEAD_MS }.sortedBy { it.first.start }.take(TV_LOOKUPS).map { it.first.id }.toHashSet()
+        if (near.isEmpty()) return list.map { it.first }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            list.map { (e, m) -> if (e.id !in near) e else broadcastOf(m).let { h -> if (h.key.isBlank()) e else e.copy(channel = h.key, tv = h.name) } }
+        }
+    }
 
     data class Event(val id: String, val start: Long, val end: Long, val title: String, val sub: String = "", val kind: String = NOTE,
-                     val channel: String = "", val auto: Boolean = false)
+                     val channel: String = "", val auto: Boolean = false,
+                     /** (7.46) Mecz: kanał z transmisją znaleziony w programie TV ([Scores.broadcasts]) – nazwa stacji; [channel] = jej klucz. */
+                     val tv: String = "") {
+        /** Gdzie / co: kanał transmisji i rozgrywki albo kanał audycji („TVP Sport · Ekstraklasa”). */
+        val place: String get() = listOf(tv, sub).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+    }
 
     private val flow = MutableStateFlow(0)
     /** Rośnie przy każdej zmianie zapisanych / ukrytych wydarzeń – sekcje kalendarza na pulpicie odświeżają się same. */
@@ -86,18 +116,26 @@ object StartCalendar {
             val leagues = follows.filter { it.team == null }.mapNotNull { Scores.league(it.league) }.filter { ScoreData.supports(it) }.distinct()
             val teams = follows.filter { it.team != null && leagues.none { l -> l.id == it.league } }
             var n = 0
-            for (l in leagues) { if (n++ >= AUTO_SOURCES) break; runCatching { ScoreData.upcoming(l) }.getOrDefault(emptyList()).forEach { if (it.start > 0) out += matchEvent(it, true) } }
+            val matches = ArrayList<Pair<Event, Scores.Match>>()
+            for (l in leagues) { if (n++ >= AUTO_SOURCES) break; runCatching { ScoreData.upcoming(l) }.getOrDefault(emptyList()).forEach { if (it.start > 0) matches += matchEvent(it, true) to it } }
             for (f in teams) {
                 if (n++ >= AUTO_SOURCES) break
                 val l = Scores.league(f.league)?.takeIf { ScoreData.supports(it) } ?: continue
-                runCatching { ScoreData.team(l, f.team!!) }.getOrDefault(emptyList()).filter { it.state != Scores.State.POST && it.start > 0 }.forEach { out += matchEvent(it, true) }
+                runCatching { ScoreData.team(l, f.team!!) }.getOrDefault(emptyList()).filter { it.state != Scores.State.POST && it.start > 0 }.forEach { matches += matchEvent(it, true) to it }
             }
+            // (7.46) kanał z transmisją meczu z programu TV – kalendarz w większym rozmiarze pokazuje stację przy wydarzeniu
+            out += runCatching { withBroadcasts(matches.distinctBy { it.first.id }) }.getOrElse { matches.map { it.first } }
         }
         return out
     }
 
     /** Wszystkie wydarzenia kończące się po [from] i zaczynające przed [to]: zapisane mają pierwszeństwo przed automatycznymi o tym samym id. */
-    suspend fun events(from: Long, to: Long): List<Event> = merge(saved(), autoEvents(), hidden(), from, to)
+    suspend fun events(from: Long, to: Long): List<Event> {
+        val auto = autoEvents()
+        // mecz dodany ręcznie dostaje kanał transmisji znaleziony dla jego automatycznego odpowiednika
+        val tv = auto.filter { it.tv.isNotBlank() }.associateBy { it.id }
+        return merge(saved().map { e -> tv[e.id]?.let { e.copy(channel = it.channel, tv = it.tv) } ?: e }, auto, hidden(), from, to)
+    }
 
     fun merge(saved: List<Event>, auto: List<Event>, hidden: List<String>, from: Long, to: Long): List<Event> {
         val hide = hidden.toHashSet()
@@ -115,8 +153,13 @@ object StartCalendar {
     /** Wydarzenia dnia [d] (zaczynające się tego dnia). */
     fun onDay(events: List<Event>, d: LocalDate): List<Event> { val a = startOf(d); val b = startOf(d.plusDays(1)); return events.filter { it.start in a until b } }
 
-    /** Dni widoku: `week` – 7 dni od dziś, `2weeks` – 14, `month` – pełne tygodnie (pon.–niedz.) bieżącego miesiąca. */
+    /**
+     * Dni widoku: `week` – 7 dni od dziś, `2weeks` – 14, `month` – pełne tygodnie (pon.–niedz.) bieżącego miesiąca,
+     * (7.46) `3days` – dziś i dwa kolejne dni (szerokie kolumny), `4weeks` – cztery pełne tygodnie od bieżącego.
+     */
     fun days(view: String, today: LocalDate): List<LocalDate> = when (view) {
+        VIEW_3DAYS -> (0 until 3).map { today.plusDays(it.toLong()) }
+        VIEW_4WEEKS -> today.minusDays((today.dayOfWeek.value - 1).toLong()).let { mon -> (0 until 28).map { mon.plusDays(it.toLong()) } }
         VIEW_2WEEKS -> (0 until 14).map { today.plusDays(it.toLong()) }
         VIEW_MONTH -> {
             val first = today.withDayOfMonth(1); val start = first.minusDays((first.dayOfWeek.value - 1).toLong())
@@ -127,7 +170,12 @@ object StartCalendar {
     }
 
     const val VIEW_WEEK = "week"; const val VIEW_2WEEKS = "2weeks"; const val VIEW_MONTH = "month"; const val VIEW_AGENDA = "agenda"
-    val VIEWS = listOf(VIEW_WEEK to "Tydzień (7 dni od dziś)", VIEW_2WEEKS to "Dwa tygodnie", VIEW_MONTH to "Miesiąc (siatka)", VIEW_AGENDA to "Lista najbliższych wydarzeń")
+    const val VIEW_3DAYS = "3days"; const val VIEW_4WEEKS = "4weeks"
+    val VIEWS = listOf(VIEW_3DAYS to "Trzy dni (szerokie kolumny)", VIEW_WEEK to "Tydzień (7 dni od dziś)", VIEW_2WEEKS to "Dwa tygodnie",
+        VIEW_4WEEKS to "Cztery tygodnie od bieżącego", VIEW_MONTH to "Miesiąc (siatka)", VIEW_AGENDA to "Lista najbliższych wydarzeń")
+    /** Widoki z siatką pon.–niedz. (nagłówek z nazwami dni, niskie komórki). */
+    fun isGrid(view: String) = view == VIEW_MONTH || view == VIEW_4WEEKS
+    fun columns(view: String) = if (view == VIEW_3DAYS) 3 else 7
 
-    fun resetForTest() { synchronized(this) { cache = null }; nowForTest = null; flow.value = flow.value + 1 }
+    fun resetForTest() { synchronized(this) { cache = null }; nowForTest = null; tvCache.clear(); broadcastForTest = null; flow.value = flow.value + 1 }
 }

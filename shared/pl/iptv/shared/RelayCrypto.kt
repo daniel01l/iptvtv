@@ -48,4 +48,22 @@ object RelayCrypto {
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, cachedKey(code), GCMParameterSpec(128, blob, 5, 12)) }
         return c.doFinal(blob, 17, blob.size - 17)
     }
+
+    /** (Po 7.45) Treść powyżej tej wielkości jest kompresowana (gzip wewnątrz szyfrowania). */
+    const val PACK_MIN = 900
+
+    /** Szyfrowanie tekstu (JSON) z kompresją dużych treści; [unpack] rozpoznaje gzip po nagłówku 1F 8B (JSON nim nie zaczyna się). */
+    fun pack(code: String, text: String): ByteArray {
+        val b = text.toByteArray()
+        if (b.size < PACK_MIN) return encrypt(code, b)
+        val o = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(o).use { it.write(b) }
+        return encrypt(code, o.toByteArray())
+    }
+
+    fun unpack(code: String, blob: ByteArray): String {
+        val p = decrypt(code, blob)
+        return if (p.size > 2 && p[0] == 0x1F.toByte() && p[1] == 0x8B.toByte())
+            String(java.util.zip.GZIPInputStream(p.inputStream()).use { it.readBytes() }) else String(p)
+    }
 }

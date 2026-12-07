@@ -181,6 +181,13 @@ class V740SaverTest {
                     assertEquals("tekst na środku ekranu", h / 2, (s.lyricView.top + s.lyricView.bottom) / 2)
                     assertTrue("słupki przy dolnej krawędzi – pod tekstem", lyric.bottom < h * 0.78f)
                 }
+                // (Po 7.45) Ziemia – jak „Pulsar”: tekst nad kulą, tytuł pod nią; kominek – płomienie pod napisami
+                StubeSaver.Style.EARTH -> {
+                    assertTrue("kula pod tekstem", v.topInset >= lyric.bottom + driftY)
+                    assertTrue("kula nad tytułem", h - v.bottomInset <= info.top - driftY + 1)
+                    assertEquals("blok tytułu wyśrodkowany", w / 2, (s.infoView.left + s.infoView.right) / 2)
+                }
+                StubeSaver.Style.FIREPLACE -> assertTrue("ogień pod napisami", v.topInset >= maxOf(info.bottom, lyric.bottom) + driftY)
             }
         }
         // synchronizacja: przerwa między kwestiami – bez tekstu, potem następna kwestia

@@ -121,11 +121,11 @@ class V734SaverTest {
     }
 
     @Test fun stylesColorsLyricLineAndDrift() {
-        assertEquals(listOf("Słupki Neon + Szczyty", "Lustrzana Fala", "Pulsar Kołowy", "OLED Minimal"), StubeSaver.Style.values().map { it.label })
+        assertEquals(listOf("Słupki Neon + Szczyty", "Lustrzana Fala", "Pulsar Kołowy", "OLED Minimal", "Kominek – ogień", "Ziemia z kosmosu"), StubeSaver.Style.values().map { it.label })
         assertEquals(StubeSaver.Style.NEON_PEAKS, StubeSaver.style)
         assertEquals(StubeSaver.Style.MIRROR_WAVE, StubeSaver.nextStyle()); assertEquals(1, Prefs.ytSaverStyle)
-        StubeSaver.nextStyle(); StubeSaver.nextStyle(); assertEquals(StubeSaver.Style.NEON_PEAKS, StubeSaver.nextStyle())
-        Prefs.ytSaverStyle = 99; assertEquals(StubeSaver.Style.OLED_MINIMAL, StubeSaver.style); Prefs.ytSaverStyle = 0
+        repeat(4) { StubeSaver.nextStyle() }; assertEquals(StubeSaver.Style.NEON_PEAKS, StubeSaver.nextStyle())
+        Prefs.ytSaverStyle = 99; assertEquals(StubeSaver.Style.EARTH, StubeSaver.style); Prefs.ytSaverStyle = 0
         // kolory: okładka nasycona → jej odcień, szara → null (motyw), motyw – dwa różne kolory
         val red = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(200, 20, 30)) }
         val c = StubeSaver.coverColors(red)!!

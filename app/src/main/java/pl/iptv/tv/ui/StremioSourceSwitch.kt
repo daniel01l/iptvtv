@@ -43,6 +43,12 @@ object StremioSourceSwitch {
         return (if (current) "✔ " else "") + head + (if (line.isNotBlank()) "\n$line" else "")
     }
 
+    /** (po 7.45) Wiersz okna w stylu motywu: nagłówek (jakość, HDR, wtyczka, rozmiar) i pierwszy wiersz opisu osobno. */
+    fun head(s: StremioStream): String = listOf(s.quality.ifBlank { "?" } + s.hdr.joinToString("") { " $it" }, s.addonName, size(s.sizeBytes)).filter { it.isNotBlank() }.joinToString(" · ")
+    fun line(s: StremioStream): String = (s.title.ifBlank { s.description }.ifBlank { s.name }).lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim().take(90)
+    /** Ostatnio otwarte okno (testy). */
+    var sheet: PlayerSheet? = null; private set
+
     private fun same(a: StremioStream, b: StremioStream?) = b != null && (a.key == b.key || (a.url.isNotBlank() && a.url == b.url))
 
     suspend fun load(type: String, videoId: String): List<StremioStream> {
@@ -72,9 +78,12 @@ object StremioSourceSwitch {
             if (list.isEmpty()) { shown = emptyList(); I18n.makeToast(a, NONE, android.widget.Toast.LENGTH_LONG).show(); return@launch }
             val items = list.map { s -> label(s, same(s, current)) to { if (!same(s, current)) onPick(s) } }
             shown = items.map { it.first }
-            Dialogs.menu(a, "$TITLE (${list.size})", items)
+            sheet = PlayerSheet(a, "$TITLE (${list.size})", PlayerIcon.PLUG) {
+                list.forEachIndexed { i, s -> val cur = same(s, current)
+                    row("s$i", head(s), PlayerIcon.PLUG, selected = cur, detail = line(s)) { if (!cur) onPick(s) } }
+            }.show()
         }
     }
 
-    fun resetForTest() { cacheKey = ""; cache = emptyList(); shown = emptyList(); sourceForTest = null }
+    fun resetForTest() { sheet = null; cacheKey = ""; cache = emptyList(); shown = emptyList(); sourceForTest = null }
 }

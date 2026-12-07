@@ -1557,6 +1557,7 @@ class SettingsActivity : BaseActivity() {
         choice(StubeSaver.STYLE_TITLE, StubeSaver.Style.values().map { it.label }, { StubeSaver.style.ordinal }, look = false) { Prefs.ytSaverStyle = it }
         toggle(StubeSaver.TEXT_TOGGLE, { Prefs.ytSaverText }) { Prefs.ytSaverText = it }
         toggle("Android Auto: wers tekstu piosenki na ekranie samochodu", { Prefs.autoLyrics }) { Prefs.autoLyrics = it }
+        toggle("Android Auto: widmo i krzywa korektora na okładce", { Prefs.autoEqViz }) { Prefs.autoEqViz = it }
         toggle(StubeSaver.MUSIC_TOGGLE, { Prefs.ytSaverMusic }) { Prefs.ytSaverMusic = it }
         note(StubeSaver.MUSIC_NOTE)
         toggle("Po końcu filmu – następny z kolejki", { Prefs.queueAutoplay }) { Prefs.queueAutoplay = it }
@@ -1660,6 +1661,10 @@ class SettingsActivity : BaseActivity() {
     // ================= Pilot =================
     private fun buildRemoteKeys() {
         val K = pl.iptv.tv.data.KeyMap
+        // (po 7.45) drugie HOME na Starcie = ekran akcji startowej
+        header("Przycisk HOME")
+        toggle(HomeAgain.TITLE, { Prefs.homeAgainStart }) { Prefs.homeAgainStart = it }
+        note(HomeAgain.NOTE + " Teraz: " + StartActions.LABELS.getOrElse(Prefs.startAction) { StartActions.LABELS[0] } + ".")
         header("Układ przycisków pilota (podczas oglądania)")
         val pi = K.presetIndex()
         choice("Gotowy układ", K.PRESETS.map { it.first } + "Własny", { if (pi < 0) K.PRESETS.size else pi }, look = false) {

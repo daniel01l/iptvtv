@@ -34,6 +34,14 @@ object StremioSettingsUi {
     const val ENGINE_EXTERNAL = 2
     /** (7.36) Wbudowany LibVLC ([StremioVlcPlayerActivity]). */
     const val ENGINE_VLC = 3
+    // (po 7.45) sekcja „Obraz i kolory”
+    const val PIC_KEY = "pic_"
+    val PIC_BRIGHTNESS = (-50..50 step 10).toList()
+    val PIC_CONTRAST = (50..150 step 10).toList()
+    val PIC_SATURATION = (0..200 step 20).toList()
+    val PIC_WARMTH = (-50..50 step 10).toList()
+    const val PIC_RESET_TITLE = "Resetuj obraz i kolory"
+    const val PIC_NOTE = "Ustawienia kolorów są wspólne z oknem „Obraz i kolory” w odtwarzaczu (dokładniejsze suwaki, podgląd na żywo). Działają w odtwarzaczu Media3; LibVLC ich nie stosuje."
     val ENGINE_LABELS = listOf("Automatyczny (Media3)", "Media3 – tryb zgodności", "Odtwarzacz zewnętrzny", "LibVLC (wbudowany)")
     val ENGINE_NOTES = listOf(
         "Dekodery sprzętowe telewizora, FFmpeg dla dźwięku; przy błędzie dekodera sam przechodzi w tryb zgodności",
@@ -145,6 +153,25 @@ object StremioSettingsUi {
         add(Item.Action("narrator_oa_key", "Klucz OpenAI (TTS)", { keyState(Prefs.narratorOpenAiKey) }) { a, refresh ->
             Dialogs.input(a, "Klucz OpenAI", Prefs.narratorOpenAiKey, "klucz API z konta OpenAI") { v -> Prefs.narratorOpenAiKey = v; refresh() } })
         add(Item.Note(N.NOTE))
+
+        // (po 7.45) obraz i kolory odtwarzacza – te same wartości co okno „Obraz i kolory” w odtwarzaczu ([PictureAdjust])
+        add(Item.Header(PictureAdjust.TITLE))
+        run {
+            val A = PictureAdjust
+            fun near(l: List<Int>, v: Int) = l.indices.minByOrNull { kotlin.math.abs(l[it] - v) } ?: 0
+            add(Item.Choice(PIC_KEY + "profile", StremioPlayerActivity.PIC_PROFILE, PictureAdjust.Profile.entries.map { it.label },
+                get = { A.current().profile.ordinal }, set = { A.save(A.current().copy(profile = PictureAdjust.Profile.entries[it])) }))
+            add(Item.Choice(PIC_KEY + "brightness", StremioPlayerActivity.PIC_BRIGHTNESS, PIC_BRIGHTNESS.map { A.signed(it) },
+                get = { near(PIC_BRIGHTNESS, A.current().brightness) }, set = { A.save(A.current().copy(brightness = PIC_BRIGHTNESS[it])) }))
+            add(Item.Choice(PIC_KEY + "contrast", StremioPlayerActivity.PIC_CONTRAST, PIC_CONTRAST.map { A.percent(it) },
+                get = { near(PIC_CONTRAST, A.current().contrast) }, set = { A.save(A.current().copy(contrast = PIC_CONTRAST[it])) }))
+            add(Item.Choice(PIC_KEY + "saturation", StremioPlayerActivity.PIC_SATURATION, PIC_SATURATION.map { A.percent(it) },
+                get = { near(PIC_SATURATION, A.current().saturation) }, set = { A.save(A.current().copy(saturation = PIC_SATURATION[it])) }))
+            add(Item.Choice(PIC_KEY + "warmth", A.WARMTH_LABEL, PIC_WARMTH.map { A.signed(it) },
+                get = { near(PIC_WARMTH, A.current().warmth) }, set = { A.save(A.current().copy(warmth = PIC_WARMTH[it])) }))
+            add(Item.Action(PIC_KEY + "reset", PIC_RESET_TITLE, { if (A.current().isDefault) "domyślne" else null }) { _, refresh -> A.save(A.DEFAULT); refresh() })
+            add(Item.Note(PIC_NOTE))
+        }
 
         add(Item.Header("Wtyczki i źródła"))
         if (host !is StremioAddonsActivity) add(Item.Action("addons", ADDONS_TITLE) { a, _ -> a.startActivity(Intent(a, StremioAddonsActivity::class.java)) })

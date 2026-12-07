@@ -173,6 +173,7 @@ object Playback {
     private val recovery = object : androidx.media3.common.Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) { isPlayingNow = playing }
         override fun onRenderedFirstFrame() {
+            pl.iptv.tv.remote.LiveProbe.frame("Media3")
             coldReady()
             val s = stats ?: return
             if (s.firstFrameMs < 0) {
@@ -184,6 +185,7 @@ object Playback {
             val p = player ?: return
             // (7.36) połączenia starego kanału zamknięte przed przełączeniem ([prepareSwitch]) – jego błąd wczytywania to nie awaria
             if (preClosed) return
+            pl.iptv.tv.remote.LiveProbe.error("Media3", e.errorCodeName, e.errorCode)
             // adres bez rozszerzenia, a serwer podaje listę HLS (np. Xtream „…/123”) – druga próba jako HLS (jak zewnętrzne odtwarzacze)
             if (e.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED && guessMime(url ?: "") == null && url !in hlsUrls) {
                 val c = lastCtx; val ch = lastChannel; val u = url
@@ -231,7 +233,7 @@ object Playback {
         override fun onPlaybackStateChanged(s: Int) {
             // przycięcie = buforowanie prosto z odtwarzania (nie stop → przygotowanie przy przełączeniu)
             if (s == androidx.media3.common.Player.STATE_BUFFERING && lastState == androidx.media3.common.Player.STATE_READY && reachedReady) {
-                stats?.let { it.rebuffers++ }
+                stats?.let { it.rebuffers++ }; pl.iptv.tv.remote.LiveProbe.rebuffer("Media3")
                 // (7.17) kolejne przycięcia przy niskim buforze – próg wznowienia podniesiony do końca sesji
                 liveLoad?.takeIf { it.onRebuffer(android.os.SystemClock.uptimeMillis()) }?.let { sessionRebufferBoostMs = it.boostMs; android.util.Log.i("Playback", "bufor po przycięciu: ${it.rebufferMs} ms (adaptacja)") }
             }

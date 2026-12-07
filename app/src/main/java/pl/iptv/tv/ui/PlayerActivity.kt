@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import android.content.Intent
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import android.widget.LinearLayout
 import coil.load
@@ -157,8 +158,29 @@ class PlayerActivity : BaseActivity() {
     private val closePanelsRunnable = Runnable { closePanels() }
     private val addRecent = Runnable { list.getOrNull(pos)?.let { Repository.addRecent(it) } }
 
+    /** (po 7.45) Pasek informacji pokazał „Brak informacji o programie” – po wczytaniu EPG pokazywany ponownie z audycją. */
+    private var overlayNoEpg = false
+    /** Odświeżenia paska informacji po sygnale nowego programu TV (testy). */
+    var epgRefreshes = 0; private set
+
+    /** (po 7.45) Program TV wczytany / zmieniony po starcie kanału albo zegar ustawiony po rozruchu. */
+    private fun onEpgChanged() {
+        if (isCatchup || isFinishing) return
+        val ch = list.getOrNull(pos) ?: return
+        val bar = activeOverlay
+        val visible = overlay.visibility == View.VISIBLE || osd?.visible == true
+        if (bar != ActivePlayerOverlay.None && bar != ActivePlayerOverlay.InfoBar) return
+        if (visible || (overlayNoEpg && Repository.current(ch) != null)) { epgRefreshes++; showOverlay() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                var seen = Repository.epgVersion.value
+                Repository.epgVersion.collect { v -> if (v != seen) { seen = v; runCatching { onEpgChanged() } } }
+            }
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // film STube grający w tle kończy się przy przejściu do telewizji
         YtEngine.stop()
@@ -499,6 +521,7 @@ class PlayerActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
+        EpgAuto.check()     // (po 7.45) program TV aktualny także w aplikacji działającej dniami
         // ekran w pełni widoczny – obraz zawsze z powrotem na tę powierzchnię
         // (Po 7.40) zimny start: powierzchnia podpięta przed chwilą w onStart – bez ponownego odpinania i podpinania (to samo
         // zerowało wyjście obrazu dekodera tuż po pierwszym prepare(); na części boxów kończyło się zamrożoną pierwszą klatką)
@@ -1136,6 +1159,7 @@ class PlayerActivity : BaseActivity() {
         } else {
             val cur = Repository.current(ch, now)
             val next = Repository.next(ch, now)
+            overlayNoEpg = cur == null
             nowTv.text = cur?.let { "${Fmt.time(it.start)}–${Fmt.time(it.end)}  ${it.title}" +
                 if (Ui.progressRemaining) "  (jeszcze ${(it.end - now) / 60_000} min)" else "" } ?: "Brak informacji o programie"
             nextTv.text = if (!Ui.infoNext) "" else next?.let { "Następnie: ${Fmt.time(it.start)}  ${it.title}" } ?: ""
