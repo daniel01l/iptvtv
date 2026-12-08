@@ -99,7 +99,7 @@ object SpotifyAccountUi {
         fun destroyWeb() {
             if (destroyed) return
             destroyed = true
-            runCatching { web.stopLoading(); web.webViewClient = WebViewClient(); (web.parent as? ViewGroup)?.removeView(web); web.removeAllViews(); web.destroy() }
+            runCatching { web.stopLoading(); web.webViewClient = pl.iptv.tv.browser.SafeWebViewClient(); (web.parent as? ViewGroup)?.removeView(web); web.removeAllViews(); web.destroy() }
         }
         /** Przekierowanie z kodem (albo błędem) – nigdy nie jest wczytywane; true = adres obsłużony. */
         fun redirect(url: String?): Boolean {
@@ -125,7 +125,7 @@ object SpotifyAccountUi {
             CookieManager.getInstance().setAcceptCookie(true)
             web.settings.apply { javaScriptEnabled = true; domStorageEnabled = true; userAgentString = USER_AGENT; setSupportMultipleWindows(false) }
             web.isFocusable = true; web.isFocusableInTouchMode = true
-            web.webViewClient = object : WebViewClient() {
+            web.webViewClient = object : pl.iptv.tv.browser.SafeWebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = redirect(request?.url?.toString())
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) { if (redirect(url)) runCatching { view?.stopLoading() } }
             }

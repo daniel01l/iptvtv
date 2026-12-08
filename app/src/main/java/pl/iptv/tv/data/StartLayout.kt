@@ -38,12 +38,33 @@ object StartLayout {
                        /** (7.42) Własne nazwy kafelków sekcji mieszanej: element → nazwa. */
                        val names: Map<String, String> = emptyMap(),
                        /** (Po 7.43) Zakładki sekcji: kolejne źródła tego samego rodzaju (pigułki pod nagłówkiem); [arg] = aktywna. Pusta – sekcja bez zakładek. */
-                       val tabs: List<String> = emptyList())
+                       val tabs: List<String> = emptyList(),
+                       /** (po 7.46) Wygląd pojedynczych widżetów sekcji: element → [ItemLook] (rozmiar, proporcje, kształt, styl). */
+                       val looks: Map<String, ItemLook> = emptyMap())
+
+    /**
+     * (po 7.46) Wygląd jednego widżetu w sekcji – każde pole -1 = jak sekcja. [size] – [ITEM_SIZES], [ratio] – [ITEM_RATIOS],
+     * [shape] – [SHAPE_LABELS], [look] – [WIDGET_LOOKS].
+     */
+    data class ItemLook(val size: Int = -1, val ratio: Int = -1, val shape: Int = -1, val look: Int = -1) {
+        val isDefault get() = size < 0 && ratio < 0 && shape < 0 && look < 0
+    }
+    val ITEM_SIZES = listOf("Mały" to 0.75f, "Średni" to 1f, "Duży" to 1.3f, "Bardzo duży" to 1.65f)
+    /** Proporcje szer. : wys. (0 – domyślne widżetu). */
+    val ITEM_RATIOS = listOf("Kwadrat 1:1" to 1f, "4:3" to 4f / 3f, "Poziomy 16:9" to 16f / 9f, "Szeroki 2:1" to 2f, "Panorama 3:1" to 3f, "Pionowy 3:4" to 0.75f)
+    const val INHERIT = "Jak w sekcji"
+
+    fun setLook(id: String, item: String, f: (ItemLook) -> ItemLook) = update(id) {
+        val n = f(it.looks[item] ?: ItemLook())
+        it.copy(looks = if (n.isDefault) it.looks - item else it.looks + (item to n))
+    }
 
     const val FAV = "fav"; const val APPS = "apps"; const val SYSTEM = "system"
     const val CHANNELS = "channels"; const val NOW = "now"; const val GUIDE = "guide"; const val SPORT = "sport"
     const val TOP10 = "top10"; const val STUBE = "stube"; const val ST_CONTINUE = "stcontinue"; const val ST_LIBRARY = "stlibrary"
     const val CINEMA = "cinema"; const val MACROS = "macros"
+    /** (ottbridge etap 4) Kafelki platform telewizji internetowej (OTT) z logo i statusem sesji; klik – logowanie albo Live TV portalu. */
+    const val OTT_PORTALS = "ottportals"
     /** Sport z programu TV osobno: trwające transmisje i nadchodzące (dawna wspólna sekcja [SPORT] jest zamieniana na te dwie przy odczycie). */
     const val SPORT_LIVE = "sportlive"; const val SPORT_NEXT = "sportnext"
     /** Wyniki ([Scores] / [ScoreData]): mecze obserwowanych / ligi / drużyny, tabela ligi, nadchodząca kolejka, terminarz drużyny. */
@@ -94,6 +115,8 @@ object StartLayout {
     const val SEARCH_STUBE = "search_stube"; const val SEARCH_STREMIO = "search_stremio"
     val SEARCH_TYPES = setOf(SEARCH_STUBE, SEARCH_STREMIO)
     const val MIX_APP = "a:"; const val MIX_CH = "c:"; const val MIX_SYS = "s:"; const val MIX_YT = "y:"
+    /** (po 7.46) Strona internetowa przypięta z przeglądarki ([webItem]) – otwierana pełnoekranowo, bez paska adresu. */
+    const val MIX_WEB = "w:"
     const val MIX_TITLE = "Moje kafelki"; const val MIX_MAX = 60
 
     class YtRef(val id: String, val title: String, val thumb: String)
@@ -101,6 +124,12 @@ object StartLayout {
     fun ytItem(id: String, title: String, thumb: String = ""): String = MIX_YT + listOf(id, title, thumb).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
     fun ytOf(item: String): YtRef? = if (!item.startsWith(MIX_YT)) null else item.removePrefix(MIX_YT).split('\t').let { p ->
         if (p[0].isBlank()) null else YtRef(p[0], p.getOrElse(1) { "" }.ifBlank { "STube" }, p.getOrElse(2) { "" }) }
+
+    class WebRef(val url: String, val title: String, val ua: Int)
+    /** Kafelek strony: adres, tytuł i User-Agent wybrany przy przypinaniu ([pl.iptv.tv.browser.BrowserUa]). */
+    fun webItem(url: String, title: String, ua: Int): String = MIX_WEB + listOf(url, title, ua.toString()).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }
+    fun webOf(item: String): WebRef? = if (!item.startsWith(MIX_WEB)) null else item.removePrefix(MIX_WEB).split('\t').let { p ->
+        if (p[0].isBlank()) null else WebRef(p[0], p.getOrElse(1) { "" }.ifBlank { p[0] }, p.getOrElse(2) { "0" }.toIntOrNull() ?: 0) }
 
     /** Opis elementu sekcji mieszanej na listach edycji; [app] – nazwa aplikacji po identyfikatorze. */
     fun mixLabel(item: String, app: (String) -> String? = { null }): String {
@@ -110,6 +139,7 @@ object StartLayout {
             item.startsWith(MIX_CH) -> "Kanał TV: " + (runCatching { Repository.byKey(v)?.name }.getOrNull() ?: v)
             item.startsWith(MIX_SYS) -> sysLabel(v)
             item.startsWith(MIX_YT) -> "STube: " + (ytOf(item)?.title ?: v)
+            item.startsWith(MIX_WEB) -> "Strona: " + (webOf(item)?.title ?: v)
             else -> item
         }
     }
@@ -124,8 +154,8 @@ object StartLayout {
         val s = (if (sectionId == null) mixSections().firstOrNull() else if (sectionId.isEmpty()) null else section(sectionId)?.takeIf { it.type == MIX })
             ?: add(MIX, title = MIX_TITLE) ?: return null
         // ta sama playlista (identyfikator) nie trafia drugi raz – nowsza nazwa / miniatura zastępuje
-        val same = ytOf(item)?.id
-        val rest = s.items.filter { it != item && (same == null || ytOf(it)?.id != same) }
+        val same = ytOf(item)?.id; val sameWeb = webOf(item)?.url
+        val rest = s.items.filter { it != item && (same == null || ytOf(it)?.id != same) && (sameWeb == null || webOf(it)?.url != sameWeb) }
         if (rest.size >= MIX_MAX) return null
         store(sections().map { if (it.id == s.id) it.copy(items = rest + item, hidden = false) else it })
         return section(s.id)
@@ -210,13 +240,18 @@ object StartLayout {
     const val SYS_USB = "usb"; const val SYS_CLOCK = "clock"
     /** Wersja aplikacji z przyciskiem „Sprawdź aktualizacje”, pogoda, skrót do karty Ustawień aplikacji (`set:` + numer karty). */
     const val SYS_UPDATE = "update"; const val SYS_WEATHER = "weather"; const val SYS_SET = "set:"
+    /** (po 7.46) Galeria z telefonu (Cast) – kafelek w sekcjach skrótów i mieszanych. */
+    const val SYS_GALLERY = "gallery"
+    /** (po 7.46) Szybki instalator aplikacji („Pobierz aplikacje”). */
+    const val SYS_APPSTORE = "appstore"
     /** Wszystkie pozycje do wyboru w sekcjach skrótów: systemowe + karty Ustawień D-iptv Player. */
     fun sysItems(): List<Pair<String, String>> = SYS_ITEMS + pl.iptv.tv.ui.SettingsActivity.TAB_NAMES.mapIndexed { i, n -> (SYS_SET + i) to ("Ustawienia: " + n) }
     fun sysLabel(key: String) = sysItems().firstOrNull { it.first == key }?.second ?: key
     val SYS_ITEMS = listOf(SYS_NET to "Sieć", SYS_BT to "Bluetooth", SYS_DISPLAY to "Obraz i rozdzielczość", SYS_SOUND to "Dźwięk",
         SYS_APPS to "Aplikacje i uprawnienia", SYS_ACCESS to "Ułatwienia dostępu", SYS_ANDROID to "Ustawienia Androida",
         SYS_DIPTV to "Ustawienia D-iptv Player", SYS_RAM to "Monitor RAM (1-Click Boost)", SYS_DISK to "Pamięć urządzenia",
-        SYS_USB to "Nośniki USB / SD", SYS_CLOCK to "Zegar i data", SYS_UPDATE to "Aktualizacja aplikacji", SYS_WEATHER to "Pogoda")
+        SYS_USB to "Nośniki USB / SD", SYS_CLOCK to "Zegar i data", SYS_UPDATE to "Aktualizacja aplikacji", SYS_WEATHER to "Pogoda",
+        SYS_GALLERY to "Galeria z telefonu (Cast)", SYS_APPSTORE to "Pobierz aplikacje")
     /** Zawartość sekcji „Pamięć i ustawienia systemowe”, gdy użytkownik nie wybrał własnej. */
     val SYS_DEFAULT = listOf(SYS_DISK, SYS_USB, SYS_ANDROID, SYS_DISPLAY, SYS_SOUND, SYS_APPS, SYS_ACCESS, SYS_DIPTV)
 
@@ -267,6 +302,10 @@ object StartLayout {
         Kind(SHORTCUTS, "Aktualizacja aplikacji", "Bieżąca wersja i przycisk „Sprawdź aktualizacje”", CAT_PLAYER, "shortcuts:update", listOf(SYS_UPDATE), "Aktualizacja"),
         Kind(SHORTCUTS, "Skróty ustawień D-iptv Player", "Wybrane karty Ustawień jako kafelki (Listy, Wygląd, Odtwarzanie…)", CAT_PLAYER, "shortcuts:app",
             listOf(SYS_SET + 0, SYS_SET + 1, SYS_SET + 3, SYS_SET + 4, SYS_SET + 8), "Ustawienia aplikacji"),
+        Kind(SHORTCUTS, "Galeria z telefonu (Cast)", "Zdjęcia i filmy z telefonów na telewizorze – kod QR, pokaz slajdów", CAT_PLAYER, "shortcuts:gallery",
+            listOf(SYS_GALLERY), "Galeria z telefonu"),
+        Kind(SHORTCUTS, "Pobierz aplikacje", "Netflix, YouTube / SmartTube, Disney+ i inne – instalacja jednym kliknięciem", CAT_APPS, "shortcuts:appstore",
+            listOf(SYS_APPSTORE), "Pobierz aplikacje"),
         Kind(SHORTCUTS, "Pogoda", "Bieżąca pogoda dla miejscowości z Ustawień", CAT_SYSTEM, "shortcuts:weather", listOf(SYS_WEATHER, SYS_CLOCK), "Pogoda i zegar"),
         Kind(SPORT_LIVE, "Sport – transmisje na żywo", "Trwające wydarzenia sportowe z programu TV (kanały do wyboru)", CAT_SPORT),
         Kind(SPORT_NEXT, "Sport – nadchodzące transmisje", "Zaplanowane wydarzenia sportowe z programu TV (kanały do wyboru)", CAT_SPORT),
@@ -279,6 +318,7 @@ object StartLayout {
         Kind(ST_CONTINUE, "Stremio – Kontynuuj oglądanie", "Rozpoczęte filmy i seriale z postępem"),
         Kind(ST_LIBRARY, "Stremio – Moja biblioteka / Nowe odcinki", "Tytuły „Do obejrzenia” z oznaczeniem nowych odcinków"),
         Kind(CINEMA, "Obecnie w kinach / Premiery", "Repertuar kin z TMDB"),
+        Kind(OTT_PORTALS, "Telewizja internetowa (portale OTT)", "CANAL+ Online, Polsat Box Go, Player, operatorzy – logo i status sesji"),
         Kind(MACROS, "Szybkie akcje D-iptv Player", "Ostatni kanał, tryb muzyczny STube, ostatnie wideo, wybrane kanały"),
         Kind(WIDGETS, "Widżety", "Zegar, pogoda, teraz gra, stan urządzenia – większe karty z treścią na żywo w wybranym stylu", CAT_SYSTEM),
         Kind(WIDGETS, "Widżet: zegar analogowy i data", "Duży zegar ze wskazówkami i kartka z kalendarza", CAT_SYSTEM, "widgets:clock", listOf(W_ACLOCK, W_DATE, W_WEATHER), "Zegar i data", Style(widget = WL_NEON)),
@@ -320,6 +360,7 @@ object StartLayout {
         if (!s.style.isDefault) put("s", styleJson(s.style))
         if (s.names.isNotEmpty()) put("nm", JSONObject().apply { s.names.forEach { (k, v) -> put(k, v) } })
         if (s.tabs.size >= 2) put("tb", JSONArray(s.tabs))
+        if (s.looks.isNotEmpty()) put("il", JSONObject().apply { s.looks.forEach { (k, v) -> put(k, JSONArray(listOf(v.size, v.ratio, v.shape, v.look))) } })
     }
 
     private fun decodeArray(a: JSONArray): List<Section> = (0 until a.length()).flatMap { i ->
@@ -329,7 +370,10 @@ object StartLayout {
         val s = Section(id, type, o.optString("a"), o.optBoolean("h", false), o.optString("n"),
             o.optJSONArray("i")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } } ?: emptyList(), styleOf(o.optJSONObject("s")),
             o.optJSONObject("nm")?.let { n -> n.keys().asSequence().associateWith { n.optString(it) }.filterValues { it.isNotBlank() } } ?: emptyMap(),
-            o.optJSONArray("tb")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.distinct() }?.takeIf { it.size >= 2 && type in TABBED } ?: emptyList())
+            o.optJSONArray("tb")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.distinct() }?.takeIf { it.size >= 2 && type in TABBED } ?: emptyList(),
+            o.optJSONObject("il")?.let { il -> il.keys().asSequence().mapNotNull { k -> il.optJSONArray(k)?.let { v ->
+                k to ItemLook(v.optInt(0, -1).coerceIn(-1, ITEM_SIZES.size - 1), v.optInt(1, -1).coerceIn(-1, ITEM_RATIOS.size - 1),
+                    v.optInt(2, -1).coerceIn(-1, SHAPE_LABELS.size - 1), v.optInt(3, -1).coerceIn(-1, WIDGET_LOOKS.size - 1)) } }.filter { !it.second.isDefault }.toMap() } ?: emptyMap())
         when {
             // dawna wspólna sekcja sportu → dwie osobne (ten sam wygląd i widoczność; własny nagłówek zostaje przy „na żywo”)
             type == SPORT -> listOf(s.copy(type = SPORT_LIVE), s.copy(id = id + "_next", type = SPORT_NEXT, title = ""))
@@ -435,7 +479,7 @@ object StartLayout {
     fun reset() { store(DEFAULT) }
     /** „Przywróć układ domyślny”: sekcje i pasek nawigacji (przypięte aplikacje zostają). */
     fun resetAll() {
-        runCatching { Prefs.startNavOrder = ""; Prefs.startNavHidden = ""; Prefs.startBar = ""; Prefs.startBarLook = 0; Prefs.startBarClock = true }
+        runCatching { Prefs.startNavOrder = ""; Prefs.startNavHidden = ""; Prefs.startNavListsShown = false; Prefs.startBarHidden = false; Prefs.startBar = ""; Prefs.startBarLook = 0; Prefs.startBarClock = true }
         store(DEFAULT)
     }
 
@@ -457,7 +501,9 @@ object StartLayout {
         "epgsearch" to "Szukaj w programie TV", "apps" to "Wszystkie aplikacje", "settings" to "Ustawienia D-iptv Player",
         "search" to "Szukaj wszędzie", "reminders" to "Przypomnienia", "recordings" to "Nagrania", "editor" to "Edytor listy kanałów", "vod" to "VOD z listy",
         "random" to "Losowy kanał", "boost" to "Zwolnij pamięć RAM", "sleep" to "Uśpij urządzenie", "wifi" to "Wi-Fi", "bt" to "Bluetooth",
-        "update" to "Sprawdź aktualizacje", "editstart" to "Edytuj pulpit")
+        "update" to "Sprawdź aktualizacje", "editstart" to "Edytuj pulpit",
+        "inputs" to "Wejście TV (HDMI)", "hdmi" to "Następne wejście HDMI", "browser" to "Przeglądarka", "files" to "Pliki (eksplorator)",
+        "gallery" to "Galeria z telefonu (Cast)", "appstore" to "Pobierz aplikacje")
     /** Akcje sekcji bez własnego wyboru (jak przed wprowadzeniem listy). */
     val MACRO_DEFAULT = listOf("last", "fav", "music", "video", "resume", "guide")
     fun macroLabel(item: String, channel: (String) -> String? = { null }): String = when {
@@ -523,15 +569,21 @@ object StartLayout {
     // ---- pasek nawigacji (lewy pasek Nowoczesnego, górne zakładki Nowoczesnego v2) ----
 
     const val TAB_HOME = "home"; const val TAB_LIVE = "live"; const val TAB_STUBE = "stube"; const val TAB_STREMIO = "stremio"; const val TAB_VOD = "vod"
-    val TABS = listOf(TAB_HOME, TAB_LIVE, TAB_STUBE, TAB_STREMIO, TAB_VOD)
-    val TAB_LABELS = mapOf(TAB_HOME to "Start", TAB_LIVE to "Telewizja", TAB_STUBE to "STube", TAB_STREMIO to "Stremio", TAB_VOD to "VOD")
+    /** (po 7.46) „Moje playlisty” – domyślnie ukryta (włączana w edycji pulpitu → Pasek nawigacji). */
+    const val TAB_LISTS = "lists"
+    val TABS = listOf(TAB_HOME, TAB_LIVE, TAB_STUBE, TAB_STREMIO, TAB_VOD, TAB_LISTS)
+    val TAB_LABELS = mapOf(TAB_HOME to "Start", TAB_LIVE to "Telewizja", TAB_STUBE to "STube", TAB_STREMIO to "Stremio", TAB_VOD to "VOD", TAB_LISTS to "Moje playlisty")
 
     private fun csv(s: String) = s.split(',').map { it.trim() }.filter { it in TABS }.distinct()
 
     /** Wszystkie zakładki w kolejności użytkownika (nowe / brakujące na końcu). */
     fun navOrder(): List<String> { val saved = csv(runCatching { Prefs.startNavOrder }.getOrDefault("")); return saved + TABS.filter { it !in saved } }
     /** Ukryte zakładki; „Start” nie da się ukryć. */
-    fun navHidden(): Set<String> = csv(runCatching { Prefs.startNavHidden }.getOrDefault("")).filter { it != TAB_HOME }.toSet()
+    fun navHidden(): Set<String> {
+        val h = csv(runCatching { Prefs.startNavHidden }.getOrDefault("")).filter { it != TAB_HOME }.toMutableSet()
+        if (!runCatching { Prefs.startNavListsShown }.getOrDefault(false)) h += TAB_LISTS
+        return h
+    }
     /** Zakładki pokazywane na pasku, w kolejności. */
     fun navVisible(): List<String> { val h = navHidden(); return navOrder().filter { it !in h } }
 
@@ -549,6 +601,8 @@ object StartLayout {
         if (id == TAB_HOME || id !in TABS) return
         val h = navHidden().toMutableSet()
         if (hidden) h += id else h -= id
+        if (id == TAB_LISTS) Prefs.startNavListsShown = !hidden
+        h -= TAB_LISTS
         Prefs.startNavHidden = h.joinToString(",")
         bump()
     }
@@ -558,9 +612,17 @@ object StartLayout {
     const val BAR_NET = "net"; const val BAR_BT = "bt"; const val BAR_RAM = "ram"; const val BAR_POWER = "power"; const val BAR_EDIT = "edit"
     const val BAR_WEATHER = "weather"; const val BAR_UPDATE = "update"; const val BAR_SETTINGS = "settings"; const val BAR_SEARCH = "search"
     const val BAR_GUIDE = "guide"; const val BAR_REMINDERS = "reminders"; const val BAR_APPS = "apps"; const val BAR_DISK = "disk"; const val BAR_SCORES = "scores"
+    /** (po 7.46) Wejście telewizora (HDMI) – lista wejść / przełączenie. */
+    const val BAR_INPUTS = "inputs"
+    const val BAR_BROWSER = "browser"
+    /** (po 7.46) Eksplorator plików. */
+    const val BAR_FILES = "files"
+    /** (po 7.46) Galeria z telefonu (zdjęcia i filmy na telewizor). */
+    const val BAR_GALLERY = "gallery"
+    const val BAR_APPSTORE = "appstore"
     val BAR_ITEMS = listOf(BAR_NET to "Sieć", BAR_BT to "Bluetooth", BAR_RAM to "Pamięć RAM (zwalnianie)", BAR_POWER to "Zasilanie", BAR_EDIT to "Edytuj pulpit",
         BAR_WEATHER to "Pogoda", BAR_UPDATE to "Aktualizacja aplikacji", BAR_SETTINGS to "Ustawienia", BAR_SEARCH to "Szukaj", BAR_GUIDE to "Program TV",
-        BAR_REMINDERS to "Przypomnienia", BAR_APPS to "Wszystkie aplikacje", BAR_DISK to "Pamięć urządzenia", BAR_SCORES to "Wyniki na żywo")
+        BAR_REMINDERS to "Przypomnienia", BAR_APPS to "Wszystkie aplikacje", BAR_DISK to "Pamięć urządzenia", BAR_SCORES to "Wyniki na żywo", BAR_INPUTS to "Wejście TV (HDMI)", BAR_BROWSER to "Przeglądarka", BAR_FILES to "Pliki", BAR_GALLERY to "Galeria z telefonu (Cast)", BAR_APPSTORE to "Pobierz aplikacje")
     val BAR_DEFAULT = listOf(BAR_NET, BAR_BT, BAR_RAM, BAR_POWER, BAR_EDIT)
     const val BAR_MAX = 9
     val BAR_LOOKS = listOf("Ikona i podpis", "Same ikony", "Duże pigułki")
@@ -583,6 +645,8 @@ object StartLayout {
     fun removeBar(id: String) { if (id != BAR_EDIT) setBar(bar() - id) }
     var barLook: Int get() = runCatching { Prefs.startBarLook }.getOrDefault(0).coerceIn(0, BAR_LOOKS.size - 1); set(v) { Prefs.startBarLook = v; bump() }
     var barClock: Boolean get() = runCatching { Prefs.startBarClock }.getOrDefault(true); set(v) { Prefs.startBarClock = v; bump() }
+    /** (po 7.46) Górny pasek pulpitu ukryty (edycja pulpitu – MENU / przytrzymanie OK na kafelku → „Edytuj pulpit”). */
+    var barHidden: Boolean get() = runCatching { Prefs.startBarHidden }.getOrDefault(false); set(v) { Prefs.startBarHidden = v; bump() }
 
     // ---- kopia konfiguracji (Backup JSON) ----
 
@@ -593,7 +657,7 @@ object StartLayout {
     fun exportJson(): String = JSONObject().put("format", EXPORT_FORMAT).put("v", EXPORT_VERSION)
         .put("sections", JSONArray().apply { sections().forEach { put(sectionJson(it)) } })
         .put("pinned", JSONArray(pinned())).put("nav", JSONArray(navOrder())).put("navHidden", JSONArray(navHidden().toList()))
-        .put("bar", JSONArray(bar())).put("barLook", barLook).put("barClock", barClock).toString(2)
+        .put("bar", JSONArray(bar())).put("barLook", barLook).put("barClock", barClock).put("barHidden", barHidden).toString(2)
 
     /** Wczytanie kopii; false – tekst nie jest kopią pulpitu (nic nie zmienione). Nieznane rodzaje sekcji są pomijane. */
     fun importJson(text: String): Boolean {
@@ -605,9 +669,9 @@ object StartLayout {
         runCatching {
             strings("pinned")?.let { Prefs.startPinned = it.distinct() }
             strings("nav")?.let { Prefs.startNavOrder = it.filter { t -> t in TABS }.joinToString(",") }
-            strings("navHidden")?.let { Prefs.startNavHidden = it.filter { t -> t in TABS && t != TAB_HOME }.joinToString(",") }
+            strings("navHidden")?.let { Prefs.startNavHidden = it.filter { t -> t in TABS && t != TAB_HOME && t != TAB_LISTS }.joinToString(","); Prefs.startNavListsShown = TAB_LISTS !in it }
             strings("bar")?.let { Prefs.startBar = it.joinToString(",") }
-            if (o.has("barLook")) Prefs.startBarLook = o.optInt("barLook"); if (o.has("barClock")) Prefs.startBarClock = o.optBoolean("barClock", true)
+            if (o.has("barLook")) Prefs.startBarLook = o.optInt("barLook"); if (o.has("barClock")) Prefs.startBarClock = o.optBoolean("barClock", true); if (o.has("barHidden")) Prefs.startBarHidden = o.optBoolean("barHidden", false)
         }
         store(secs)
         return true

@@ -8,6 +8,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -201,3 +203,27 @@ fun channelGradient(name: String): List<Color> {
     val (a, b) = pal[Math.floorMod(name.lowercase().hashCode(), pal.size)]
     return listOf(a, b)
 }
+
+/**
+ * (Po 7.46) Łagodne wygaszenie brzegów przewijanego poziomo rzędu (pigułki, paski narzędzi), gdy coś jest jeszcze za krawędzią –
+ * zamiast ostrego ucięcia ostatniego przycisku. Słabsze urządzenia ([lowPerf]) – bez warstwy pośredniej.
+ */
+fun Modifier.edgeFade(start: Boolean, end: Boolean, lowPerf: Boolean = false, width: Dp = 36.dp, under: Color = Color(0xFF070A12)): Modifier =
+    if (!start && !end) this
+    // słabsze urządzenia: bez warstwy pośredniej – gradient w kolorze tła nałożony na brzeg (prawie ten sam efekt)
+    else if (lowPerf) this.drawWithContent {
+        drawContent()
+        val f = width.toPx().coerceAtMost(size.width / 4)
+        if (end) drawRect(Brush.horizontalGradient(listOf(under.copy(alpha = 0f), under), size.width - f, size.width), topLeft = Offset(size.width - f, 0f), size = Size(f, size.height))
+        if (start) drawRect(Brush.horizontalGradient(listOf(under, under.copy(alpha = 0f)), 0f, f), size = Size(f, size.height))
+    }
+    else this
+        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val f = width.toPx().coerceAtMost(size.width / 4)
+            if (end) drawRect(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), size.width - f, size.width),
+                topLeft = Offset(size.width - f, 0f), size = Size(f, size.height), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+            if (start) drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), 0f, f),
+                size = Size(f, size.height), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+        }

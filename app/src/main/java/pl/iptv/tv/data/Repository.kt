@@ -71,6 +71,7 @@ object Repository {
         Reminders.init(File(app.filesDir, "reminders.json"))
         Recordings.init(File(app.filesDir, "recordings.json"))
         Playlists.migrate()
+        runCatching { pl.iptv.tv.ottbridge.core.OttRuntime.init(app) }   // (ottbridge) kontekst dla magazynu sesji OTT
     }
 
     private fun suffix(id: String = Prefs.activePlaylist) = if (id == Playlists.MAIN) "" else "_$id"
@@ -194,6 +195,32 @@ object Repository {
     fun resetChannel(key: String) { edits.items.remove(key); commitEdits() }
 
     fun resetAllEdits() { edits = EditStore(); commitEdits() }
+
+    /**
+     * (ottbridge) Edycje kanałów listy wygenerowanej z platformy OTT – klucze z przedrostkiem [prefix] (`iptv-ott://operator/`).
+     * Wycofane kanały (spoza [keys]) znikają z kolejności i edycji; nowe trafiają w zapisaną kolejność użytkownika tuż za
+     * poprzednikiem z [keys] (kolejność Teleman.pl), a gdy go brak – przed następnikiem. [restoreOrder] – kanały tej listy
+     * wypadają z zapisanej kolejności (wraca kolejność pliku); nazwy, ukrycia i kategorie zostają. Wywoływać na głównym wątku.
+     */
+    fun mergeExternalEdits(prefix: String, keys: List<String>, restoreOrder: Boolean = false) {
+        if (prefix.isEmpty()) return
+        val keep = keys.toHashSet()
+        var changed = edits.items.keys.removeAll { it.startsWith(prefix) && it !in keep }
+        val before = edits.order.size
+        edits.order.removeAll { it.startsWith(prefix) && (restoreOrder || it !in keep) }
+        if (edits.order.size != before) changed = true
+        if (!restoreOrder && edits.order.any { it.startsWith(prefix) }) {
+            val merged = ChannelEdits.insertMissing(edits.order, keys)
+            if (merged.size != edits.order.size) { edits.order.clear(); edits.order.addAll(merged); changed = true }
+        }
+        if (changed) commitEdits()
+    }
+
+    /** (ottbridge) Usuwa kopię listy [id] w pamięci aplikacji – następne przełączenie na nią czyta źródło od nowa. */
+    fun dropPlaylistCache(id: String) { runCatching { File(app.filesDir, "playlist${suffix(id)}.m3u").delete() } }
+
+    /** (ottbridge) Plik kopii listy [id] (testy). */
+    fun playlistCacheFile(id: String): File = File(app.filesDir, "playlist${suffix(id)}.m3u")
 
     /** Pusta lista kanałów w pamięci (np. po usunięciu wszystkich list). */
     fun clearPlaylist() { raw = emptyList(); epg = EpgData.EMPTY; rebuild() }

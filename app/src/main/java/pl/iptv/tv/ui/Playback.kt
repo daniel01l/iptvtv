@@ -1334,6 +1334,40 @@ object Playback {
         return true
     }
 
+    /**
+     * (ottbridge, etap 3) Start gotowego strumienia OTT (`iptv-ott://`): wymusza Media3, buduje źródło z DRM Widevine i
+     * nagłówkami ([pl.iptv.tv.ottbridge.resolver.Media3DrmFactory]) i startuje na tym samym odtwarzaczu. Poza bramką OTT nic
+     * tego nie woła – zwykłe strumienie idą przez [play]. Profile silnika / dobór / tryb słabszych urządzeń nie dotyczą OTT.
+     */
+    fun playOtt(c: Context, ch: Channel, payload: pl.iptv.tv.ottbridge.core.OttStreamPayload): Boolean {
+        EngineController.stopBackground()
+        ChannelEngineOptimizer.cancelUnless(ch.url ?: "")
+        coldArmed = false; coldUrl = null
+        val p = get(c)
+        main.removeCallbacks(retry); main.removeCallbacks(startRetry); main.removeCallbacks(startCheck)
+        main.removeCallbacks(zapStall); main.removeCallbacks(coldWatch)
+        lastCtx = c.applicationContext; lastChannel = ch
+        val previousCalls = calls; calls = null            // OTT: własny DefaultHttpDataSource, nie pula OkHttp Live TV
+        previousCalls?.close()
+        p.stop(); p.clearMediaItems()
+        liveLoad?.archive = false
+        preClosed = false; headless = false
+        p.setMediaSource(pl.iptv.tv.ottbridge.resolver.Media3DrmFactory.mediaSource(c, payload))
+        p.playWhenReady = true
+        p.prepare()
+        android.util.Log.i(TAG, "start OTT ${ch.name} (${payload.manifestUrl.substringBefore('?')}${if (payload.hasDrm) ", DRM" else ""})")
+        starts++
+        closeStats(); stats = ChannelStats(ch.name, "Media3 OTT")
+        sessionRebufferBoostMs = 0; liveLoad?.reset()
+        url = ch.url; channelKey = ch.key; lastMime = null
+        dropWatch.reset()
+        retries = 0; stuck = 0; bufferingSince = 0; hadError = false; reachedReady = false
+        recoveries = 0; recoveryWindow = 0
+        dataSeen = false; loadFailed = false; startRetries = 0
+        startedAt = android.os.SystemClock.uptimeMillis()
+        return true
+    }
+
     // ---------- (Po 7.40) strażnik buforowania po zmianie kanału ----------
 
     /** Kanał po zmianie tkwi w buforowaniu tyle bez wzrostu zapasu – jeden miękki restart połączenia. */

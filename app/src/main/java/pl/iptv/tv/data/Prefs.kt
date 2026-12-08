@@ -207,6 +207,8 @@ object Prefs {
     /** (7.16) Ręczne przesunięcia synchronizacji tekstu: „idFilmu=ms” po przecinku (ostatnie 200). */
     var ytLyricDelays: String get() = str("yt_lyric_delays"); set(v) = put("yt_lyric_delays", v)
     var ytLyrics: Boolean get() = bool("yt_lyrics", true); set(v) = putBool("yt_lyrics", v)
+    /** (po 7.46) Dopasowanie tekstu do napisów filmu YouTube (synchronizacja z konkretnym teledyskiem / wersją). */
+    var ytLyricsAlign: Boolean get() = bool("yt_lyrics_align", true); set(v) = putBool("yt_lyrics_align", v)
     /** Korektor dźwięku: preset ([pl.iptv.tv.ui.YtEq]) i poziomy pasm presetu „Własny” (millibele, po przecinku). */
     var ytEqPreset: Int get() = int("yt_eq", 0); set(v) = putInt("yt_eq", v)
     var ytEqCustom: List<Int> get() = str("yt_eq_custom").split(',').mapNotNull { it.trim().toIntOrNull() }
@@ -359,6 +361,30 @@ object Prefs {
     /** (Po 7.40) „Zastąp bieżący launcher” – HOME otwiera pulpit przez usługę ułatwień dostępu (LauncherOverride). */
     /** (po 7.45) HOME na sekcji Start pulpitu otwiera ekran akcji startowej. */
     var homeAgainStart: Boolean get() = bool("home_again_start", false); set(v) = putBool("home_again_start", v)
+    /** (po 7.46) Przeglądarka: ulubione strony (JSON), ostatnie adresy (JSON), tryb sterowania (true – kursor, false – fokus D-pad). */
+    var browserDial: String get() = str("browser_dial"); set(v) = put("browser_dial", v)
+    var browserDialVer: Int get() = int("browser_dial_ver", 0); set(v) = putInt("browser_dial_ver", v)
+    var browserHistory: String get() = str("browser_history"); set(v) = put("browser_history", v)
+    var browserCursor: Boolean get() = bool("browser_cursor", true); set(v) = putBool("browser_cursor", v)
+    /** (po 7.46, etap 2) Bloker reklam, wyjątki (JSON – domeny), User-Agent per domena (JSON {domena: tryb}). */
+    var browserAdblock: Boolean get() = bool("browser_adblock", true); set(v) = putBool("browser_adblock", v)
+    /** Okna zgód (cookies / RODO) zamykane automatycznie w przeglądarce i na stronach logowania portali. */
+    var browserConsent: Boolean get() = bool("browser_consent", true); set(v) = putBool("browser_consent", v)
+    var browserAdAllow: String get() = str("browser_ad_allow"); set(v) = put("browser_ad_allow", v)
+    /** Listy filtrów reklam EasyList + EasyList Polish (sieć, wyskakujące okna, ukrywanie elementów). */
+    var browserFilters: Boolean get() = bool("browser_filters", true); set(v) = putBool("browser_filters", v)
+    /** Wyskakujące okno po kliknięciu do innej domeny niż strona – zablokowane z komunikatem („Otwórz”). */
+    var browserPopupStrict: Boolean get() = bool("browser_popup_strict", true); set(v) = putBool("browser_popup_strict", v)
+    /** Duże wideo strony po uruchomieniu – od razu na pełny ekran. */
+    var browserAutoFull: Boolean get() = bool("browser_auto_full", true); set(v) = putBool("browser_auto_full", v)
+    var browserUa: String get() = str("browser_ua"); set(v) = put("browser_ua", v)
+    /** (po 7.46) Dwa szybkie HOME (≤ 1,5 s) – ostatni kanał Live TV. */
+    var homeDoubleLive: Boolean get() = bool("home_double_live", true); set(v) = putBool("home_double_live", v)
+    /** (po 7.46) Przypisania klawiszy pilota w całej aplikacji ([GlobalKeys]) i ich działanie w całym systemie. */
+    var globalKeysJson: String get() = str("global_keys"); set(v) = put("global_keys", v)
+    var globalKeysSystem: Boolean get() = bool("global_keys_system", false); set(v) = putBool("global_keys_system", v)
+    /** (po 7.46) Ostatnio wybrane wejście HDMI (identyfikator TvInputManager). */
+    var lastTvInput: String get() = str("last_tv_input"); set(v) = put("last_tv_input", v)
     var launcherOverride: Boolean get() = bool("launcher_override", false); set(v) = putBool("launcher_override", v)
     /** (Po 7.40) Zdjęcie profilu ([pl.iptv.tv.ui.theme.Avatars]); puste – domyślne dla motywu. */
     /** (Po 7.41) Pakiety fabrycznego ekranu głównego wyłączone przez „Pełną konfigurację launchera” (przecinki). */
@@ -369,6 +395,8 @@ object Prefs {
     /** (Tryb Edycji Pulpitu) Kolejność i ukryte zakładki paska nawigacji pulpitu – identyfikatory po przecinku ([StartLayout.TABS]). */
     var startNavOrder: String get() = str("start_nav_order"); set(v) = put("start_nav_order", v)
     var startNavHidden: String get() = str("start_nav_hidden"); set(v) = put("start_nav_hidden", v)
+    /** (po 7.46) Zakładka „Moje playlisty” pokazana (domyślnie ukryta). */
+    var startNavListsShown: Boolean get() = bool("start_nav_lists", false); set(v) = putBool("start_nav_lists", v)
     var startPinned: List<String> get() = list("start_pinned"); set(v) = putList("start_pinned", v)
     /** (Po 7.40) Kalendarz pulpitu ([StartCalendar]): zapisane wydarzenia (JSON), ukryte automatyczne, automatyczne mecze obserwowanych. */
     var startCalendar: String get() = str("start_calendar", "[]"); set(v) = put("start_calendar", v)
@@ -378,6 +406,7 @@ object Prefs {
     var startBar: String get() = str("start_bar"); set(v) = put("start_bar", v)
     var startBarLook: Int get() = int("start_bar_look", 0); set(v) = putInt("start_bar_look", v)
     var startBarClock: Boolean get() = bool("start_bar_clock", true); set(v) = putBool("start_bar_clock", v)
+    var startBarHidden: Boolean get() = bool("start_bar_hidden", false); set(v) = putBool("start_bar_hidden", v)
     /** (Po 7.40) Pulpit Start: filtr siatki „Wszystkie aplikacje” (0 – wszystkie, 1 – wideo i TV, 2 – narzędzia i system, 3 – gry). */
     var startAppFilter: Int get() = int("start_app_filter", 0); set(v) = putInt("start_app_filter", v)
     /** Rozruch urządzenia, w którym ekran główny (tryb launchera) wykonał już akcję startową. */

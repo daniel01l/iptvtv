@@ -70,6 +70,10 @@ class StremioPlayerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_TYPE = "type"; const val EXTRA_META = "meta"; const val EXTRA_NAME = "name"; const val EXTRA_POSTER = "poster"
         const val EXTRA_VIDEO = "video"; const val EXTRA_LABEL = "label"; const val EXTRA_STREAM = "stream"
+        /** (po 7.46) Strumień z przeglądarki: typ zawartości wykryty po nagłówku Accept / parametrach (adres bez rozszerzenia). */
+        const val EXTRA_MIME = "mime"
+        /** (po 7.46) Identyfikator strumienia przeglądarki – bez metadanych wtyczek i bez zapisu „Kontynuuj oglądanie”. */
+        const val WEB_PREFIX = "web:"
         /** (7.36) Otwarcie z odtwarzacza LibVLC („Odtwórz w Media3”) – bez ponownego przekazania do LibVLC. */
         const val EXTRA_FORCE_MEDIA3 = "force_media3"
         /** (7.37) Pozycja menu napisów: ponowne zapytanie wtyczek (bez pamięci wyników). */
@@ -774,7 +778,13 @@ class StremioPlayerActivity : AppCompatActivity() {
         pictureTexture?.let { p.setVideoTextureView(it) }      // (po 7.45) korekta kolorów na TV – nowy odtwarzacz na tej samej powierzchni
         val item = MediaItem.Builder().setUri(Uri.parse(stream.url)).apply {
             val u = stream.url.substringBefore('?').lowercase()
-            when { u.endsWith(".m3u8") -> setMimeType(MimeTypes.APPLICATION_M3U8); u.endsWith(".mpd") -> setMimeType(MimeTypes.APPLICATION_MPD) }
+            when {
+                u.endsWith(".m3u8") -> setMimeType(MimeTypes.APPLICATION_M3U8); u.endsWith(".mpd") -> setMimeType(MimeTypes.APPLICATION_MPD)
+                else -> when (intent.getStringExtra(EXTRA_MIME)) {       // (po 7.46) strumień z przeglądarki bez rozszerzenia
+                    pl.iptv.tv.browser.DetectedStream.MIME_HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                    pl.iptv.tv.browser.DetectedStream.MIME_DASH -> setMimeType(MimeTypes.APPLICATION_MPD)
+                }
+            }
         }.build()
         p.setMediaItem(item)
         p.addListener(object : Player.Listener {
@@ -1000,6 +1010,7 @@ class StremioPlayerActivity : AppCompatActivity() {
         val pos = p.currentPosition; val dur = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
         if (pos < 5_000) return
         if (!::stream.isInitialized) return
+        if (metaId.startsWith(WEB_PREFIX)) return                 // (po 7.46) wideo ze strony – bez historii oglądania
         // (7.18) obejrzane ≥ 10 % – źródło działa: wtyczka trafia wyżej na liście źródeł (raz na źródło w tym seansie)
         if (creditedKey != stream.key && pl.iptv.tv.data.StremioAddonScores.watched(pos, dur)) {
             creditedKey = stream.key; pl.iptv.tv.data.StremioAddonScores.credit(stream.addonUrl)
@@ -1857,6 +1868,7 @@ class StremioPlayerActivity : AppCompatActivity() {
      * - „następny” pilota – od razu następny odcinek; przyciski odtwarzania / przewijania pilota działają zawsze.
      */
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (GlobalKeyDispatcher.dispatch(this, e)) return true      // (po 7.46) przypisania klawiszy w całej aplikacji
         if (sidePanel?.onKey(e) == true) return true
         if (sidePanel?.isOpen == true) return super.dispatchKeyEvent(e)
         val full = bar == Bar.FULL

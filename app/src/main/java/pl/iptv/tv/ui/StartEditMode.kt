@@ -57,6 +57,9 @@ object StartEditMode {
     const val LABELS = "Etykiety pod kafelkami"; const val ALPHA = "Przezroczystość kart"; const val GAP = "Odstępy między kafelkami"
     const val FOCUS = "Styl obramowania fokusu"; const val STYLE_RESET = "Przywróć wygląd domyślny"; const val REMOVE = "Usuń sekcję"
     const val PICK_ITEMS = "Dodaj / wybierz elementy"; const val ITEM_REMOVE = "Usuń z sekcji"
+    /** (po 7.46) Wygląd pojedynczego widżetu. */
+    const val BAR_HIDE = "Ukryj górny pasek pulpitu"
+    const val W_SIZE = "Rozmiar tego widżetu"; const val W_RATIO = "Proporcje tego widżetu"; const val W_SHAPE = "Kształt tego widżetu"; const val W_STYLE = "Styl tego widżetu"
     const val YES = "Tak"; const val NO = "Nie"; const val HIDDEN = "ukryta"; const val DEFAULT_NAME = "domyślna"; const val AUTO = "Automatycznie"
     const val ARROWS_HINT = "◄ ► – kolejność, OK – opcje"
     const val SEC_TABS = "Zakładki sekcji"; const val SEC_TAB_ADD = "＋ Dodaj zakładkę"
@@ -284,7 +287,7 @@ object StartEditMode {
 
         private fun tabIcon(id: String) = when (id) {
             StartLayout.TAB_HOME -> PlayerIcon.HOME; StartLayout.TAB_LIVE -> PlayerIcon.TVSET; StartLayout.TAB_STUBE -> PlayerIcon.VIDEO
-            StartLayout.TAB_STREMIO -> PlayerIcon.FILM; else -> PlayerIcon.CINEMA
+            StartLayout.TAB_STREMIO -> PlayerIcon.FILM; StartLayout.TAB_LISTS -> PlayerIcon.QUEUE; else -> PlayerIcon.CINEMA
         }
 
         private fun nav() {
@@ -310,7 +313,11 @@ object StartEditMode {
         private fun barIcon(id: String) = when (id) {
             StartLayout.BAR_POWER -> PlayerIcon.POWER; StartLayout.BAR_EDIT -> PlayerIcon.EDIT; StartLayout.BAR_SETTINGS -> PlayerIcon.SETTINGS
             StartLayout.BAR_SEARCH -> PlayerIcon.SEARCH; StartLayout.BAR_GUIDE -> PlayerIcon.CHAPTERS; StartLayout.BAR_APPS -> PlayerIcon.GRID
-            StartLayout.BAR_SCORES -> PlayerIcon.SPORT; StartLayout.BAR_UPDATE -> PlayerIcon.DOWN; StartLayout.BAR_REMINDERS -> PlayerIcon.CHECK
+            StartLayout.BAR_SCORES -> PlayerIcon.SPORT; StartLayout.BAR_INPUTS -> PlayerIcon.TVSET; StartLayout.BAR_UPDATE -> PlayerIcon.DOWN; StartLayout.BAR_REMINDERS -> PlayerIcon.CHECK
+            StartLayout.BAR_BROWSER -> PlayerIcon.SEARCH
+            StartLayout.BAR_FILES -> PlayerIcon.GRID
+            StartLayout.BAR_GALLERY -> PlayerIcon.PHONE
+            StartLayout.BAR_APPSTORE -> PlayerIcon.DOWN
             else -> PlayerIcon.TUNE
         }
 
@@ -318,6 +325,7 @@ object StartEditMode {
             head(BAR_TITLE, ARROWS_HINT)
             choice("look", PlayerIcon.ASPECT, BAR_LOOK, StartLayout.BAR_LOOKS, StartLayout.barLook) { StartLayout.barLook = it }
             toggle("clock", PlayerIcon.EYE, BAR_CLOCK, StartLayout.barClock, desc = "Godzina i data z prawej strony paska") { StartLayout.barClock = it }
+            toggle("hidden", PlayerIcon.EYE, BAR_HIDE, StartLayout.barHidden, desc = "Edycja pulpitu nadal pod MENU / przytrzymaniem OK na kafelku") { StartLayout.barHidden = it }
             row("pick", PlayerIcon.PLUS, BAR_ADD, desc = "Pogoda, aktualizacja, ustawienia, szukaj, program TV, wyniki… (najwyżej ${StartLayout.BAR_MAX})") {
                 val before = StartLayout.bar()
                 val all = StartLayout.BAR_ITEMS
@@ -521,6 +529,16 @@ object StartEditMode {
             row("last", PlayerIcon.DOWN, "Na koniec sekcji") { StartLayout.moveItem(id, key, 1000) }
             if (s.type == StartLayout.MIX) row("rename", PlayerIcon.EDIT, StartScreen.TILE_RENAME, s.names[key] ?: DEFAULT_NAME) {
                 Dialogs.input(a, StartScreen.TILE_RENAME, s.names[key].orEmpty(), hint = StartLayout.mixLabel(key), neutral = "Domyślna" to { StartLayout.setName(id, key, "") }) { StartLayout.setName(id, key, it) }
+            }
+            // (po 7.46) widżet: własny rozmiar, proporcje, kształt i styl (inne niż reszta sekcji)
+            if (s.type == StartLayout.WIDGETS) {
+                val L = StartLayout
+                val il = s.looks[key] ?: StartLayout.ItemLook()
+                fun opts(l: List<String>) = listOf(L.INHERIT) + l
+                choice("wsize", PlayerIcon.ASPECT, W_SIZE, opts(L.ITEM_SIZES.map { it.first }), il.size + 1) { v -> L.setLook(id, key) { it.copy(size = v - 1) } }
+                choice("wratio", PlayerIcon.ASPECT, W_RATIO, opts(L.ITEM_RATIOS.map { it.first }), il.ratio + 1) { v -> L.setLook(id, key) { it.copy(ratio = v - 1) } }
+                choice("wshape", PlayerIcon.ASPECT, W_SHAPE, opts(L.SHAPE_LABELS), il.shape + 1) { v -> L.setLook(id, key) { it.copy(shape = v - 1) } }
+                choice("wstyle", PlayerIcon.STYLE, W_STYLE, opts(L.WIDGET_LOOKS), il.look + 1) { v -> L.setLook(id, key) { it.copy(look = v - 1) } }
             }
             row("remove", PlayerIcon.TRASH, ITEM_REMOVE) {
                 if ((s.type in StartLayout.WITH_ITEMS || s.type == StartLayout.MACROS) && s.type != StartLayout.APP_GROUP && s.type != StartLayout.MIX && StartLayout.itemsOf(s).size <= 1) toast("Sekcja musi mieć co najmniej jeden element")

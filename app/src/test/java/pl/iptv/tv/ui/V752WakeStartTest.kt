@@ -26,6 +26,7 @@ class V752WakeStartTest {
 
     @Before fun setup() {
         Prefs.init(ctx); W.resetForTest(); W.enabledForTest = true; W.interactiveForTest = true; W.tvForTest = true
+        W.processStartForTest = 10_000_000L      // proces „właśnie wystartował” (reguła braku zapisu włączenia ekranu – osobny test)
         Prefs.wakeOff = ""; Prefs.setupDone = true; Prefs.bootStart = false
         Prefs.startAction = StartActions.LAST_CHANNEL; X25Theme.launcherForTest = true; X25Theme.refreshLauncher(ctx)
     }

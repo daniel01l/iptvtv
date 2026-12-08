@@ -16,8 +16,8 @@ android {
         applicationId = "pl.iptv.tv"
         minSdk = 26
         targetSdk = 34
-        versionCode = 106
-        versionName = "7.46"
+        versionCode = 107
+        versionName = "7.47"
         // konto YouTube (OAuth 2.0 Device Flow): klient typu „TV i urządzenia z ograniczonym wejściem” z Google Cloud Console.
         // Plik keystore/youtube_oauth.properties (poza repozytorium): client_id=…, client_secret=…, api_key=… (klucz – trendy bez logowania).
         val yt = Properties().apply { rootProject.file("keystore/youtube_oauth.properties").takeIf { it.exists() }?.reader()?.use { load(it) } }
@@ -138,6 +138,8 @@ dependencies {
     val media3 = "1.5.0"
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
+    // wersja komputerowa stron (Client Hints „mobile: false”) – przeglądarka i logowanie do portali OTT
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("androidx.media3:media3-exoplayer:$media3")

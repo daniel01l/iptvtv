@@ -145,6 +145,7 @@ class IptvApp : Application(), coil.ImageLoaderFactory {
         if (android.os.Build.FINGERPRINT != "robolectric") S.safe("warmUp") { pl.iptv.tv.ui.Playback.warmUp(this) }
         S.safe("stremioAccount") { pl.iptv.tv.data.StremioAccount.init(this) }
         S.safe("remoteInit") { pl.iptv.tv.remote.RemoteServer.init(this) }
+        S.safe("galleryCast") { pl.iptv.tv.gallerycast.CastMediaStore.cleanStale(this) }   // (po 7.46) pliki galerii z poprzedniego procesu – w tle
         S.safe("epgCrashed") { if (Repository.epgCrashed()) android.util.Log.w("IptvApp", "Poprzednie wczytywanie EPG przerwane – tryb dla słabszych urządzeń") }
         S.safe("activation") { pl.iptv.tv.data.Activation.init(this); if (pl.iptv.tv.data.Activation.enabled) activationLoop() }
         S.safe("ui") { pl.iptv.tv.ui.Ui.init(this) }

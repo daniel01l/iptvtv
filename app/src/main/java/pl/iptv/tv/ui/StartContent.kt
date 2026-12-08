@@ -1,10 +1,12 @@
 package pl.iptv.tv.ui
 
+import androidx.compose.ui.graphics.asImageBitmap
 import android.content.Intent
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -159,6 +161,7 @@ is SearchItem -> x.key + "\u0002" + x.query
         StartLayout.ST_LIBRARY -> library(s)
         StartLayout.CINEMA -> a.loadCinema().map { m -> TileItem(posterTile(s.id, m), badge = StremioUi.IN_CINEMAS_BADGE) }
             .ifEmpty { hint(s, X25Action.STREMIO, "Brak repertuaru", "Dodaj klucz TMDB albo włącz wtyczkę z katalogiem filmów.", open(X25Action.STREMIO)) }
+        StartLayout.OTT_PORTALS -> ottPortals(s)
         StartLayout.MACROS -> macros(s)
         StartLayout.MIX -> mix(s)
         StartLayout.SEARCH_STUBE -> listOf<Item>(SearchItem("q", StartSearchUi.STUBE, "")) + runCatching { pl.iptv.tv.data.StubeHistory.suggestions("", 8) }.getOrDefault(emptyList()).mapIndexed { i, q -> SearchItem("h$i", StartSearchUi.STUBE, q) }
@@ -471,6 +474,10 @@ is SearchItem -> x.key + "\u0002" + x.query
                     val mixId = y.id.startsWith(STubeScreen.PL_MIX)
                     plain(key, y.title, when { mixId -> "Miks STube"; y.id.startsWith(STubeScreen.PL_CHANNEL) -> "Kanał STube"; else -> "Playlista STube" }, y.thumb, Kind.WIDE,
                         run = if (mixId) open(X25Action.MIX, y.id.removePrefix(STubeScreen.PL_MIX), y.title) else open(X25Action.STUBE_PLAYLIST, y.id, y.title)) }
+                item.startsWith(StartLayout.MIX_WEB) -> StartLayout.webOf(item)?.let { w ->
+                    val icon = runCatching { pl.iptv.tv.browser.FaviconLoader.load(a.applicationContext, w.url) }.getOrNull()
+                    plain(key, w.title, "Strona internetowa", "", Kind.WIDE) { a.startActivity(pl.iptv.tv.browser.BrowserActivity.kioskIntent(a, w.url, w.ua)) }
+                        .copy(bitmap = icon?.asImageBitmap()) }
                 else -> null
             } ?: continue
             mixItems[key] = item
@@ -478,6 +485,40 @@ is SearchItem -> x.key + "\u0002" + x.query
         }
         out += TileItem(a.actionTile("mixadd:" + s.id, X25Action.APPS, StartCustomizeUi.MIX_ADD, "Aplikacja, kanał TV, skrót systemu albo playlista STube") { StartCustomizeUi.mixAdd(a, s.id) })
         return out
+    }
+
+    // ---------------- telewizja internetowa (OTT) ----------------
+
+    /** Kafelki portali OTT: ostre logo marki, status sesji w podpisie / plakietce; klik – [pl.iptv.tv.ottbridge.OttLauncher]. */
+    private suspend fun ottPortals(s: Section): List<Item> {
+        val plugins = pl.iptv.tv.ottbridge.core.OttPluginRegistry.available().mapNotNull { pl.iptv.tv.ottbridge.core.OttPluginRegistry.get(it.first) }
+        if (plugins.isEmpty()) return hint(s, X25Action.LIVE, "Brak platform OTT", "Platformy telewizji internetowej pojawią się tutaj.", open(X25Action.SETTINGS))
+        val wPx = Ui.dp(if (pl.iptv.tv.ui.DevicePerformanceProfile.lite) 160 else 260)   // zapas na powiększenie kafelka – bez rozciągania
+        val hPx = (wPx * 9 / 16)
+        // prawdziwe logo portali (Sklep Play, 512 px) – równolegle, z limitem; brak sieci / wpisu → logo słowne
+        val real = withContext(Dispatchers.IO) {
+            kotlinx.coroutines.withTimeoutOrNull(6_000) {
+                kotlinx.coroutines.coroutineScope {
+                    plugins.map { p -> async { p.providerId to runCatching { pl.iptv.tv.ottbridge.OttLogos.real(a.applicationContext, p, wPx, hPx) }.getOrNull() } }
+                        .map { it.await() }.toMap()
+                }
+            } ?: emptyMap()
+        }
+        return withContext(Dispatchers.Default) {
+            plugins.map { p ->
+                val file = pl.iptv.tv.ottbridge.export.OttM3uExporter.file(a.applicationContext, p.providerId)
+                val hasFile = file.exists()
+                val on = pl.iptv.tv.ottbridge.export.OttM3uExporter.isEnabled(a.applicationContext, p.providerId)
+                val count = if (hasFile) runCatching { pl.iptv.tv.ottbridge.export.OttM3uExporter.parse(p.providerId, file.readText()).size }.getOrDefault(0) else 0
+                val badge = when { count > 0 && on -> "W LIVE TV"; hasFile -> "GOTOWE"; p.isLoggedIn() -> "ZALOGOWANO"; else -> "" }
+                val sub = when { count > 0 -> "$count kanałów"; p.isLoggedIn() -> "Odśwież kanały"; else -> "Zaloguj się" }
+                val bmp = (real[p.providerId] ?: runCatching { pl.iptv.tv.ottbridge.OttLogos.bitmap(p, wPx, hPx) }.getOrNull())?.asImageBitmap()
+                val run = { pl.iptv.tv.ottbridge.OttLauncher.open(a, p.providerId) }
+                val tile = plain("ott:" + p.providerId, p.displayName, sub, p.logoAssetOrUrl.takeIf { it.isNotBlank() && it.startsWith("http") } ?: "", Kind.WIDE, run = run)
+                    .copy(bitmap = if (p.logoAssetOrUrl.isBlank()) bmp else null)
+                TileItem(tile, badge = badge)
+            }
+        }
     }
 
     // ---------------- szybkie akcje ----------------
@@ -527,6 +568,16 @@ is SearchItem -> x.key + "\u0002" + x.query
                     StartSystem.openSettings(a, android.provider.Settings.ACTION_BLUETOOTH_SETTINGS) }
                 "update" -> out += a.actionTile("m:update", StartSystem.IC_UPDATE, "Sprawdź aktualizacje", "D-iptv Player " + pl.iptv.tv.BuildConfig.VERSION_NAME) { a.startScreen.checkUpdate() }
                 "editstart" -> out += a.actionTile("m:editstart", StartSystem.IC_CUSTOMIZE, "Edytuj pulpit", "Sekcje, wygląd, górny pasek") { StartEditMode.open(a) }
+                "files" -> out += a.actionTile("m:files", X25Icons.FILES, "Pliki", "Pamięć, pendrive i dyski USB") {
+                    a.startActivity(pl.iptv.tv.filemanager.ui.FileManagerActivity.intent(a)) }
+                "gallery" -> out += a.actionTile("m:gallery", X25Icons.GALLERY, "Galeria z telefonu (Cast)", "Zdjęcia i filmy z telefonu na telewizorze") {
+                    a.startActivity(pl.iptv.tv.gallerycast.ui.GalleryCastActivity.intent(a)) }
+                "appstore" -> out += a.actionTile("m:appstore", X25Icons.APPSTORE, "Pobierz aplikacje", "Netflix, YouTube, Disney+ i inne jednym kliknięciem") {
+                    a.startActivity(pl.iptv.tv.appinstaller.ui.QuickAppStoreActivity.intent(a)) }
+                "browser" -> out += a.actionTile("m:browser", X25Icons.BROWSER, "Przeglądarka", "Strony internetowe z kursorem na pilota") {
+                    a.startActivity(pl.iptv.tv.browser.BrowserActivity.intent(a)) }
+                "inputs" -> out += a.actionTile("m:inputs", StartSystem.IC_INPUT, "Wejście TV (HDMI)", "Wybór wejścia telewizora") { TvInputs.choose(a) }
+                "hdmi" -> out += a.actionTile("m:hdmi", StartSystem.IC_INPUT, "Następne HDMI", "Przełącza na kolejne wejście telewizora") { TvInputs.next(a) }
             }
         }
         return out.map { TileItem(it) }
@@ -639,6 +690,7 @@ is SearchItem -> x.key + "\u0002" + x.query
                 StartLayout.ST_CONTINUE -> "Stremio – Kontynuuj oglądanie"
                 StartLayout.ST_LIBRARY -> "Stremio – Moja biblioteka"
                 StartLayout.CINEMA -> "Obecnie w kinach"
+                StartLayout.OTT_PORTALS -> "Telewizja internetowa"
                 StartLayout.MACROS -> "Szybkie akcje"
                 StartLayout.MIX -> StartLayout.MIX_TITLE
                 StartLayout.SEARCH_STUBE -> "Szukaj w STube"

@@ -184,7 +184,7 @@ object SystemTools {
     fun systemAction(a: Activity, action: pl.iptv.tv.data.KeyMap.Action): Boolean = when (action) {
         pl.iptv.tv.data.KeyMap.Action.SYS_HOME -> tryStart(a, Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         pl.iptv.tv.data.KeyMap.Action.SYS_SETTINGS -> tryStart(a, Intent(Settings.ACTION_SETTINGS))
-        pl.iptv.tv.data.KeyMap.Action.SYS_INPUTS -> INPUT_INTENTS.any { tryStart(a, Intent(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        pl.iptv.tv.data.KeyMap.Action.SYS_INPUTS -> TvInputs.choose(a)
         else -> false
     }
 

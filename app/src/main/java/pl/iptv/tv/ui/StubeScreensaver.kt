@@ -640,7 +640,7 @@ class StubeScreensaver(private val a: Activity, private val src: Source, private
         textJob?.cancel()
         textJob = owner.lifecycleScope.launch {
             var found: List<StubeSaver.Cue> = emptyList(); var delay = 0L; var lyrics = false; var len = 0.0
-            if (music) runCatching { YtLyrics.find(title, artist, sec, id) }.getOrNull()?.takeIf { it.isSynced }?.let { r ->
+            if (music) runCatching { YtLyrics.enhance(id, YtLyrics.find(title, artist, sec, id), subs, sec) }.getOrNull()?.takeIf { it.isSynced }?.let { r ->
                 found = StubeSaver.fromLyrics(r.synced); delay = YtLyrics.delayFor(id); lyrics = true; len = r.duration
             }
             if (found.isEmpty()) StubeSaver.pickSubtitle(subs, runCatching { Prefs.ytSubLang }.getOrDefault(""), pl.iptv.tv.data.StubeLocale.hl)?.let { s ->

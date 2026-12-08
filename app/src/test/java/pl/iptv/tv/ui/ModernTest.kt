@@ -171,9 +171,14 @@ class ModernTest {
         // ▼ – filtry „Wszystkie aplikacje”, ▼ – sekcja systemowa; ▲ ▲ – z powrotem ten sam kafelek
         key(a, KeyEvent.KEYCODE_DPAD_DOWN)
         assertTrue(a.focusedKey, a.focusedKey!!.startsWith("r:${StartLayout.APPS}|f:"))
-        key(a, KeyEvent.KEYCODE_DPAD_DOWN)
+        // (po 7.46) siatka ma wbudowane moduły (Galeria, Przeglądarka, Pliki…) – ▼ przez wiersze siatki do sekcji systemowej
+        var downs = 1
+        while (!a.focusedKey!!.startsWith("r:${StartLayout.SYSTEM}|") && downs < 8) {
+            key(a, KeyEvent.KEYCODE_DPAD_DOWN); downs++
+            assertTrue(a.focusedKey, a.focusedKey!!.startsWith("r:${StartLayout.APPS}|") || a.focusedKey!!.startsWith("r:${StartLayout.SYSTEM}|"))
+        }
         assertTrue(a.focusedKey, a.focusedKey!!.startsWith("r:${StartLayout.SYSTEM}|"))
-        key(a, KeyEvent.KEYCODE_DPAD_UP); key(a, KeyEvent.KEYCODE_DPAD_UP)
+        repeat(downs) { key(a, KeyEvent.KEYCODE_DPAD_UP) }
         assertEquals(add, a.focusedKey)
         // ▲ – pasek stanu (klucze „h:”), kolejne ▲ nie gubi fokusu
         key(a, KeyEvent.KEYCODE_DPAD_UP)
@@ -310,7 +315,7 @@ class ModernTest {
         waitFor { a.focusedKey?.startsWith("r:") == true }
         key(a, KeyEvent.KEYCODE_DPAD_DOWN)
         assertTrue(a.focusedKey, a.focusedKey!!.startsWith("r:${StartLayout.APPS}|"))
-        key(a, KeyEvent.KEYCODE_DPAD_DOWN)
+        repeat(8) { if (!a.focusedKey!!.startsWith("r:${StartLayout.SYSTEM}|")) key(a, KeyEvent.KEYCODE_DPAD_DOWN) }
         assertTrue(a.focusedKey, a.focusedKey!!.startsWith("r:${StartLayout.SYSTEM}|"))
     }
 }

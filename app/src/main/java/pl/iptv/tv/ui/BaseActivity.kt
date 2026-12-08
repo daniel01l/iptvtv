@@ -102,6 +102,7 @@ open class BaseActivity : AppCompatActivity() {
 
     /** ▼ z najniższego elementu – pasek „Teraz odtwarzane”. */
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (globalKeys && GlobalKeyDispatcher.dispatch(this, event)) return true      // (po 7.46) przypisania klawiszy w całej aplikacji
         if (event.action == android.view.KeyEvent.ACTION_DOWN && event.keyCode in NAV_KEYS) KeyActivity.lastUserKeyAt = event.eventTime
         if (throttledRepeat(event)) return true
         if (miniBar?.handleKey(event) == true) return true
@@ -112,6 +113,9 @@ open class BaseActivity : AppCompatActivity() {
      * (7.3) Pulpity Compose (Nowoczesny, PS5, X25): przytrzymana strzałka przesuwa fokus w równym tempie [navRepeatMs]
      * zamiast tempa powtórzeń pilota (często 20–50 ms) – przewijanie nadąża płynnie, bez szarpania i gubienia klatek.
      */
+    /** (po 7.46) Przypisania klawiszy w całej aplikacji – ekran z własną obsługą (odtwarzacz Live TV) wywołuje je sam. */
+    protected open val globalKeys = true
+
     protected open val navRepeatMs = 0L
     private var lastNavRepeat = 0L
 

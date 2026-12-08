@@ -1050,6 +1050,9 @@ class PlayerActivity : BaseActivity() {
         // (7.29+) jedna reguła silnika: Cast → kanał (Silnik kanału) → Ustawienia; archiwum – zawsze Media3 (przewijanie, pasek)
         // przesunięcie dźwięku nowego kanału (zapis kanału albo 0 ms / globalne) – dla każdego silnika
         pl.iptv.tv.data.AudioDelay.bindKey(pl.iptv.tv.data.ChannelEngineOverrides.keyFor(ch))
+        // (ottbridge, etap 3) czysta bramka warunkowa: adres kanału operatora OTT przejmuje interceptor (wymusza Media3,
+        // pobiera manifest + DRM asynchronicznie); każdy inny adres (M3U, HTTP, UDP, plik) idzie dalej nietkniętą ścieżką
+        if (!isCatchup && pl.iptv.tv.ottbridge.resolver.OttPlaybackInterceptor.isOtt(url)) { playOtt(ch, url, keepRetries); return }
         val eff = playbackConfig(ch)
         if (eff.kind == PlayerKind.CAST) { engines.switchTo(PlayerKind.CAST); CastHub.switchMedia(liveMedia(ch, url)); return }
         if (eff.kind == PlayerKind.LIBVLC) {
@@ -1132,6 +1135,44 @@ class PlayerActivity : BaseActivity() {
 
     private fun updateFavButton() {
         findViewById<TextView>(R.id.tFav).text = if (Repository.isFav(list[pos])) "★" else "☆"
+    }
+
+    /** Bieżące zlecenie OTT (zapobiega wyścigowi, gdy w trakcie pobierania manifestu nastąpi zmiana kanału). */
+    private var ottToken = 0
+
+    /**
+     * (ottbridge, etap 3) Odtwarzanie kanału operatora OTT. Wymusza silnik Media3, pobiera manifest + DRM asynchronicznie
+     * ([OttPlaybackInterceptor]; 401/403 → `refreshSession` + jedno ponowienie) i startuje strumień; przy niepowodzeniu
+     * pokazuje czytelny komunikat w odtwarzaczu (a przy wygaśnięciu sesji – wskazówkę o logowaniu w ustawieniach OTT).
+     */
+    private fun playOtt(ch: Channel, url: String, keepRetries: Boolean) {
+        val token = ++ottToken
+        if (engines.current != PlayerKind.MEDIA3) {
+            engines.switchTo(PlayerKind.MEDIA3); Playback.removeListener(listener); initPlayer()
+            ensureSurfaceType(); Playback.reattach(playerView)
+        }
+        AutoFrameRate.restore(this, playerView.videoSurfaceView as? android.view.SurfaceView)
+        // ten sam strumień OTT gra dalej (powrót z menu / ustawień) – bez ponownego pobierania manifestu
+        val p = Playback.player
+        if (!keepRetries && Playback.url == url && p != null && p.playbackState != Player.STATE_IDLE && p.playerError == null) { showOverlay(); return }
+        errorTv.text = I18n.ts("Łączenie z operatorem…"); errorTv.visibility = View.VISIBLE
+        lifecycleScope.launch {
+            val outcome = pl.iptv.tv.ottbridge.resolver.OttPlaybackInterceptor.resolve(url)
+            if (token != ottToken || isFinishing || isDestroyed) return@launch     // kanał zmieniony w międzyczasie
+            when (outcome) {
+                is pl.iptv.tv.ottbridge.resolver.OttPlaybackInterceptor.Outcome.Stream -> {
+                    errorTv.visibility = View.GONE
+                    Playback.playOtt(this@PlayerActivity, ch, outcome.payload)
+                    showOverlay()
+                    listOf(-1, 1).forEach { d -> list.getOrNull((pos + d + list.size) % list.size)?.let { prefetchPicon(this@PlayerActivity, it) } }
+                }
+                is pl.iptv.tv.ottbridge.resolver.OttPlaybackInterceptor.Outcome.Error -> {
+                    val hint = if (outcome.needsLogin) "" else "\n" + I18n.ts("(▲▼ – zmiana kanału)")
+                    errorTv.text = outcome.message + hint
+                    errorTv.visibility = View.VISIBLE
+                }
+            }
+        }
     }
 
     private fun showOverlay(touch: Boolean = false) {
@@ -1909,7 +1950,15 @@ class PlayerActivity : BaseActivity() {
     /** Ostatnio zmieniono kategorię ◄ ► z nagłówka panelu (fokus na pierwszym kanale). */
     private var groupBrowsing = false
 
+    override val globalKeys = false
+    /** Klawisz obsługiwany przez odtwarzacz Live TV (układ pilota, gesty, nawigacja, cyfry) – przypisania globalne go nie przejmują. */
+    private fun playerOwnsKey(c: Int): Boolean = pl.iptv.tv.data.KeyMap.actionFor(c) != null ||
+        pl.iptv.tv.data.KeyMap.gestures(pl.iptv.tv.data.KeyMap.Press.DOUBLE).containsKey(c) || pl.iptv.tv.data.KeyMap.gestures(pl.iptv.tv.data.KeyMap.Press.LONG).containsKey(c) ||
+        c in pl.iptv.tv.data.GlobalKeys.NAV_KEYS || c in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // (po 7.46) przypisania klawiszy w całej aplikacji – klawisze z układu pilota Live TV mają pierwszeństwo
+        if (GlobalKeyDispatcher.dispatch(this, event) { c -> playerOwnsKey(c) }) return true
         // panel „Teraz w TV / Kolejka” prowadzi nawigację sam (fokus nie wychodzi do paneli i kontrolek pod spodem)
         sidePanel?.let { if (it.onKey(event)) return true; if (it.isOpen) return super.dispatchKeyEvent(event) }
         osdKey(event)?.let { return it }

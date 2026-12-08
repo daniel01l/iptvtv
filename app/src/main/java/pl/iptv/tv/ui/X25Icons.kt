@@ -22,8 +22,15 @@ object X25Icons {
     const val OFFLINE = "i:off"; const val MORE = "i:more"; const val PIN = "i:pin"; const val PLAY = "i:play"
     const val MOVE = "i:move"; const val RENAME = "i:rename"; const val RESIZE = "i:resize"; const val HIDE = "i:hide"; const val SHOW = "i:show"
     const val DELETE = "i:delete"; const val RESET = "i:reset"; const val POWER = "i:power"; const val EDIT = "i:edit"
+    const val BROWSER = "i:browser"
+    /** (po 7.46) Eksplorator plików – folder. */
+    const val FILES = "i:files"
+    /** (po 7.46) Galeria z telefonu. */
+    const val GALLERY = "i:gallery"
+    /** (po 7.46) Szybki instalator aplikacji – torba ze strzałką. */
+    const val APPSTORE = "i:appstore"
     /** Wszystkie ikony własne (testy: każda ma rysunek, nie zapasowy kwadrat). */
-    val ALL = listOf(SEARCH, PROFILE, WIFI, ETHERNET, OFFLINE, MORE, PIN, PLAY, MOVE, RENAME, RESIZE, HIDE, SHOW, DELETE, RESET, POWER, EDIT)
+    val ALL = listOf(SEARCH, PROFILE, WIFI, ETHERNET, OFFLINE, MORE, PIN, PLAY, MOVE, RENAME, RESIZE, HIDE, SHOW, DELETE, RESET, POWER, EDIT, BROWSER, FILES, GALLERY, APPSTORE)
 
     /** Czy [kind] ma własny rysunek (inaczej – zapasowy kwadrat). */
     fun known(kind: String) = kind in ALL || kind in X25Action.DEFAULT_TITLES
@@ -63,6 +70,29 @@ object X25Icons {
                 }; close()
             }, c, style = st)
             X25Action.GUIDE -> { for (r in 0..1) for (col in 0..2) rr(0.08f + col * 0.29f, 0.22f + r * 0.3f, 0.24f, 0.24f, 0.05f) }
+            FILES -> drawPath(Path().apply {
+                moveTo(m * 0.08f, m * 0.22f); lineTo(m * 0.4f, m * 0.22f); lineTo(m * 0.48f, m * 0.32f); lineTo(m * 0.92f, m * 0.32f)
+                lineTo(m * 0.92f, m * 0.82f); lineTo(m * 0.08f, m * 0.82f); close()
+            }, c, style = st)
+            GALLERY -> {
+                rr(0.1f, 0.18f, 0.8f, 0.64f, 0.08f)
+                drawCircle(c, m * 0.07f, p(0.68f, 0.36f), style = st)
+                drawPath(Path().apply { moveTo(m * 0.16f, m * 0.76f); lineTo(m * 0.4f, m * 0.46f); lineTo(m * 0.58f, m * 0.66f)
+                    lineTo(m * 0.68f, m * 0.56f); lineTo(m * 0.86f, m * 0.76f) }, c, style = st)
+            }
+            APPSTORE -> {
+                drawPath(Path().apply {
+                    moveTo(p(0.16f, 0.32f).x, p(0.16f, 0.32f).y); lineTo(p(0.84f, 0.32f).x, p(0.84f, 0.32f).y)
+                    lineTo(p(0.78f, 0.9f).x, p(0.78f, 0.9f).y); lineTo(p(0.22f, 0.9f).x, p(0.22f, 0.9f).y); close()
+                }, c, style = st)
+                drawArc(c, 180f, 180f, false, p(0.34f, 0.1f), Size(m * 0.32f, m * 0.4f), style = st)
+                line(0.5f, 0.46f, 0.5f, 0.74f); line(0.4f, 0.64f, 0.5f, 0.75f); line(0.6f, 0.64f, 0.5f, 0.75f)
+            }
+            BROWSER -> {
+                drawCircle(c, m * 0.4f, p(0.5f, 0.5f), style = st)
+                drawOval(c, p(0.32f, 0.1f), Size(m * 0.36f, m * 0.8f), style = st)
+                line(0.1f, 0.5f, 0.9f, 0.5f)
+            }
             X25Action.EPG_SEARCH, SEARCH -> { drawCircle(c, m * 0.25f, p(0.43f, 0.43f), style = st); line(0.62f, 0.62f, 0.85f, 0.85f) }
             X25Action.SETTINGS -> {
                 val ctr = p(0.5f, 0.5f)

@@ -243,7 +243,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         a.lifecycleScope.launch {
             val l = runCatching { StartApps.load(a.applicationContext) }.getOrNull() ?: return@launch
             // pierwsze uruchomienie pulpitu: kilka aplikacji wideo przypiętych z góry (rząd nie zaczyna od pustego)
-            if (!Prefs.has("start_pinned")) StartLayout.setPinned(l.filter { it.category == StartApps.CAT_VIDEO && !it.system }.take(SEED_PINNED).map { it.id })
+            if (!Prefs.has("start_pinned")) StartLayout.setPinned(l.filter { it.category == StartApps.CAT_VIDEO && !it.system && !StartApps.isModule(it) }.take(SEED_PINNED).map { it.id })
             if (l.size != apps.size || l.indices.any { l[it] !== apps[it] }) apps = l
             appsLoaded = true
             // start pulpitu: kursor na pierwszej ulubionej aplikacji (gdy użytkownik jeszcze nic nie zaznaczył)
@@ -450,6 +450,11 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         StartLayout.BAR_DISK -> BarChip(SystemShortcuts.STORAGE, if (st.diskTotal > 0 && !tight) "Wolne ${StartSystem.gb(st.diskFree)}" else "",
             "Pamięć urządzenia: wolne ${StartSystem.gb(st.diskFree)} z ${StartSystem.gb(st.diskTotal)}") {
             StartSystem.openSettings(a, Settings.ACTION_INTERNAL_STORAGE_SETTINGS, Settings.ACTION_MEMORY_CARD_SETTINGS) }
+        StartLayout.BAR_FILES -> BarChip(X25Icons.FILES, if (wide) "Pliki" else "", "Pliki") { a.startActivity(pl.iptv.tv.filemanager.ui.FileManagerActivity.intent(a)) }
+        StartLayout.BAR_GALLERY -> BarChip(X25Icons.GALLERY, if (wide) "Galeria" else "", "Galeria z telefonu") { a.startActivity(pl.iptv.tv.gallerycast.ui.GalleryCastActivity.intent(a)) }
+        StartLayout.BAR_APPSTORE -> BarChip(X25Icons.APPSTORE, if (wide) "Pobierz aplikacje" else "", "Pobierz aplikacje") { openAppStore() }
+        StartLayout.BAR_BROWSER -> BarChip(X25Icons.BROWSER, if (wide) "Przeglądarka" else "", "Przeglądarka") { a.startActivity(pl.iptv.tv.browser.BrowserActivity.intent(a)) }
+        StartLayout.BAR_INPUTS -> BarChip(StartSystem.IC_INPUT, if (wide) "HDMI" else "", TvInputs.TITLE) { TvInputs.choose(a) }
         StartLayout.BAR_SCORES -> {
             val live = Scores.last.count { it.state == Scores.State.LIVE }
             BarChip(StartSystem.IC_BALL, if (live > 0) "Na żywo: $live" else if (wide) "Wyniki" else "", "Wyniki meczów", active = live > 0) { scoresSheet() }
@@ -466,6 +471,8 @@ internal class StartScreen(private val a: ModernHomeActivity) {
     fun StatusBar(start: Dp, end: Dp) {
         val c = LocalModern.current
         val ver by StartLayout.changes.collectAsState()
+        // (po 7.46) górny pasek ukryty w edycji pulpitu – sam niewielki odstęp nad sekcjami
+        if (remember(ver) { StartLayout.barHidden }) { Spacer(Modifier.height(if (d.compact) 6.dp else 12.dp)); return }
         val ids = remember(ver) { StartLayout.bar() }
         val lookNow = remember(ver) { StartLayout.barLook }
         val clockOn = remember(ver) { StartLayout.barClock }
@@ -479,7 +486,11 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         Row(Modifier.fillMaxWidth().padding(start = (start - hz).coerceAtLeast(0.dp), end = end, top = if (d.compact) 0.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             // zapas wokół pigułek wewnątrz przewijanego rzędu = zasięg ramki i poświaty fokusu (nic nie jest przycinane na krawędzi rzędu)
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = hz, vertical = maxOf(hz, 10.dp)).focusGroup(),
+            // (po 7.46) pigułki, które się nie mieszczą – łagodnie wygaszone przy krawędzi (dawniej ucięte ostro pod zegarem)
+            val sc = rememberScrollState()
+            val fadeEnd = sc.canScrollForward; val fadeStart = sc.canScrollBackward
+            Row(Modifier.weight(1f).edgeFade(fadeStart, fadeEnd)   // niski rząd – mała warstwa także na słabszych (tło pulpitu to gradient)
+                .horizontalScroll(sc).padding(horizontal = hz, vertical = maxOf(hz, 10.dp)).focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(if (d.compact) 6.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ids.forEachIndexed { i, id ->
                     val chip = barChip(id, st, wide, tight)
@@ -777,6 +788,8 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                         AppTile(s, app, Modifier.width(w), first = i == 0, lk = lk)
                     }
                     item(key = ADD_KEY, contentType = "add") { AddTile(s, Modifier.width(w), first = list.isEmpty(), lk = lk) }
+                    // (po 7.46) czysty boks: od razu widać, skąd doinstalować Netflixa, YouTube / SmartTube, Disney+…
+                    if (s.type == StartLayout.FAV) item(key = STORE_KEY, contentType = "add") { AddTile(s, Modifier.width(w), first = false, lk = lk, store = true) }
                 }
             }
         }
@@ -847,13 +860,13 @@ internal class StartScreen(private val a: ModernHomeActivity) {
                     }
                 }
             }
-            if (lk.labels && !lk.pill) BasicText(if (app.banner != null || lk.cover != StartLayout.COVER_OFF) app.label else " ", Modifier.padding(top = 6.dp, start = 2.dp).graphicsLayer { alpha = if (focused.value) 1f else 0f },
+            if (lk.labels && !lk.pill) BasicText(if ((app.banner != null && !StartApps.isModule(app)) || lk.cover != StartLayout.COVER_OFF) app.label else " ", Modifier.padding(top = 6.dp, start = 2.dp).graphicsLayer { alpha = if (focused.value) 1f else 0f },
                 style = ModernType.small.copy(color = c.text, fontSize = if (d.compact) 10.sp else 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 
     @Composable
-    private fun AddTile(s: Section, m: Modifier, first: Boolean, lk: Look) {
+    private fun AddTile(s: Section, m: Modifier, first: Boolean, lk: Look, store: Boolean = false) {
         val c = LocalModern.current
         val focused = remember { mutableStateOf(false) }
         val r = lk.radius(TILE_RADIUS)
@@ -861,17 +874,17 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         val narrowTile = ratio < 1.2f
         Column(m.zIndex(if (focused.value) 1f else 0f)) {
             Row(with(a) {
-                Modifier.fillMaxWidth().aspectRatio(ratio).semantics { contentDescription = ADD_APP }
-                    .item("r:${s.id}|$ADD_KEY", r, lk.zoom, focused, frame = lk.frame, toRail = first,
-                        onClick = { if (s.type == StartLayout.APP_GROUP) pickGroupApps(s) else addApps() })
+                Modifier.fillMaxWidth().aspectRatio(ratio).semantics { contentDescription = if (store) STORE_LABEL else ADD_APP }
+                    .item("r:${s.id}|" + (if (store) STORE_KEY else ADD_KEY), r, lk.zoom, focused, frame = lk.frame, toRail = first,
+                        onClick = { if (store) openAppStore() else if (s.type == StartLayout.APP_GROUP) pickGroupApps(s) else addApps() })
             }.then(if (isV2) Modifier.glassSurface(r, opacity = LocalObsidianGlass.current.opacity) else Modifier.clip(RoundedCornerShape(r)).background(Color.White.copy(alpha = 0.06f)))
                 .focusFill(lk, focused.value, r)
                 .padding(horizontal = if (narrowTile) 4.dp else 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                 Box(Modifier.size(if (d.compact || lk.pill) 26.dp else 32.dp).clip(CircleShape).background(c.accent).padding(8.dp)) {
-                    Canvas(Modifier.fillMaxSize()) { StartSystem.draw(this, StartSystem.IC_PLUS, Color.White) }
+                    Canvas(Modifier.fillMaxSize()) { if (store) X25Icons.draw(this, X25Icons.APPSTORE, Color.White) else StartSystem.draw(this, StartSystem.IC_PLUS, Color.White) }
                 }
                 // wąski kafelek (kwadrat / plakat): sam znak „+” – opis czyta czytnik ekranu
-                if (!narrowTile) BasicText(ADD_APP, Modifier.padding(start = 10.dp), style = ModernType.card.copy(fontWeight = FontWeight.SemiBold, fontSize = if (d.compact) 12.sp else 14.sp),
+                if (!narrowTile) BasicText(if (store) STORE_LABEL else ADD_APP, Modifier.padding(start = 10.dp), style = ModernType.card.copy(fontWeight = FontWeight.SemiBold, fontSize = if (d.compact) 12.sp else 14.sp),
                     maxLines = if (lk.pill) 1 else 2, overflow = TextOverflow.Ellipsis)
             }
             if (lk.labels && !lk.pill) BasicText(" ", Modifier.padding(top = 6.dp), style = ModernType.small.copy(fontSize = if (d.compact) 10.sp else 12.sp), maxLines = 1)
@@ -960,6 +973,9 @@ internal class StartScreen(private val a: ModernHomeActivity) {
     internal class SysItem(val key: String, val icon: String, val title: String, val sub: String, val fraction: Float = -1f, val run: () -> Unit)
 
     /** Skrót systemu [key] jako kafelek sekcji mieszanej (null – niedostępny, np. brak nośnika USB). */
+    /** (po 7.46) Szybki instalator aplikacji. */
+    fun openAppStore() = a.startActivity(pl.iptv.tv.appinstaller.ui.QuickAppStoreActivity.intent(a))
+
     internal fun sysShortcut(key: String): SysItem? = systemItems(status, Section("mix", StartLayout.SHORTCUTS, items = listOf(key))).firstOrNull()
 
     /** Kafelki sekcji systemowej [s] w kolejności użytkownika ([StartLayout.itemsOf]); „usb” rozwija się w podłączone nośniki. */
@@ -976,7 +992,7 @@ internal class StartScreen(private val a: ModernHomeActivity) {
             StartLayout.SYS_ANDROID -> listOf(SysItem("android", StartSystem.IC_ANDROID, "Ustawienia Androida", "Sieć, konta, system") { StartSystem.openSettings(a) })
             StartLayout.SYS_DISPLAY -> listOf(SysItem("display", SystemShortcuts.DISPLAY, "Obraz i rozdzielczość", "Ekran, HDR, tryb obrazu") {
                 StartSystem.openSettings(a, Settings.ACTION_DISPLAY_SETTINGS) })
-            StartLayout.SYS_SOUND -> listOf(SysItem("sound", SystemShortcuts.SOUND, "Dźwięk", "Głośność, wyjście audio") { StartSystem.openSettings(a, Settings.ACTION_SOUND_SETTINGS) })
+            StartLayout.SYS_SOUND -> listOf(SysItem("sound", SystemShortcuts.SOUND, "Dźwięk", "Głośność, wyjście audio") { StartSystem.openSettings(a, Settings.ACTION_SOUND_SETTINGS, SettingsLauncher.ACTION_VOLUME_PANEL) })
             StartLayout.SYS_APPS -> listOf(SysItem("apps", X25Action.APPS, "Aplikacje i uprawnienia", "Zarządzanie aplikacjami") {
                 StartSystem.openSettings(a, Settings.ACTION_APPLICATION_SETTINGS, Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS) })
             StartLayout.SYS_ACCESS -> listOf(SysItem("access", SystemShortcuts.ACCESS, "Ułatwienia dostępu", "Usługi i napisy systemu") {
@@ -1001,6 +1017,9 @@ internal class StartScreen(private val a: ModernHomeActivity) {
             StartLayout.SYS_RAM -> listOf(SysItem("ram", StartSystem.IC_RAM, "Pamięć RAM",
                 if (boosting) "Zwalnianie…" else if (st.ramTotal > 0) "Wolne ${StartSystem.gb(st.ramFree)} z ${StartSystem.gb(st.ramTotal)} · OK – zwolnij" else "OK – zwolnij pamięć",
                 used(st.ramFree, st.ramTotal)) { boost() })
+            StartLayout.SYS_GALLERY -> listOf(SysItem("gallery", X25Icons.GALLERY, "Galeria z telefonu (Cast)", "Zdjęcia i filmy z telefonów – kod QR") {
+                a.startActivity(pl.iptv.tv.gallerycast.ui.GalleryCastActivity.intent(a)) })
+            StartLayout.SYS_APPSTORE -> listOf(SysItem("appstore", X25Icons.APPSTORE, "Pobierz aplikacje", "Netflix, YouTube, Disney+ i inne – jednym kliknięciem") { openAppStore() })
             StartLayout.SYS_UPDATE -> listOf(SysItem("update", StartSystem.IC_UPDATE, "D-iptv Player " + BuildConfig.VERSION_NAME, "OK – sprawdź aktualizacje") { checkUpdate() })
             StartLayout.SYS_WEATHER -> listOf(SysItem("weather", StartSystem.IC_WEATHER, weather.ifBlank { "Pogoda" },
                 runCatching { Prefs.weatherCity }.getOrDefault("").ifBlank { "Ustaw miejscowość w Ustawieniach" }) { openSettingsTab(StartContent.SCORES_TAB) })
@@ -1176,26 +1195,32 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         }
     }
 
-    /** Wymiary widżetu [key] (szer., wys.) – zegar analogowy i kartka z datą są kwadratowe. */
-    private fun widgetSize(key: String, lk: Look): Pair<Dp, Dp> {
-        val up = lk.scale.coerceAtLeast(0.7f)
+    /**
+     * Wymiary widżetu [key] (szer., wys.) – zegar analogowy i kartka z datą domyślnie kwadratowe. (po 7.46) Własny rozmiar i proporcje
+     * widżetu ([StartLayout.ItemLook]) – różne widżety w tej samej sekcji mogą mieć różną wielkość i kształt.
+     */
+    private fun widgetSize(s: Section, key: String, lk: Look): Pair<Dp, Dp> {
+        val il = s.looks[key]
+        val up = lk.scale.coerceAtLeast(0.7f) * (il?.size?.takeIf { it >= 0 }?.let { StartLayout.ITEM_SIZES[it].second } ?: 1f)
         val h = (if (d.compact) 148.dp else 172.dp) * up
+        val maxW = if (d.portrait) d.availW - 40.dp else d.availW * 0.9f
+        il?.ratio?.takeIf { it >= 0 }?.let { return (h * StartLayout.ITEM_RATIOS[it].second).coerceAtMost(maxW) to h }
         val w = (if (d.portrait) (d.availW - 40.dp).coerceAtMost(360.dp) else if (d.compact) 290.dp else 340.dp) * up
-        return if (key == StartLayout.W_ACLOCK || key == StartLayout.W_DATE) h to h else w to h
+        return if (key == StartLayout.W_ACLOCK || key == StartLayout.W_DATE) h to h else w.coerceAtMost(maxW) to h
     }
 
     @Composable
     private fun WidgetsRow(s: Section, start: Dp, lk: Look) {
         val keys = lk.cut(StartLayout.itemsOf(s))
-        val maxH = keys.maxOfOrNull { widgetSize(it, lk).second } ?: 0.dp
+        val maxH = keys.maxOfOrNull { widgetSize(s, it, lk).second } ?: 0.dp
         Column(Modifier.fillMaxWidth().raiseOnFocus()) {
             Header(s, start)
             SmoothScrolling {
                 LazyRow(with(a) { Modifier.fillMaxWidth().rowEntry("r:${s.id}|") }.focusGroup(), state = rememberDashRowState(),
-                    contentPadding = PaddingValues(start = start + lk.side(widgetSize(keys.firstOrNull() ?: "", lk).first), end = 48.dp, top = lk.pad(maxH), bottom = lk.pad(maxH) - 2.dp),
+                    contentPadding = PaddingValues(start = start + lk.side(widgetSize(s, keys.firstOrNull() ?: "", lk).first), end = 48.dp, top = lk.pad(maxH), bottom = lk.pad(maxH) - 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
                     itemsIndexed(keys, key = { _, k -> k }, contentType = { _, k -> "w:$k" }) { i, k ->
-                        val (w, h) = widgetSize(k, lk)
+                        val (w, h) = widgetSize(s, k, lk)
                         Widget(s, k, first = i == 0, lk = lk, m = Modifier.size(w, h))
                     }
                 }
@@ -1205,10 +1230,11 @@ internal class StartScreen(private val a: ModernHomeActivity) {
 
     @Composable
     private fun WidgetsGridRow(s: Section, row: List<String>, lk: Look, start: Dp) {
-        val h = row.maxOf { widgetSize(it, lk).second }
+        val h = row.maxOf { widgetSize(s, it, lk).second }
         Row(Modifier.fillMaxWidth().raiseOnFocus().padding(start = start + ROW_PAD, end = 28.dp, top = gridTop(lk, false)),
             horizontalArrangement = Arrangement.spacedBy(lk.gap)) {
-            row.forEachIndexed { i, k -> key(k) { Widget(s, k, first = i == 0, lk = lk, m = Modifier.weight(1f).height(h)) } }
+            // (po 7.46) szerokość w wierszu siatki wg proporcji widżetu (szeroki zajmuje więcej, kwadratowy mniej)
+            row.forEachIndexed { i, k -> key(k) { val (w, hh) = widgetSize(s, k, lk); Widget(s, k, first = i == 0, lk = lk, m = Modifier.weight((w / hh).coerceIn(0.5f, 4f)).height(hh)) } }
             repeat(lk.cols - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
@@ -1241,14 +1267,19 @@ internal class StartScreen(private val a: ModernHomeActivity) {
 
     @Composable
     private fun Widget(s: Section, key: String, first: Boolean, lk: Look, m: Modifier) {
-        val look = s.style.widget
+        val il = s.looks[key]
+        val look = il?.look?.takeIf { it >= 0 } ?: s.style.widget
         val focused = remember { mutableStateOf(false) }
-        val r = lk.radius(if (look == StartLayout.WL_MINIMAL) 10.dp else 18.dp, full = false)
+        val base = if (look == StartLayout.WL_MINIMAL) 10.dp else 18.dp
+        val r = when (il?.shape?.takeIf { it >= 0 } ?: lk.shape) {
+            StartLayout.SHAPE_SQUARE -> 3.dp; StartLayout.SHAPE_SOFT -> base * 1.8f
+            StartLayout.SHAPE_CIRCLE -> 400.dp; else -> base
+        }
         val ink = wInk(look, focused.value)
         Box(with(a) {
             m.zIndex(if (focused.value) 1f else 0f).semantics { contentDescription = StartLayout.widgetLabel(key) }
                 .item("r:${s.id}|w:$key", r, lk.zoom, focused, frame = lk.frame && look != StartLayout.WL_NEON, toRail = first, onClick = widgetRun(key), onLong = { menu(s) })
-        }.rest(lk, focused.value).widgetSurface(look, r, focused.value).clip(RoundedCornerShape(r)).padding(if (d.compact) 12.dp else 16.dp)) {
+        }.rest(lk, focused.value).widgetSurface(look, r, focused.value).clip(RoundedCornerShape(r)).padding(if (r >= 100.dp) (if (d.compact) 20.dp else 26.dp) else if (d.compact) 12.dp else 16.dp)) {
             when (key) {
                 StartLayout.W_CLOCK -> WClock(ink, lk)
                 StartLayout.W_ACLOCK -> WAnalog(ink)
@@ -2130,6 +2161,8 @@ internal class StartScreen(private val a: ModernHomeActivity) {
         /** Liczba wierszy wydarzeń mieszczących się w [space]. */
         fun calLines(space: Dp, lineH: Dp): Int = if (space.value <= 0f || lineH.value <= 0f) 0 else (space.value / lineH.value).toInt().coerceIn(0, 12)
         const val KEY_BT = "h:st:bt"; const val KEY_RAM = "h:st:ram"; const val KEY_POWER = "h:st:power"; const val KEY_CUSTOMIZE = "h:st:edit"
+        const val STORE_KEY = "store"
+        const val STORE_LABEL = "Pobierz aplikacje"
         const val ADD_KEY = "add"
         const val SEED_PINNED = 6
         const val BOOST_MIN_BYTES = 8L * 1024 * 1024

@@ -33,7 +33,10 @@ object WakeStart {
     @Volatile private var registered = false
 
     val enabled: Boolean get() = enabledForTest ?: (android.os.Build.FINGERPRINT != "robolectric")
-    fun resetForTest() { enabledForTest = null; tvForTest = null; interactiveForTest = null; launches = 0; lastIntent = null; screenOnAt = 0 }
+    var processStartForTest: Long? = null
+    private fun processStart(): Long = processStartForTest ?: runCatching { android.os.Process.getStartElapsedRealtime() }.getOrDefault(0L)
+
+    fun resetForTest() { processStartForTest = null; enabledForTest = null; tvForTest = null; interactiveForTest = null; launches = 0; lastIntent = null; screenOnAt = 0 }
 
     private fun interactive(c: Context): Boolean = interactiveForTest
         ?: runCatching { (c.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive }.getOrDefault(true)
@@ -86,6 +89,9 @@ object WakeStart {
         if (now - at < MIN_OFF_MS) return false
         val on = screenOnAt
         if (on > 0 && now - on > WINDOW_MS) return false
+        // (po 7.46) brak zapisu włączenia ekranu (proces uruchomiony od nowa): tylko tuż po starcie procesu – dawniej zapis wygaszenia
+        // z dawnej przerwy uruchamiał akcję startową przy dowolnym późniejszym ekranie (przeskok do Live TV w trakcie pracy)
+        if (on == 0L && now - processStart() > WINDOW_MS) return false
         return wanted(c)
     }
 

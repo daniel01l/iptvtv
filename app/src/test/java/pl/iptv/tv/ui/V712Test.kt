@@ -107,7 +107,7 @@ class V712LyricsTest {
         assertEquals("Artysta A & Artysta B" to "Piosenka", p[0])
         assertTrue(p.contains("Artysta A" to "Piosenka"))
         assertTrue(p.contains("Kanał Muzyczny" to "Piosenka"))
-        assertTrue(p.size <= 4)
+        assertTrue(p.size <= pl.iptv.tv.data.YtLyrics.MAX_PAIRS)
         assertEquals(listOf("Sam" to "Tytuł"), pl.iptv.tv.data.YtLyrics.candidatePairs("", "Tytuł", "Sam").let { it.filter { x -> x.first == "Sam" } })
     }
 }

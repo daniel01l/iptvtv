@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Eksplorator plików: udostępnianie plików innym aplikacjom (Otwórz w…, instalacja APK). root-path – także nośniki USB / SD. -->
+<paths>
+    <external-path name="ext" path="." />
+    <root-path name="root" path="." />
+    <cache-path name="cache" path="." />
+</paths>

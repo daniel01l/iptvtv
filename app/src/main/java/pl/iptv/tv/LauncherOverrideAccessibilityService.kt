@@ -31,8 +31,10 @@ class LauncherOverrideAccessibilityService : AccessibilityService() {
         runCatching {
             val info = serviceInfo ?: return
             val on = LauncherOverride.wanted()
+            // (po 7.46) przypisania klawiszy pilota w całym systemie – filtr klawiszy także bez „Zastąp bieżący launcher”
+            val keys = on || pl.iptv.tv.ui.GlobalKeyDispatcher.systemWanted()
             info.eventTypes = if (on) AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED else 0
-            info.flags = if (on) info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+            info.flags = if (keys) info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             else info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
             serviceInfo = info
         }
@@ -44,7 +46,7 @@ class LauncherOverrideAccessibilityService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean =
-        runCatching { LauncherOverride.onKey(this, event) }.getOrDefault(false)
+        runCatching { LauncherOverride.onKey(this, event) || pl.iptv.tv.ui.GlobalKeyDispatcher.systemKey(this, event) }.getOrDefault(false)
 
     override fun onInterrupt() {}
 

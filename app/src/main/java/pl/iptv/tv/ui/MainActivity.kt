@@ -48,6 +48,8 @@ class MainActivity : BaseActivity() {
         const val EDIT_GROUPS = "✎ Edytuj"
         /** (7.40) Start po aktualizacji z ekranu postępu – powrót na ekran sprzed aktualizacji ([pl.iptv.tv.update.UpdateResume]). */
         const val EXTRA_AFTER_UPDATE = "after_update"
+        /** (ottbridge) Otwórz Live TV od razu na tej kategorii (nazwa portalu OTT) – kafelek portalu na Start / panel w Ustawieniach. */
+        const val EXTRA_OPEN_GROUP = "open_group"
         /** (7.40) Akcja startowa wykonana w tym procesie (ponowne otwarcie po włączeniu urządzenia tylko przywraca ekran). */
         @Volatile var startActionRan = false; private set
         /** (po 7.45) Wybudzenie urządzenia – akcja startowa ma się wykonać ponownie ([pl.iptv.tv.WakeStart]). */
@@ -716,6 +718,7 @@ class MainActivity : BaseActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        intent.getStringExtra(EXTRA_OPEN_GROUP)?.let { openGroupReq = it }   // (ottbridge) kategoria portalu po powrocie
         // (7.40) drugi mechanizm powrotu po aktualizacji (odbiornik + HOME + alarm) – ekran już wraca, nic do zrobienia
         if (intent.getBooleanExtra(EXTRA_AFTER_UPDATE, false)) return
         // (7.40) tylko gdy akcja startowa jeszcze się w tym procesie nie wykonała (lista otwarta inną drogą) – ponowne
@@ -753,6 +756,7 @@ class MainActivity : BaseActivity() {
             } else refreshUi()
             focusLastChannel()
         }        // po powrocie z odtwarzacza – oglądany kanał
+        maybeOpenGroup()
     }
 
     // ---------- kategorie zwijane w bok ----------
@@ -1009,6 +1013,16 @@ class MainActivity : BaseActivity() {
         maybeRefreshEpg()
         status.text = ""
         initialLoadDone = true
+        maybeOpenGroup()
+    }
+
+    private var openGroupReq: String? = null
+    /** (ottbridge) Po wczytaniu listy – otwiera kategorię portalu OTT (jeśli zażądano kafelkiem / panelem). */
+    private fun maybeOpenGroup() {
+        val g = openGroupReq ?: intent?.getStringExtra(EXTRA_OPEN_GROUP) ?: return
+        if (!initialLoadDone) return
+        openGroupReq = null; intent?.removeExtra(EXTRA_OPEN_GROUP)
+        if (g in Repository.allGroups()) openGroup(g)
     }
 
     private var epgLoading = false

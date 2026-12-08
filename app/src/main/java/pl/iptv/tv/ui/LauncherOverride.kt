@@ -137,7 +137,12 @@ object LauncherOverride {
     /** Klawisz z usługi: true – pochłonięty (HOME przy włączonej opcji; pulpit otwierany przy puszczeniu). */
     fun onKey(c: Context, e: KeyEvent): Boolean {
         if (e.keyCode != KeyEvent.KEYCODE_HOME || !wanted()) return false
-        if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) redirect(c)
+        if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) {
+            // (po 7.46) drugie HOME w 1,5 s – ostatni kanał Live TV
+            val t = now()
+            if (HomeAgain.isDouble(t) && HomeAgain.openLastChannel(c) { i -> launcher?.invoke(c, i) ?: c.startActivity(i) }) lastAt = t
+            else redirect(c)
+        }
         return true
     }
 

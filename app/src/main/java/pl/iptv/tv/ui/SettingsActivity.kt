@@ -18,7 +18,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import pl.iptv.tv.R
 import pl.iptv.tv.data.Parental
 import pl.iptv.tv.data.PlaylistInfo
@@ -265,7 +267,7 @@ class SettingsActivity : BaseActivity() {
         tabStrip?.let { hs -> tabs.getOrNull(tab)?.let { t -> hs.post { hs.smoothScrollTo((t.left - Ui.dp(24)).coerceAtLeast(0), 0) } } }
         when (tab) {
             0 -> buildLists(); 1 -> buildLook(); 2 -> buildMenuChannels(); 3 -> buildPlayback(); 4 -> buildProgramTv(); 5 -> buildCatchup()
-            6 -> buildParental(); 7 -> buildRecording(); 8 -> buildScores(); 9 -> buildRemoteKeys(); YOUTUBE_TAB -> buildYouTube(); STREMIO_TAB -> buildStremio(); else -> buildSystem()
+            6 -> buildParental(); 7 -> buildRecording(); 8 -> buildScores(); 9 -> buildRemoteKeys(); YOUTUBE_TAB -> buildYouTube(); STREMIO_TAB -> buildStremio(); OTT_TAB -> buildOttTv(); else -> buildSystem()
         }
         section = null
         saveButton()
@@ -1665,6 +1667,9 @@ class SettingsActivity : BaseActivity() {
         header("Przycisk HOME")
         toggle(HomeAgain.TITLE, { Prefs.homeAgainStart }) { Prefs.homeAgainStart = it }
         note(HomeAgain.NOTE + " Teraz: " + StartActions.LABELS.getOrElse(Prefs.startAction) { StartActions.LABELS[0] } + ".")
+        toggle(HomeAgain.DOUBLE_TITLE, { Prefs.homeDoubleLive }) { Prefs.homeDoubleLive = it }
+        note(HomeAgain.DOUBLE_NOTE)
+        buildGlobalKeys()
         header("Układ przycisków pilota (podczas oglądania)")
         val pi = K.presetIndex()
         choice("Gotowy układ", K.PRESETS.map { it.first } + "Własny", { if (pi < 0) K.PRESETS.size else pi }, look = false) {
@@ -1697,6 +1702,50 @@ class SettingsActivity : BaseActivity() {
         row("➕ Dodaj przytrzymanie…") { learnGestureKey(pl.iptv.tv.data.KeyMap.Press.LONG) }
         if (K.gestures(pl.iptv.tv.data.KeyMap.Press.DOUBLE).isNotEmpty() || K.gestures(pl.iptv.tv.data.KeyMap.Press.LONG).isNotEmpty())
             row("✕ Usuń wszystkie podwójne kliknięcia i przytrzymania") { K.clearGestures(); build(keepFocus = true) }
+    }
+
+    // ---- (po 7.46) przypisania klawiszy w całej aplikacji i systemie ([pl.iptv.tv.data.GlobalKeys]) ----
+
+    private fun buildGlobalKeys() {
+        val G = pl.iptv.tv.data.GlobalKeys
+        header(GLOBAL_KEYS_HEADER)
+        note(GLOBAL_KEYS_NOTE)
+        G.entries().forEach { (p, code, act) ->
+            row("${p.label}: ${pl.iptv.tv.data.KeyMap.keyName(code)}", act.label, key = "gkey|${p.key}|$code") {
+                Dialogs.menu(this, "${p.label}: ${pl.iptv.tv.data.KeyMap.keyName(code)}", listOf(
+                    "Zmień akcję…" to { pickGlobalAction(p, code) },
+                    "✕ Usuń przypisanie" to { G.set(p, code, null); globalKeysChanged(); build(keepFocus = true) },
+                ))
+            }
+        }
+        for (p in pl.iptv.tv.data.GlobalKeys.Press.values()) row("➕ " + p.label + "…", key = "gkey_add|" + p.key) { learnGlobalKey(p) }
+        if (G.entries().isNotEmpty()) row("✕ Usuń wszystkie przypisania w aplikacji") { G.clear(); globalKeysChanged(); build(keepFocus = true) }
+        toggle(GlobalKeyDispatcher.SYSTEM_TITLE, { Prefs.globalKeysSystem }) { Prefs.globalKeysSystem = it; globalKeysChanged() }
+        note(GlobalKeyDispatcher.SYSTEM_NOTE)
+    }
+
+    private fun globalKeysChanged() { runCatching { pl.iptv.tv.LauncherOverrideAccessibilityService.instance?.applyState() } }
+
+    private fun learnGlobalKey(p: pl.iptv.tv.data.GlobalKeys.Press) {
+        val d = Ui.dialog(this).setTitle(p.label).setMessage("Naciśnij klawisz na pilocie…\n(WSTECZ – anuluj)")
+            .setNegativeButton("Anuluj", null).create()
+        d.setOnKeyListener { dlg, code, ev ->
+            if (code == android.view.KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
+            if (ev.action == android.view.KeyEvent.ACTION_DOWN && ev.repeatCount == 0) {
+                dlg.dismiss()
+                if (code in pl.iptv.tv.data.GlobalKeys.NEVER) toast(GLOBAL_KEYS_NEVER) else pickGlobalAction(p, code)
+            }
+            true
+        }
+        d.show()
+    }
+
+    private fun pickGlobalAction(p: pl.iptv.tv.data.GlobalKeys.Press, code: Int) {
+        val G = pl.iptv.tv.data.GlobalKeys
+        val acts = pl.iptv.tv.data.GlobalKeys.Act.values().toList()
+        val cur = G.get(p, code)
+        lastChoice = Dialogs.choiceCards(this, "${p.label}: ${pl.iptv.tv.data.KeyMap.keyName(code)}", acts.map { it.label }, acts.indexOf(cur), emptyList(),
+            onDismiss = {}) { i -> G.set(p, code, acts[i]); globalKeysChanged(); toast("${p.label} ${pl.iptv.tv.data.KeyMap.keyName(code)}: ${acts[i].label}"); build(keepFocus = true) }
     }
 
     /** (v2) Klawisz dla podwójnego kliknięcia / przytrzymania (naciśnij na pilocie), potem wybór akcji. */
@@ -1856,8 +1905,124 @@ class SettingsActivity : BaseActivity() {
             row(VOD_LIST_TITLE, vod?.name ?: VOD_LIST_SAME, key = "vodlist") { pickVodList() }
             note(VOD_LIST_NOTE)
         }
+        // (ottbridge etap 4) pełne zarządzanie platformami OTT ma własną zakładkę „Telewizja internetowa”
+        if (pl.iptv.tv.ottbridge.core.OttPluginRegistry.available().isNotEmpty())
+            row("Telewizja internetowa (platformy OTT)", "CANAL+ Online, Polsat Box Go, Player, operatorzy…", key = "ott_tab") { switchTab(OTT_TAB) }
         buildReceive()
         buildSend()
+    }
+
+    // ================= Telewizja internetowa (platformy OTT) =================
+
+    /** Filtr zakładki OTT: 0 Wszystkie, 1 Zalogowane, 2 Platformy VOD/Online, 3 Operatorzy kablowi i GSM. */
+    private var ottFilter = 0
+    /** Stan portalu: zalogowany + liczba kanałów w wyeksportowanej liście (liczone w tle, offline). */
+    private val ottStatus = HashMap<String, Pair<Boolean, Int>>()
+    private var ottPrimed = false
+
+    private fun buildOttTv() {
+        header("Telewizja internetowa")
+        note("Każda platforma OTT to osobna, w pełni edytowalna lista M3U, kanały ułożone jak w programie Teleman.pl. Zaloguj się w panelu portalu; ręczne zmiany z edytora list są zachowywane przy odświeżaniu (Smart Merge).")
+        choice("Pokaż", OTT_FILTERS, { ottFilter }, look = false) { ottFilter = it; build(keepFocus = true) }
+
+        val all = pl.iptv.tv.ottbridge.core.OttPluginRegistry.available().mapNotNull { pl.iptv.tv.ottbridge.core.OttPluginRegistry.get(it.first) }
+        if (!ottPrimed) primeOttStatus(all)
+        val shown = all.filter { p ->
+            val (logged, _) = ottStatus[p.providerId] ?: (p.isLoggedIn() to 0)
+            when (ottFilter) {
+                1 -> logged
+                2 -> p.category == pl.iptv.tv.ottbridge.core.OttCategory.VOD
+                3 -> p.category == pl.iptv.tv.ottbridge.core.OttCategory.OPERATOR
+                else -> true
+            }
+        }
+        if (shown.isEmpty()) { note(if (ottFilter == 1) "Nie zalogowano jeszcze do żadnej platformy." else "Brak platform w tym filtrze."); return }
+        shown.forEach { p ->
+            val (logged, count) = ottStatus[p.providerId] ?: (p.isLoggedIn() to 0)
+            val hasFile = pl.iptv.tv.ottbridge.export.OttM3uExporter.file(this, p.providerId).exists()
+            val on = pl.iptv.tv.ottbridge.export.OttM3uExporter.isEnabled(this, p.providerId)
+            val value = when {
+                !hasFile && !logged -> "Wylogowano"
+                count > 0 -> "$count kanałów" + if (on) " • w Live TV" else " • lista wyłączona"
+                logged -> "Zalogowano"
+                else -> "Zalogowano"
+            }
+            row(p.displayName, value, key = "ott|${p.providerId}", raw = true) { ottPanel(p, logged, count, hasFile, on) }
+        }
+    }
+
+    /** Status (zalogowany + liczba kanałów) liczony raz w tle, offline (plik listy); potem przebudowa zakładki. */
+    private fun primeOttStatus(plugins: List<pl.iptv.tv.ottbridge.core.OttProviderPlugin>) {
+        ottPrimed = true
+        lifecycleScope.launch {
+            val map = withContext(Dispatchers.IO) {
+                plugins.associate { p ->
+                    val f = pl.iptv.tv.ottbridge.export.OttM3uExporter.file(this@SettingsActivity, p.providerId)
+                    val count = if (f.exists()) runCatching { pl.iptv.tv.ottbridge.export.OttM3uExporter.parse(p.providerId, f.readText()).size }.getOrDefault(0) else 0
+                    val logged = (p as? pl.iptv.tv.ottbridge.providers.BaseWebLoginProvider)?.let { runCatching { it.primeLoginState() }.getOrDefault(false) } ?: p.isLoggedIn()
+                    p.providerId to (logged to count)
+                }
+            }
+            ottStatus.putAll(map)
+            if (!isFinishing && tab == OTT_TAB) build(keepFocus = true)
+        }
+    }
+
+    /** Panel zarządzania portalem: status, logowanie (wybór ścieżki SSO), lista w Live TV, odświeżenie, kolejność Teleman. */
+    private fun ottPanel(p: pl.iptv.tv.ottbridge.core.OttProviderPlugin, logged: Boolean, count: Int, hasFile: Boolean, on: Boolean) {
+        val opts = ArrayList<Pair<String, () -> Unit>>()
+        val paths = p.authPaths()
+        val loginLabel = if (hasFile || logged) "Zaloguj ponownie / odśwież sesję" else "Zaloguj się"
+        if (paths.size > 1) opts += loginLabel to { ottChooseLoginPath(p) }
+        else opts += loginLabel to { startActivity(pl.iptv.tv.ottbridge.login.OttWebLoginScreen.intent(this, p.providerId)) }
+        p.guestLabel?.let { g -> opts += g to { startActivity(pl.iptv.tv.ottbridge.login.OttWebLoginScreen.intent(this, p.providerId)) } }
+        // zalogowano (albo portal bez logowania), a listy jeszcze nie ma – utworzenie listy bez ponownego logowania
+        if (!hasFile && logged) opts += "Utwórz listę kanałów" to {
+            toast("Pobieranie kanałów…")
+            lifecycleScope.launch { runCatching { pl.iptv.tv.ottbridge.export.OttM3uExporter.export(this@SettingsActivity, p) }
+                .onSuccess { toast("Lista gotowa: ${it.count} kanałów"); ottStatus[p.providerId] = (true to it.count) }
+                .onFailure { toast("Nie udało się pobrać kanałów: ${it.message}") }
+                if (!isFinishing && tab == OTT_TAB) build(keepFocus = true) }
+        }
+        if (hasFile) {
+            opts += "Odśwież kanały (Smart Merge)" to {
+                toast("Odświeżanie kanałów…")
+                lifecycleScope.launch { runCatching { pl.iptv.tv.ottbridge.export.OttM3uExporter.export(this@SettingsActivity, p) }
+                    .onSuccess { toast("Zaktualizowano: ${it.count} kanałów"); ottStatus[p.providerId] = ((ottStatus[p.providerId]?.first ?: true) to it.count) }
+                    .onFailure { toast("Błąd odświeżania: ${it.message}") }
+                    if (!isFinishing && tab == OTT_TAB) build(keepFocus = true) }
+            }
+            opts += (if (on) "Wyłącz listę w Live TV" else "Aktywna lista M3U w Live TV") to {
+                lifecycleScope.launch { pl.iptv.tv.ottbridge.export.OttM3uExporter.setEnabled(this@SettingsActivity, p, !on); if (!isFinishing && tab == OTT_TAB) build(keepFocus = true) }
+            }
+            if (on) opts += "Otwórz w Live TV" to { pl.iptv.tv.ottbridge.OttLauncher.openLiveTv(this, p) }
+            opts += "Przywróć kolejność Teleman.pl" to {
+                lifecycleScope.launch { runCatching { pl.iptv.tv.ottbridge.export.OttM3uExporter.restoreTelemanOrder(this@SettingsActivity, p) }
+                    .onSuccess { toast("Przywrócono kolejność Teleman.pl (${it.count} kanałów)") }.onFailure { toast("Błąd: ${it.message}") }
+                    if (!isFinishing && tab == OTT_TAB) build(keepFocus = true) }
+            }
+        }
+        if ((logged || hasFile) && p is pl.iptv.tv.ottbridge.providers.BaseWebLoginProvider && p.authPaths().isNotEmpty() && p.providerId != pl.iptv.tv.ottbridge.providers.DemoWidevineProvider.ID)
+            opts += "Wyloguj (usuń sesję portalu)" to {
+                lifecycleScope.launch {
+                    runCatching { pl.iptv.tv.ottbridge.core.OttSessionVault.get(this@SettingsActivity).clear(p.providerId); p.primeLoginState() }
+                    ottStatus[p.providerId] = (false to count); toast("Wylogowano z: ${p.displayName}")
+                    if (!isFinishing && tab == OTT_TAB) build(keepFocus = true)
+                }
+            }
+        val statusLine = when {
+            count > 0 -> "$count kanałów • " + (if (on) "aktywna w Live TV" else "lista wyłączona")
+            logged -> "Zalogowano – odśwież, aby pobrać kanały"
+            else -> "Wylogowano"
+        }
+        Dialogs.menu(this, p.displayName + "  —  " + statusLine, opts.map { it.first to it.second })
+    }
+
+    private fun ottChooseLoginPath(p: pl.iptv.tv.ottbridge.core.OttProviderPlugin) {
+        val paths = p.authPaths()
+        Dialogs.menu(this, p.displayName + " — wybierz sposób logowania", paths.map { path ->
+            path.label to { startActivity(pl.iptv.tv.ottbridge.login.OttWebLoginScreen.intent(this, p.providerId, path.url)) }
+        })
     }
 
     /** (7.33) Wybór listy dla VOD: „ta sama co Live TV” albo inna dodana lista (kopia pobierana raz, bez zmiany aktywnej listy). */
@@ -2210,6 +2375,11 @@ class SettingsActivity : BaseActivity() {
         const val RESET_ENGINE_PROFILE = "↺ Przywróć domyślny profil silnika"
         /** (v2) Ustawienia → Pilot: podwójne kliknięcie i przytrzymanie. */
         const val GESTURES_HEADER = "Podwójne kliknięcie i przytrzymanie"
+        const val GLOBAL_KEYS_HEADER = "Przyciski pilota w całej aplikacji"
+        const val GLOBAL_KEYS_NOTE = "Dowolny klawisz pilota (np. kolorowe, multimedialne, skróty aplikacji) może otwierać pulpit, ostatni kanał, " +
+            "program TV, STube, Stremio, wejście HDMI i inne – osobno dla pojedynczego kliknięcia, podwójnego kliknięcia i przytrzymania. " +
+            "Klawisz bez przypisań działa jak dotąd. Podczas oglądania Live TV pierwszeństwo ma układ przycisków odtwarzacza (niżej)."
+        const val GLOBAL_KEYS_NEVER = "Tego klawisza nie można przypisać"
         const val GESTURES_NOTE = "Dodatkowe akcje klawisza w odtwarzaczu (na samym obrazie, bez otwartych paneli): podwójne kliknięcie i przytrzymanie, także akcje systemowe (ekran główny, ustawienia, wejścia TV – jeśli urządzenie je obsługuje). Klawisz bez takich przypisań działa jak dotąd; z podwójnym kliknięciem pojedyncze wykonuje się po krótkiej chwili."
         /** (v2) Ustawienia → Odtwarzanie: filmy i seriale z listy M3U. */
         const val VOD_HEADER = "Filmy i seriale z listy M3U"
@@ -2246,9 +2416,12 @@ class SettingsActivity : BaseActivity() {
         const val MAX_VIDEO_NOTE = "Ogranicza jakość wybieraną ze strumieni wielojakościowych (HLS / DASH) – mniej danych i lżejszy dekoder. Kanał nadawany tylko w wyższej rozdzielczości gra dalej. Automatyczna – jak dotąd, bez limitu."
         const val AUTO_STUTTER_NOTE = "Gdy obraz wyraźnie klatkuje przez kilka sekund, odtwarzacz automatycznie dostosowuje tryb wyświetlania (bez przełączania kanałów HD/FHD na słaby dekoder programowy). Wyłącz, aby zachować pełną kontrolę ręczną."
         val TAB_NAMES = listOf("Listy", "Wygląd", "Menu i kanały", "Odtwarzanie", "Program TV", "Archiwum (catch-up)", "Kontrola rodzicielska",
-            "Nagrywanie", "Wyniki i pogoda", "Pilot", "System", "Konto YouTube", "Stremio")
+            "Nagrywanie", "Wyniki i pogoda", "Pilot", "System", "Konto YouTube", "Stremio", "Telewizja internetowa")
         /** (7.35) Karta „Stremio” (na końcu – numery wcześniejszych kart bez zmian); te same pozycje co okno [StremioSettingsUi.show]. */
         val STREMIO_TAB = 12
+        /** (ottbridge etap 4) Karta „Telewizja internetowa” – platformy OTT (CANAL+ Online, Polsat Box Go, Player, operatorzy…). */
+        val OTT_TAB = 13
+        val OTT_FILTERS = listOf("Wszystkie", "Zalogowane", "Platformy VOD / Online", "Operatorzy kablowi i GSM")
         /** (7.40) Sekcja i przełącznik zgody na odbieranie list / playlist (karta „Listy”) – cel odnośnika [receiveIntent]. */
         const val RECEIVE_HEADER = "Odbieranie list z telefonu lub komputera"
         const val RECEIVE_TOGGLE = "Odbieraj listy z innych urządzeń"

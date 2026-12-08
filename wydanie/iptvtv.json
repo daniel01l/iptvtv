@@ -1,7 +1,10 @@
 {
-  "versionCode": 106,
-  "versionName": "7.46",
+  "versionCode": 107,
+  "versionName": "7.47",
   "apk": "D-iptv-Player.apk",
-  "apks": { "arm64-v8a": "D-iptv-Player-arm64-v8a.apk", "armeabi-v7a": "D-iptv-Player-armeabi-v7a.apk" },
-  "notes": "Start screen: widgets in 7 styles, quick action buttons, calendar views, evening TV and movies on TV. Android Auto: lyrics synced like on the phone, queue, equalizer with visualization. Programme guide refreshes by itself after the device starts. Casting reconnects by itself instead of disconnecting. Stremio player: windows in the theme style, picture colors, better subtitle list. STube screensaver: fireplace and Earth from space. Device tools (ADB): debugging permission asked only once, many new tools, remote control from Admin 2.5. / Ekran Start: widzety w 7 stylach, przyciski szybkich akcji, widoki kalendarza, wieczor w TV i filmy w TV. Android Auto: tekst zsynchronizowany jak na telefonie, kolejka, korektor z wizualizacja. Program TV odswieza sie sam po starcie urzadzenia. Przesylanie Cast samo wznawia polaczenie zamiast sie rozlaczac. Odtwarzacz Stremio: okna w stylu motywu, kolory obrazu, lepsza lista napisow. Wygaszacz STube: kominek i Ziemia z kosmosu. Narzedzia urzadzenia (ADB): zgoda debugowania tylko raz, wiele nowych narzedzi, zdalne sterowanie z Admina 2.5."
+  "apks": {
+    "arm64-v8a": "D-iptv-Player-arm64-v8a.apk",
+    "armeabi-v7a": "D-iptv-Player-armeabi-v7a.apk"
+  },
+  "notes": "Web browser for TV: remote cursor, tabs, ad blocking with EasyList, no pop-ups or cookie windows, desktop sites, page video in the TV player. Internet TV: sign in to OTT portals and watch their channels in Live TV. Files: USB and SD, copy, ZIP, previews, video and music, files from the phone. Gallery from phone: photos and videos on the TV from several phones. Get apps: popular apps installed in one click. Remote: two quick HOME presses open the last channel, key assignments in the whole app, HDMI inputs. STube lyrics: better matching and sync. Faster cold start. / Przegladarka na TV: kursor z pilota, karty, blokowanie reklam (EasyList), bez wyskakujacych okien i okien zgod, wersja komputerowa stron, wideo ze strony w odtwarzaczu TV. Telewizja internetowa: logowanie do portali OTT i ich kanaly w Live TV. Pliki: pendrive i karta SD, kopiowanie, ZIP, podglady, wideo i muzyka, pliki z telefonu. Galeria z telefonu: zdjecia i filmy na TV z kilku telefonow. Pobierz aplikacje: popularne aplikacje instalowane jednym kliknieciem. Pilot: dwa szybkie HOME otwieraja ostatni kanal, przypisania klawiszy w calej aplikacji, wejscia HDMI. Teksty STube: lepsze dopasowanie i synchronizacja. Szybszy zimny start."
 }

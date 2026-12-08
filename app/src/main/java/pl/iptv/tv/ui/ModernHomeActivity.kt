@@ -223,7 +223,14 @@ class ModernHomeActivity : BaseActivity() {
     private var repoVersion = -1
     private var featureJob: Job? = null
 
-    private var pendingFocus by mutableStateOf<String?>(null)
+    private val pendingFocusState = mutableStateOf<String?>(null)
+    /**
+     * Element, na który ma trafić kursor. (po 7.46) Ukryty górny pasek Startu: [HERO_PLAY] (pierwsza pigułka paska – domyślne
+     * wejście na Start w wielu miejscach) zamieniany na pierwszy element pierwszej sekcji – kursor nigdy nie czeka na niewidoczny element.
+     */
+    private var pendingFocus: String?
+        get() = pendingFocusState.value
+        set(v) { pendingFocusState.value = if (v == HERO_PLAY && section == 0 && StartLayout.barHidden) (runCatching { startScreen.entryKey() }.getOrNull() ?: v) else v }
     /** (7.8) Zmiana wymusza przewinięcie rzędów na górę (OK na Domku – pierwszy rząd musi być złożony, żeby dostać fokus). */
     private var topTick by mutableIntStateOf(0)
     private var lastFocus: String? = null
@@ -291,12 +298,14 @@ class ModernHomeActivity : BaseActivity() {
             }
         }
         if (intent?.getBooleanExtra(EXTRA_OPTIONS, false) == true) openOptions()
+        if (intent?.getBooleanExtra(EXTRA_EDIT, false) == true) { intent.removeExtra(EXTRA_EDIT); window.decorView.post { if (!isFinishing) StartEditMode.open(this) } }
     }
 
     /** (v2) Ikona profilu w belce modułu ([pl.iptv.tv.ui.theme.V2TopModuleBar]) – panel „Profil i opcje”. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(EXTRA_OPTIONS, false)) openOptions()
+        if (intent.getBooleanExtra(EXTRA_EDIT, false)) { intent.removeExtra(EXTRA_EDIT); window.decorView.post { if (!isFinishing) StartEditMode.open(this) } }
     }
 
     /** Wyłączony motyw / ekran główny: ustępuje liście kanałów (albo innemu pulpitowi); inne kolory – przebudowa. */
@@ -386,6 +395,7 @@ class ModernHomeActivity : BaseActivity() {
     override val navRepeatMs get() = COMPOSE_NAV_REPEAT_MS
 
     override fun dispatchKeyEvent(event: NativeKey): Boolean {
+        if (recoverFocus(event)) return true
         if (event.keyCode == NativeKey.KEYCODE_MENU) {
             // (Po 7.40) Start: MENU na kafelku sekcji – menu aplikacji / sekcji; poza sekcjami – panel „Profil i opcje”
             if (event.action == NativeKey.ACTION_UP) { if (options) closeOptions() else if (section != 0 || !startScreen.onMenuKey()) openOptions() }
@@ -394,6 +404,41 @@ class ModernHomeActivity : BaseActivity() {
         if (heroKey(event)) return true      // (v2) slajdy banera ◄ ►
         if (heroUpKey(event)) return true    // (v2) ▲ z pierwszego rzędu – cały baner, nie pasek u góry
         return super.dispatchKeyEvent(event)
+    }
+
+    /** (po 7.46) Przywrócenia kursora po jego utracie (testy). */
+    var focusRecoveries = 0; private set
+
+    /**
+     * (po 7.46) Kursor zgubiony (żaden element pulpitu nie ma fokusu – np. szybkie podwójne HOME, ekran przykryty i odsłonięty,
+     * element pod kursorem zniknął): strzałka / OK nie trafiała nigdzie i pulpit wyglądał na zawieszony, choć zegar chodził.
+     * Teraz pierwszy taki klawisz stawia kursor na ostatnim elemencie (albo pierwszym widocznym) – bez wykonywania akcji.
+     */
+    private fun recoverFocus(e: NativeKey): Boolean {
+        if (e.action != NativeKey.ACTION_DOWN || options || !loaded || !focusLost()) return false
+        val k = e.keyCode
+        if (k != NativeKey.KEYCODE_DPAD_UP && k != NativeKey.KEYCODE_DPAD_DOWN && k != NativeKey.KEYCODE_DPAD_LEFT &&
+            k != NativeKey.KEYCODE_DPAD_RIGHT && k != NativeKey.KEYCODE_DPAD_CENTER && k != NativeKey.KEYCODE_ENTER) return false
+        val target = recoveryKey() ?: return false
+        focusRecoveries++
+        pendingFocus = target
+        runCatching { requester(target).requestFocus() }
+        return true
+    }
+
+    /** Kursor zgubiony: żaden element nie ma fokusu albo element z fokusem zniknął z pulpitu (np. sekcja przebudowana w edycji). */
+    private fun focusLost(): Boolean = focusedNow.let { it == null || it !in attached }
+
+    private fun recoveryKey(): String? {
+        lastFocus?.takeIf { it in attached }?.let { return it }
+        (if (section == 0) runCatching { startScreen.entryKey() }.getOrNull() else HERO_PLAY)?.takeIf { it in attached }?.let { return it }
+        return attached.firstOrNull { it.startsWith("r:") } ?: attached.firstOrNull { it.startsWith("h:") } ?: attached.firstOrNull()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // okno wróciło na wierzch bez elementu z kursorem – kursor od razu na ostatni element
+        if (hasFocus && loaded && !options && focusLost()) recoveryKey()?.let { pendingFocus = it }
     }
 
     /** (v2) Lista treści pulpitu i id pierwszego rzędu pod banerem (bieżąca sekcja). */
@@ -1223,13 +1268,13 @@ class ModernHomeActivity : BaseActivity() {
                 androidx.compose.runtime.key(id) {
                     // (7.32) VOD z list M3U (filmy i seriale) – jak zakładka „VOD” w Nowoczesnym v2; widoczna, gdy lista ma VOD
                     if (id == StartLayout.TAB_VOD) { if (vodTabShown) RailItem(NAV_VOD, ModernIcons.VOD, TAB_VOD, selected = section == SECTION_VOD, onFocus = { schedulePreview(SECTION_VOD) }) { openSection(SECTION_VOD) } }
+                    else if (id == StartLayout.TAB_LISTS) NAV.last().let { n -> val i = NAV.size - 1; RailItem("nav:s$i", n.icon, n.label, selected = section == i, onFocus = { schedulePreview(i) }) { openSection(i) } }
                     else {
                         val i = NAV_TABS.indexOf(id)
                         if (i >= 0) NAV[i].let { n -> RailItem("nav:s$i", n.icon, n.label, selected = section == i, onFocus = { schedulePreview(i) }) { openSection(i) } }
                     }
                 }
             }
-            NAV.last().let { n -> val i = NAV.size - 1; RailItem("nav:s$i", n.icon, n.label, selected = section == i, onFocus = { schedulePreview(i) }) { openSection(i) } }
             Spacer(Modifier.weight(1f))
             RailItem("nav:settings", X25Action.SETTINGS, "Ustawienia") { X25Actions.run(this@ModernHomeActivity, X25Action(X25Action.SETTINGS)) }
             // launcher: ekran główny się nie zamyka – bez „Wyjścia”
@@ -1602,6 +1647,7 @@ class ModernHomeActivity : BaseActivity() {
                         StartLayout.TAB_STREMIO -> V2Tab(TOP_STREMIO, TAB_STREMIO, section = 3) { v2TabOpen(3) }
                         // warunkowo – tylko gdy lista ma filmy / seriale
                         StartLayout.TAB_VOD -> if (vod) V2Tab(TOP_VOD, TAB_VOD, section = SECTION_VOD) { v2TabOpen(SECTION_VOD) }
+                        StartLayout.TAB_LISTS -> V2Tab(TOP_LISTS, StartLayout.TAB_LABELS[id] ?: id) { act(X25Action.PLAYLISTS)() }
                     }
                 }
             }
@@ -2138,6 +2184,8 @@ class ModernHomeActivity : BaseActivity() {
 
         /** (v2) Otwórz od razu panel „Profil i opcje” (ikona profilu w belce modułów). */
         const val EXTRA_OPTIONS = "open_options"
+        /** (po 7.46) Otwarcie z trybem edycji pulpitu (przypisanie klawisza „Edytuj pulpit”). */
+        const val EXTRA_EDIT = "open_edit"
         /** (Po 7.40) Panel „Profil i opcje”: klucze elementów (wiersz, skrót systemu, zdjęcie profilu, zdjęcie w oknie wyboru). */
         const val OPT_ROW = "o:"; const val OPT_SYSTEM = "s:"; const val OPT_AVATAR = "avatar"; const val OPT_PHOTO = "a:"
         const val STATE_OPTIONS = "opt_open"; const val STATE_OPTION_FOCUS = "opt_focus"
@@ -2154,7 +2202,7 @@ class ModernHomeActivity : BaseActivity() {
         const val TOP_PREFIX = "t:"
         /** (v2) Sekcja VOD pulpitu (Start 0, Telewizja 1, STube 2, Stremio 3). */
         const val SECTION_VOD = 5; const val TOP_HOME = "t:home"; const val TAB_HOME = "Start"; const val NAV_VOD = "nav:vod"
-        const val TOP_LIVE = "t:live"; const val TOP_STUBE = "t:stube"; const val TOP_STREMIO = "t:stremio"; const val TOP_VOD = "t:vod"
+        const val TOP_LIVE = "t:live"; const val TOP_STUBE = "t:stube"; const val TOP_STREMIO = "t:stremio"; const val TOP_VOD = "t:vod"; const val TOP_LISTS = "t:lists"
         const val TOP_SEARCH = "t:search"; const val TOP_REMINDERS = "t:reminders"; const val TOP_SETTINGS = "t:settings"; const val TOP_PROFILE = "t:profile"
         const val APP_NAME = "D-iptv Player"
         const val TAB_LIVE = "Telewizja"; const val TAB_STUBE = "STube"; const val TAB_STREMIO = "Stremio"; const val TAB_VOD = "VOD"

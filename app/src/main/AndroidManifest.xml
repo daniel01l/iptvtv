@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.TURN_SCREEN_ON" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -163,6 +164,13 @@
         <activity android:name=".ui.EpgSearchActivity" android:screenOrientation="behind"
             android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity android:name=".ui.EditorActivity" android:screenOrientation="behind" />
+        <!-- (po 7.46) przeglądarka – etap 1; WebView tworzony dopiero przy otwarciu strony -->
+        <activity android:name=".browser.BrowserActivity" android:screenOrientation="behind" android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:hardwareAccelerated="true" android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity android:name=".ottbridge.login.OttWebLoginScreen" android:screenOrientation="behind" android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:hardwareAccelerated="true" android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity android:name=".ui.SearchActivity" android:screenOrientation="behind"
             android:windowSoftInputMode="adjustResize|stateHidden" />
         <activity android:name=".ui.PlayerActivity" android:supportsPictureInPicture="true" android:resizeableActivity="true" android:screenOrientation="behind"
@@ -170,5 +178,22 @@
             android:theme="@style/PlayerTheme" />
         <!-- (7.25) Google Cast – przesyłanie na urządzenia w pobliżu (CastHub / GoogleCastBackend) -->
         <meta-data android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME" android:value="pl.iptv.tv.ui.CastOptionsProvider"/>
+        <activity android:name=".filemanager.ui.FileManagerActivity" android:screenOrientation="behind" android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <activity android:name=".filemanager.ui.LocalPlayerActivity" android:theme="@style/PlayerTheme" android:screenOrientation="behind"
+            android:supportsPictureInPicture="false" />
+        <!-- (po 7.46) galeria z telefonu: zdjęcia i filmy przesłane z telefonu (strona /cast) -->
+        <activity android:name=".gallerycast.ui.GalleryCastActivity" android:theme="@style/PlayerTheme" android:screenOrientation="behind"
+            android:launchMode="singleTop" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation" />
+        <!-- (po 7.46) szybki instalator aplikacji („Pobierz aplikacje”) i wynik sesji instalacji paczek .apks / .xapk -->
+        <activity android:name=".appinstaller.ui.QuickAppStoreActivity" android:screenOrientation="behind" android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+        <receiver android:name=".appinstaller.AppInstallReceiver" android:exported="false" />
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/fm_file_paths" />
+        </provider>
     </application>
 </manifest>

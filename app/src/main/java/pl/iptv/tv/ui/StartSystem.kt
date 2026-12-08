@@ -124,11 +124,7 @@ object StartSystem {
         if (runCatching { i.resolveActivity(a.packageManager) != null }.getOrDefault(false) && runCatching { a.startActivity(i) }.isSuccess) { lastAction = tag; true } else false
 
     /** Pierwsza dostępna akcja ustawień z [actions]; na końcu ogólne ustawienia systemu. */
-    fun openSettings(a: Activity, vararg actions: String): Boolean {
-        for (action in actions.toList() + Settings.ACTION_SETTINGS) if (start(a, Intent(action), action)) return true
-        I18n.makeToast(a, "Brak ustawień systemu", android.widget.Toast.LENGTH_SHORT).show()
-        return false
-    }
+    fun openSettings(a: Activity, vararg actions: String): Boolean = SettingsLauncher.open(a, actions.toList()) { lastAction = it }
 
     /** Systemowy menedżer plików na nośniku [v]; bez niego – ustawienia pamięci. */
     fun openVolume(a: Activity, v: Volume) {
@@ -197,6 +193,7 @@ object StartSystem {
     const val IC_RAM = "ss:ram"; const val IC_USB = "ss:usb"; const val IC_ANDROID = "ss:android"; const val IC_APP = "ss:app"; const val IC_PLUS = "ss:plus"
     const val IC_CUSTOMIZE = "ss:customize"; const val IC_MOBILE = "ss:mobile"
     const val IC_UPDATE = "ss:update"; const val IC_CALENDAR = "ss:calendar"; const val IC_BALL = "ss:ball"; const val IC_WEATHER = "ss:weather"; const val IC_TABLE = "ss:table"
+    const val IC_INPUT = "ss:input"
 
     /** Ikona pulpitu Start: własne rysunki, klucze [SystemShortcuts] albo ikony motywu ([ModernIcons] / [X25Icons]). */
     fun draw(s: DrawScope, key: String, c: Color) = with(s) {
@@ -250,6 +247,12 @@ object StartSystem {
                 for (i in 0..7) { val an = Math.toRadians(i * 45.0); val cx = Math.cos(an).toFloat(); val sy = Math.sin(an).toFloat(); line(0.5f + cx * 0.28f, 0.5f + sy * 0.28f, 0.5f + cx * 0.38f, 0.5f + sy * 0.38f) }
             }
             IC_TABLE -> { for (i in 0..3) { val y = 0.22f + i * 0.19f; drawCircle(c, 0.04f * m, p(0.18f, y)); line(0.32f, y, 0.86f - i * 0.1f, y) } }
+            IC_INPUT -> {
+                // wejście: ekran z wtyczką wchodzącą od lewej
+                drawRoundRect(c, p(0.3f, 0.2f), Size(0.56f * m, 0.46f * m), CornerRadius(0.06f * m), style = st)
+                line(0.48f, 0.82f, 0.68f, 0.82f); line(0.58f, 0.66f, 0.58f, 0.82f)
+                line(0.08f, 0.43f, 0.46f, 0.43f); line(0.34f, 0.31f, 0.46f, 0.43f); line(0.34f, 0.55f, 0.46f, 0.43f)
+            }
             IC_MOBILE -> { for (i in 0..3) line(0.2f + i * 0.2f, 0.84f, 0.2f + i * 0.2f, 0.66f - i * 0.16f) }
             SystemShortcuts.WIFI, SystemShortcuts.BLUETOOTH, SystemShortcuts.SOUND, SystemShortcuts.DISPLAY, SystemShortcuts.STORAGE,
             SystemShortcuts.DATE, SystemShortcuts.LANGUAGE, SystemShortcuts.ACCESS -> SystemShortcuts.draw(this, key, c)

@@ -157,6 +157,13 @@ class YtPlayerActivity : AppCompatActivity() {
     }
     /** Dane bieżącego filmu (gdy silnik gra film tego ekranu). */
     private val current: YtPlayable? get() = YtEngine.playable?.takeIf { YtEngine.video?.id == videoId }
+
+    /** (po 7.46) Tekst dopasowany do napisów bieżącego filmu ([YtLyrics.enhance]); bez napisów / dopasowania – [r]. */
+    private suspend fun alignLyrics(id: String?, r: YtLyrics.Result?, sec: Long): YtLyrics.Result? {
+        if (id == null || id != videoId) return r
+        val subs = current?.subtitles.orEmpty()
+        return runCatching { YtLyrics.enhance(id, r, subs, sec) }.getOrDefault(r)
+    }
     private val live get() = current is YtPlayable.Live
 
     private val videoId get() = (if (intent.getBooleanExtra(EXTRA_RESUME_CURRENT, false)) YtEngine.video?.id else null) ?: intent.getStringExtra(EXTRA_ID).orEmpty()
@@ -1033,6 +1040,9 @@ class YtPlayerActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 val t = YtLyrics.find(title, ch, sec, id)
                 if (videoId == id && ::stage.isInitialized) { stage.setLyricDelay(YtLyrics.delayFor(id)); stage.setLyrics(t); YtLyrics.shown(id, t) }
+                // (po 7.46) dopasowanie do napisów tego filmu – podmiana, gdy się uda (tekst widać od razu, synchronizacja po chwili)
+                val a = alignLyrics(id, t, sec)
+                if (a !== t && videoId == id && ::stage.isInitialized) { stage.setLyrics(a); YtLyrics.shown(id, a) }
             }
         }
         override fun lyricDelayChanged(ms: Long) { YtLyrics.saveDelay(videoId, ms) }
@@ -1211,7 +1221,8 @@ class YtPlayerActivity : AppCompatActivity() {
         override fun seekTo(ms: Long) { player?.seekTo(ms) }
         override suspend fun lyrics(): YtLyrics.Result? {
             val sec = (player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L) / 1000
-            return YtLyrics.find(titleView.text.toString(), stageArtist(), sec, videoId)
+            val id = videoId
+            return alignLyrics(id, YtLyrics.find(titleView.text.toString(), stageArtist(), sec, id), sec)
         }
         override fun lyricDelayMs() = YtLyrics.delayFor(videoId)
         override suspend fun search(q: String): List<YtVideo> = YtKeyless.search(q)
@@ -1950,6 +1961,7 @@ class YtPlayerActivity : AppCompatActivity() {
      * pauza: przycisk ⏯ na pasku albo Play/Pause na pilocie. ◄► 10 s, ▲▼ rozdziały, MENU – opcje.
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (GlobalKeyDispatcher.dispatch(this, event)) return true      // (po 7.46) przypisania klawiszy w całej aplikacji
         val p = player
         if (event.action == KeyEvent.ACTION_DOWN) lastInput = android.os.SystemClock.uptimeMillis()
         // wygaszacz: dowolny klawisz wraca do odtwarzacza (bez wykonania akcji)

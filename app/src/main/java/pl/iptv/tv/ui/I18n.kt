@@ -55,34 +55,56 @@ object I18n {
 
     fun load(c: Context) {
         val json = runCatching { c.assets.open("i18n/$lang.json").bufferedReader().use { it.readText() } }.getOrNull() ?: return
-        loadJson(JSONObject(json))
+        loadJson(JSONObject(json), async = runCatching { android.os.Build.FINGERPRINT != "robolectric" }.getOrDefault(false))
     }
 
+    /**
+     * (Po 7.46) Szablony i fragmenty (ok. 2 tys. wyrażeń regularnych) kompilowane są w tle – dawniej ~0,3 s głównego wątku
+     * przy każdym zimnym starcie z językiem angielskim. Do tego czasu działają tłumaczenia całych napisów ([exact]); napisy
+     * nieprzetłumaczone nie są zapamiętywane i widoki próbują ponownie przy następnej klatce, a po gotowości okno na wierzchu
+     * jest odświeżane.
+     */
+    @Volatile private var regexReady = true
+    @Volatile var regexBuilds = 0; private set
+
     /** Słownik z JSON (testy: bez zasobów). */
-    fun loadJson(o: JSONObject) {
+    fun loadJson(o: JSONObject, async: Boolean = false) {
         val ex = HashMap<String, String>(o.length() * 2)
-        val pat = ArrayList<Pair<Regex, String>>()
-        val phr = ArrayList<Pair<Regex, String>>()
+        val tpl = ArrayList<Pair<String, String>>()
+        val phrKeys = ArrayList<Pair<String, String>>()
         for (k in o.keys()) {
             val v = o.optString(k)
             if (v.isEmpty() || v == k) continue
             if ("{}" in k) {
                 val outside = k.replace("{}", "").count { it.isLetter() }
-                if (outside >= 3 && k.split("{}").size - 1 == v.split("{}").size - 1) {
-                    val rx = k.split("{}").joinToString("(.+?)") { Regex.escape(it) }
-                    pat += Regex("^$rx$", RegexOption.DOT_MATCHES_ALL) to v
-                }
+                if (outside >= 3 && k.split("{}").size - 1 == v.split("{}").size - 1) tpl += k to v
             } else {
                 ex[k] = v
                 // fragmenty dłuższych napisów składanych w kodzie („Silnik: ” + nazwa) – tylko wielowyrazowe, całe wyrazy
-                if (' ' in k.trim() && k.trim().length >= 8) phr += Regex("(?<![\\p{L}])" + Regex.escape(k.trim()) + "(?![\\p{L}])") to v.trim()
+                if (' ' in k.trim() && k.trim().length >= 8) phrKeys += k.trim() to v.trim()
             }
         }
         exact = ex
         upper = ex.entries.associate { (k, v) -> k.uppercase() to v.uppercase() }
-        patterns = pat.sortedByDescending { it.first.pattern.length }
-        phrases = phr.sortedByDescending { it.first.pattern.length }
+        val gen = ++regexBuilds
+        fun build() {
+            val pat = tpl.map { (k, v) -> Regex("^" + k.split("{}").joinToString("(.+?)") { Regex.escape(it) } + "$", RegexOption.DOT_MATCHES_ALL) to v }
+            val phr = phrKeys.map { (k, v) -> Regex("(?<![\\p{L}])" + Regex.escape(k) + "(?![\\p{L}])") to v }
+            if (gen != regexBuilds) return                    // w międzyczasie inny słownik (zmiana języka)
+            patterns = pat.sortedByDescending { it.first.pattern.length }
+            phrases = phr.sortedByDescending { it.first.pattern.length }
+            regexReady = true
+            synchronized(cache) { cache.clear() }
+        }
         synchronized(cache) { cache.clear() }
+        if (!async) { build(); return }
+        regexReady = false
+        Thread({
+            runCatching { build() }.onFailure { regexReady = true }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching { pl.iptv.tv.IptvApp.topActivity?.window?.decorView?.let { d -> d.invalidate(); translateTree(d) } }
+            }
+        }, "I18nRegex").apply { priority = Thread.NORM_PRIORITY; isDaemon = true }.start()
     }
 
     /** Tłumaczenie tekstu do wyświetlenia (bez zmian przy języku polskim albo braku w słowniku). */
@@ -90,7 +112,7 @@ object I18n {
         if (!active || s.isBlank()) return s
         synchronized(cache) { cache[s] }?.let { return it }
         val r = translate(s, 0)
-        synchronized(cache) { cache[s] = r }
+        if (regexReady || r != s) synchronized(cache) { cache[s] = r }
         return r
     }
 
@@ -168,7 +190,7 @@ object I18n {
             if (txt != null && txt.isNotEmpty() && v.getTag(pl.iptv.tv.R.id.i18n_done) !== txt) {
                 val tr = t(txt)
                 if (tr !== txt && tr.toString() != txt.toString()) { v.text = tr; changed = true }
-                v.setTag(pl.iptv.tv.R.id.i18n_done, v.text)
+                if (regexReady || changed) v.setTag(pl.iptv.tv.R.id.i18n_done, v.text)   // słownik jeszcze niegotowy – ponowna próba
             }
             val hint = v.hint
             if (hint != null && v.getTag(pl.iptv.tv.R.id.i18n_hint) !== hint) {

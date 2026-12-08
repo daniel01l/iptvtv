@@ -67,7 +67,7 @@ object RemoteAccessUi {
         return when {
             !ok -> PAGE_DOWN + RemoteServer.lastError.let { if (it.isBlank()) "" else " – $it" } + ". Zamknij i otwórz to okno ponownie albo uruchom aplikację od nowa."
             url == null -> NO_NETWORK
-            else -> "$PAGE_OK: $url\n$NET_HINT"
+            else -> "$PAGE_OK: $url\n" + (RemoteServer.natHint() ?: NET_HINT)
         }
     }
 }

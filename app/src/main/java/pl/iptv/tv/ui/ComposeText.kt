@@ -22,3 +22,14 @@ fun BasicText(
     maxLines: Int = Int.MAX_VALUE,
     minLines: Int = 1,
 ) = androidx.compose.foundation.text.BasicText(I18n.ts(text), modifier, style, onTextLayout, overflow, softWrap, maxLines, minLines)
+
+/** Tekst danych użytkownika (nazwy plików, ścieżki, treść plików) – bez tłumaczenia [I18n] („Seriale” nie staje się „Series”). */
+@Composable
+fun RawText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = TextStyle.Default,
+    overflow: TextOverflow = TextOverflow.Clip,
+    softWrap: Boolean = true,
+    maxLines: Int = Int.MAX_VALUE,
+) = androidx.compose.foundation.text.BasicText(text, modifier, style, null, overflow, softWrap, maxLines, 1)

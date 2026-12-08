@@ -859,6 +859,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
     private val holdOk = Runnable { if (okDown && !okLong && !isFinishing) { okLong = true; optionsMenu() } }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (GlobalKeyDispatcher.dispatch(this, e)) return true      // (po 7.46) przypisania klawiszy w całej aplikacji
         val full = bar == Bar.FULL
         if (e.action == KeyEvent.ACTION_DOWN) {
             if (e.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT && e.repeatCount == 0 && nextVideo != null) { playNext(); return true }
@@ -1128,6 +1129,7 @@ class StremioVlcPlayerActivity : AppCompatActivity() {
 
     fun saveProgress(push: Boolean = false) {
         if (!::stream.isInitialized || lastPos < 5_000) return
+        if (metaId.startsWith(StremioPlayerActivity.WEB_PREFIX)) return     // (po 7.46) wideo ze strony – bez historii oglądania
         if (creditedKey != stream.key && pl.iptv.tv.data.StremioAddonScores.watched(lastPos, lastDur)) {
             creditedKey = stream.key; pl.iptv.tv.data.StremioAddonScores.credit(stream.addonUrl)
         }

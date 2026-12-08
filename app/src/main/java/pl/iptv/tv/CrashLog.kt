@@ -63,7 +63,17 @@ object CrashLog {
     fun last(c: Context): String? = runCatching { File(c.filesDir, FILE).takeIf { it.exists() }?.readText() }.getOrNull()
 
     /** Krok startu w try-catch: błąd logowany (i dopisywany do [STARTUP_FILE]), start idzie dalej. Zwraca false przy błędzie. */
-    inline fun safe(step: String, block: () -> Unit): Boolean = try { block(); true } catch (t: Throwable) { failed(step, t); false }
+    inline fun safe(step: String, block: () -> Unit): Boolean {
+        val t0 = System.nanoTime()
+        return try { block(); true } catch (t: Throwable) { failed(step, t); false } finally { slow(step, t0) }
+    }
+
+    /** (Po 7.46) Krok startu dłuższy niż [SLOW_STEP_MS] – w dzienniku (diagnostyka zimnego startu na urządzeniu). */
+    const val SLOW_STEP_MS = 15L
+    fun slow(step: String, t0: Long) {
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        if (ms >= SLOW_STEP_MS) runCatching { android.util.Log.i(TAG, "start: krok „$step” – $ms ms") }
+    }
 
     fun failed(step: String, t: Throwable) {
         runCatching { android.util.Log.e(TAG, "start: krok „$step” pominięty", t) }

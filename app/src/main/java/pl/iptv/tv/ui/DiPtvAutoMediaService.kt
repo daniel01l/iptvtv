@@ -447,7 +447,8 @@ class DiPtvAutoMediaService : MediaLibraryService() {
         val sec = YtEngine.playable?.durationS ?: 0L
         lyricJob?.cancel()
         lyricJob = scope.launch {
-            val r = (phone ?: runCatching { YtLyrics.find(title, artist, sec, v.id) }.getOrNull())?.takeIf { it.isSynced }
+            val subs = YtEngine.playable?.takeIf { YtEngine.video?.id == v.id }?.subtitles.orEmpty()
+            val r = (phone ?: runCatching { YtLyrics.enhance(v.id, YtLyrics.find(title, artist, sec, v.id), subs, sec) }.getOrNull())?.takeIf { it.isSynced }
             if (YtEngine.video?.id != v.id) return@launch
             cues = r?.let { StubeSaver.fromLyrics(it.synced) } ?: emptyList(); lyricLen = r?.duration ?: 0.0
             main.removeCallbacks(lyricTick); main.post(lyricTick)

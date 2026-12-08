@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="pl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#070B14">
+<title>Galeria na telewizor</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:system-ui,-apple-system,Roboto,sans-serif;background:linear-gradient(#070B14,#0E1525) fixed;color:#F8FAFC;min-height:100vh}
+.wrap{max-width:720px;margin:0 auto;padding:16px 14px 40px}
+h1{font-size:19px;margin:4px 0 2px}.sub{color:#94A3B8;font-size:13px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#64748B;margin-right:6px;vertical-align:middle}
+.dot.on{background:#22C55E;box-shadow:0 0 8px #22C55E}
+.card{background:rgba(16,25,46,.72);border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:14px;margin-top:14px}
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;border:0;border-radius:16px;padding:15px;font-size:17px;font-weight:600;color:#fff;
+ background:linear-gradient(135deg,#2F80ED,#1D4ED8);cursor:pointer;user-select:none}
+.btn.sec{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);font-weight:500}
+.btn.on{background:linear-gradient(135deg,#38BDF8,#2F80ED)}
+.btn:active{transform:scale(.98)}
+.row{display:flex;gap:8px;margin-top:8px}.row>*{flex:1}
+input,select{width:100%;font-size:16px;padding:11px 12px;border-radius:12px;border:1px solid #334155;background:#0B1222;color:#F8FAFC}
+.bar{height:6px;border-radius:3px;background:#1E293B;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#38BDF8,#2F80ED);transition:width .2s}
+.q{font-size:13px;color:#CBD5E1;margin-top:8px;max-height:150px;overflow:auto}
+.q div{display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+.q span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ok{color:#4ADE80}.bad{color:#F87171}
+#stage{position:relative;width:100%;aspect-ratio:16/10;background:#000;border-radius:16px;overflow:hidden;touch-action:pan-y}
+#stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transition:transform .25s}
+#stage .lbl{position:absolute;left:10px;bottom:10px;right:10px;font-size:13px;background:rgba(0,0,0,.55);padding:6px 10px;border-radius:10px;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#stage .vid{position:absolute;top:10px;left:10px;background:#EF4444;font-size:11px;font-weight:700;padding:3px 8px;border-radius:8px;display:none}
+.hint{color:#94A3B8;font-size:12px;text-align:center;margin-top:6px}
+#thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:6px;margin-top:10px}
+#thumbs div{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:#1E293B;border:2px solid transparent}
+#thumbs div.cur{border-color:#38BDF8;box-shadow:0 0 10px rgba(56,189,248,.6)}
+#thumbs img{width:100%;height:100%;object-fit:cover}
+#thumbs b{position:absolute;right:4px;bottom:3px;font-size:11px;background:rgba(0,0,0,.6);padding:1px 5px;border-radius:6px}
+#video{display:none}.time{display:flex;justify-content:space-between;font-size:12px;color:#94A3B8;margin-top:4px}
+input[type=range]{padding:0;border:0;background:transparent;accent-color:#38BDF8;margin-top:10px}
+#msg{margin-top:10px;font-size:14px;text-align:center}
+.hidden{display:none}
+</style></head>
+<body><div class="wrap">
+<h1>📺 Galeria na telewizor</h1>
+<div class="sub"><span class="dot" id="dot"></span><span id="conn">Łączenie z {{DEVICE}}…</span></div>
+
+<div class="card" id="pinCard">
+ <label class="sub">Kod PIN (widoczny na telewizorze)</label>
+ <input id="pin" inputmode="numeric" maxlength="4" placeholder="1234" style="margin-top:6px">
+</div>
+
+<div class="card">
+ <label class="btn" for="files">🖼️ Wybierz zdjęcia i wideo z telefonu</label>
+ <input type="file" id="files" accept="image/*,video/*" multiple class="hidden">
+ <div id="upl" class="hidden">
+  <div class="sub" style="margin-top:10px" id="uplTxt"></div>
+  <div class="bar"><i id="uplBar"></i></div>
+  <div class="q" id="queue"></div>
+ </div>
+ <div id="msg"></div>
+</div>
+
+<div class="card hidden" id="remote">
+ <div id="stage"><img id="img" alt=""><div class="vid" id="vidTag">WIDEO</div><div class="lbl" id="lbl"></div></div>
+ <div class="hint">Przesuń palcem w lewo / prawo, aby zmienić na telewizorze</div>
+ <div class="row">
+  <button class="btn sec" id="prev">◀</button>
+  <button class="btn" id="show">▶ Pokaz slajdów</button>
+  <button class="btn sec" id="next">▶</button>
+ </div>
+ <div class="row">
+  <button class="btn sec" id="rot">↻ Obróć zdjęcie</button>
+  <select id="interval"></select>
+  <select id="trans"></select>
+ </div>
+ <div id="video">
+  <div class="row">
+   <button class="btn sec" id="back10">⏪ 10 s</button>
+   <button class="btn" id="play">▶ Odtwórz</button>
+   <button class="btn sec" id="fwd10">10 s ⏩</button>
+  </div>
+  <input type="range" id="seek" min="0" max="1000" value="0">
+  <div class="time"><span id="tPos">0:00</span><span id="tDur">0:00</span></div>
+ </div>
+ <div id="thumbs"></div>
+</div>
+</div>
+<script>
+(function(){
+var E=function(id){return document.getElementById(id)};
+var pinEl=E('pin'),ws=null,state=null,video={},local={},pinBad=false,seeking=false,started=false;
+var h=location.hash.match(/pin=(\d+)/);
+pinEl.value=h?h[1]:(localStorage.getItem('dtv_pin')||'');
+if(pinEl.value)E('pinCard').classList.add('hidden');
+pinEl.oninput=function(){localStorage.setItem('dtv_pin',pinEl.value);pinBad=false;if(pinEl.value.length==4)connect()};
+function pin(){return pinEl.value.trim()}
+function msg(t,cls){var m=E('msg');m.textContent=t||'';m.className=cls||''}
+function fmt(ms){ms=Math.max(0,Math.floor(ms/1000));var m=Math.floor(ms/60),s=ms%60;return m+':'+(s<10?'0':'')+s}
+function send(o){if(ws&&ws.readyState==1)ws.send(JSON.stringify(o))}
+
+function connect(){
+ if(ws){try{ws.onclose=null;ws.close()}catch(e){}}
+ if(pin().length!=4){E('pinCard').classList.remove('hidden');return}
+ ws=new WebSocket((location.protocol=='https:'?'wss://':'ws://')+location.host+'/ws/cast');
+ ws.onopen=function(){send({t:'auth',pin:pin()})};
+ ws.onmessage=function(e){var j;try{j=JSON.parse(e.data)}catch(x){return}
+  if(j.t=='state'){state=j;E('dot').className='dot on';E('conn').textContent='Połączono z telewizorem';render()}
+  else if(j.t=='video'){video=j;renderVideo()}
+  else if(j.t=='ended'){E('dot').className='dot';E('conn').textContent=j.message||'Pokaz zakończony na telewizorze'}
+  else if(j.t=='error'){pinBad=true;E('pinCard').classList.remove('hidden');msg(j.message,'bad')}};
+ ws.onclose=function(){E('dot').className='dot';if(!pinBad){E('conn').textContent='Brak połączenia – ponawiam…';setTimeout(connect,2000)}};
+}
+
+function thumbUrl(it){return local[it.id]||(it.thumb?'/api/gallery/thumb?id='+encodeURIComponent(it.id)+'&p='+pin():'')}
+function render(){
+ var s=state;if(!s)return;
+ E('remote').classList.toggle('hidden',!s.items.length);
+ if(!s.items.length)return;
+ var it=s.items[s.index]||s.items[0];
+ var img=E('img'),u=thumbUrl(it);if(img.getAttribute('src')!=u)img.src=u;
+ img.style.transform='rotate('+(it.rot||0)+'deg)';
+ E('lbl').textContent=(s.index+1)+' / '+s.items.length+'  ·  '+it.name;
+ E('vidTag').style.display=it.video?'block':'none';
+ E('video').style.display=it.video?'block':'none';
+ E('rot').disabled=it.video;E('rot').style.opacity=it.video?.4:1;
+ var b=E('show');b.textContent=s.slideshow?'⏸ Zatrzymaj pokaz':'▶ Pokaz slajdów';b.classList.toggle('on',s.slideshow);
+ fillSelect(E('interval'),s.intervals.map(function(v){return 'Co '+v+' s'}),s.intervals.indexOf(s.interval));
+ fillSelect(E('trans'),s.transitions,s.transition);
+ var t=E('thumbs');
+ if(t.childElementCount!=s.items.length||t.dataset.sig!=sig(s)){t.innerHTML='';t.dataset.sig=sig(s);
+  s.items.forEach(function(x,i){var d=document.createElement('div');var im=document.createElement('img');im.loading='lazy';im.src=thumbUrl(x);
+   im.style.transform='rotate('+(x.rot||0)+'deg)';d.appendChild(im);if(x.video){var bb=document.createElement('b');bb.textContent='▶';d.appendChild(bb)}
+   d.onclick=function(){send({t:'go',index:i})};t.appendChild(d)})}
+ Array.prototype.forEach.call(t.children,function(d,i){d.className=i==s.index?'cur':''});
+ renderVideo();
+}
+function sig(s){return s.items.map(function(x){return x.id+':'+(x.rot||0)+':'+(x.thumb?1:0)}).join(',')}
+function fillSelect(sel,labels,cur){if(sel.dataset.n!=labels.join('|')){sel.innerHTML='';labels.forEach(function(l,i){var o=document.createElement('option');o.value=i;o.textContent=l;sel.appendChild(o)});sel.dataset.n=labels.join('|')}sel.value=cur}
+function renderVideo(){
+ if(!state)return;var it=state.items[state.index];if(!it||!it.video)return;
+ var mine=video.id==it.id;
+ E('play').textContent=mine&&video.playing?'⏸ Pauza':'▶ Odtwórz';
+ if(!seeking){E('seek').value=mine&&video.dur>0?Math.round(1000*video.pos/video.dur):0;E('tPos').textContent=fmt(mine?video.pos:0)}
+ E('tDur').textContent=fmt(mine?video.dur:0);
+}
+
+E('prev').onclick=function(){send({t:'prev'})};
+E('next').onclick=function(){send({t:'next'})};
+E('show').onclick=function(){send({t:'slideshow',on:!(state&&state.slideshow)})};
+E('rot').onclick=function(){send({t:'rotate'})};
+E('interval').onchange=function(){send({t:'slideshow',on:!!(state&&state.slideshow),interval:state.intervals[+this.value]})};
+E('trans').onchange=function(){send({t:'transition',value:+this.value})};
+E('play').onclick=function(){send({t:'toggle'})};
+E('back10').onclick=function(){send({t:'seekBy',d:-10000})};
+E('fwd10').onclick=function(){send({t:'seekBy',d:10000})};
+E('seek').oninput=function(){seeking=true;E('tPos').textContent=fmt((video.dur||0)*this.value/1000)};
+E('seek').onchange=function(){seeking=false;send({t:'seek',pos:Math.round((video.dur||0)*this.value/1000)})};
+var sx=0,sy=0;E('stage').addEventListener('touchstart',function(e){sx=e.touches[0].clientX;sy=e.touches[0].clientY},{passive:true});
+E('stage').addEventListener('touchend',function(e){var dx=e.changedTouches[0].clientX-sx,dy=e.changedTouches[0].clientY-sy;
+ if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy))send({t:dx<0?'next':'prev'})},{passive:true});
+
+// ---- wysyłanie: kolejka, najwyżej 2 pliki naraz ----
+var queue=[],running=0,done=0,total=0,bytesDone=0,bytesTotal=0,inFlight={};
+var PARALLEL=2;
+E('files').onchange=function(){
+ if(pin().length!=4){E('pinCard').classList.remove('hidden');msg('Wpisz kod PIN z telewizora','bad');return}
+ var fs=Array.prototype.slice.call(this.files);this.value='';
+ fs.sort(function(a,b){return a.lastModified-b.lastModified});
+ fs.forEach(function(f){var row=document.createElement('div');var a=document.createElement('span');a.textContent=f.name;var b=document.createElement('span');b.textContent='czeka';
+  row.appendChild(a);row.appendChild(b);E('queue').appendChild(row);queue.push({f:f,st:b});total++;bytesTotal+=f.size});
+ E('upl').classList.remove('hidden');msg('');pump();progress();
+};
+function progress(){var p=bytesDone;for(var k in inFlight)p+=inFlight[k];
+ E('uplTxt').textContent=(done<total?'Wysyłanie '+Math.min(done+1,total)+' / '+total:'Wysłano '+done+' / '+total);
+ E('uplBar').style.width=(bytesTotal?100*p/bytesTotal:0)+'%'}
+function pump(){while(running<PARALLEL&&queue.length){one(queue.shift())}}
+function one(job){running++;var f=job.f,key=Math.random();job.st.textContent='0%';
+ var fd=new FormData();fd.append('taken',String(f.lastModified||Date.now()));fd.append('file',f,f.name);
+ var x=new XMLHttpRequest();x.open('POST','/api/gallery/upload');x.setRequestHeader('x-pin',pin());
+ x.upload.onprogress=function(e){if(e.lengthComputable){inFlight[key]=f.size*e.loaded/e.total;job.st.textContent=Math.round(100*e.loaded/e.total)+'%';progress()}};
+ x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}
+  delete inFlight[key];
+  if(x.status==200&&r.ok){job.st.textContent='✓';job.st.className='ok';bytesDone+=f.size;
+   if(f.type.indexOf('image/')==0&&/jpe?g|png|webp|gif/i.test(f.type))local[r.id]=URL.createObjectURL(f);render()}
+  else{job.st.textContent='✗';job.st.className='bad';bytesTotal-=f.size;msg(r.message||('Błąd '+x.status),'bad');
+   if(x.status==403){pinBad=true;E('pinCard').classList.remove('hidden');queue.forEach(function(j){j.st.textContent='—'});total-=queue.length;queue=[]}}
+  done++;running--;progress();pump()};
+ x.onerror=function(){delete inFlight[key];job.st.textContent='✗';job.st.className='bad';bytesTotal-=f.size;msg('Brak połączenia z telewizorem','bad');done++;running--;progress();pump()};
+ x.send(fd)}
+connect();
+})();
+</script></body></html>

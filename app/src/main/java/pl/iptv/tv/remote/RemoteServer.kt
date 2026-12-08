@@ -33,6 +33,8 @@ object RemoteServer {
     const val PORT = 8765
     const val SERVICE_TYPE = "_iptvtv._tcp."
     private const val MAX_BODY = 60 * 1024 * 1024
+    /** (po 7.46) Ścieżka wysyłania plików do eksploratora (treść strumieniem). */
+    const val FILES_UPLOAD = "/api/files/upload"
 
     private var server: ServerSocket? = null
     /**
@@ -85,6 +87,53 @@ object RemoteServer {
         cm.getLinkProperties(net)?.linkAddresses.orEmpty().mapNotNull { (it.address as? Inet4Address)?.hostAddress }
     }.getOrDefault(emptyList())
 
+    /**
+     * (po 7.46) Emulator Androida na komputerze (LDPlayer, BlueStacks, MuMu, Nox, emulator Android Studio) w domyślnym trybie NAT:
+     * adres urządzenia (10.0.2.x, 172.16–31.x) istnieje tylko wewnątrz emulatora – telefon ani przeglądarka komputera go nie
+     * otworzą, więc kody QR i wpisany adres „nie działają”. Aplikacja nie może tego obejść; [natHint] mówi, co zrobić.
+     */
+    fun isEmulator(): Boolean = runCatching {
+        val b = (android.os.Build.FINGERPRINT + " " + android.os.Build.HARDWARE + " " + android.os.Build.PRODUCT + " " +
+            android.os.Build.MODEL + " " + android.os.Build.MANUFACTURER + " " + android.os.Build.BOARD).lowercase()
+        if (b.contains("robolectric")) return false
+        EMU_MARKS.any { b.contains(it) } || EMU_FILES.any { java.io.File(it).exists() }
+    }.getOrDefault(false)
+
+    private val EMU_MARKS = listOf("ranchu", "goldfish", "vbox86", "vbox", "ttvm", "nox", "ldplayer", "bluestacks", "mumu", "genymotion", "sdk_gphone", "emulator")
+    private val EMU_FILES = listOf("/system/bin/ldinit", "/system/bin/ldmountsf", "/system/lib/libldutils.so", "/system/bin/nox-prop",
+        "/system/bin/bstk", "/data/.bluestacks.prop", "/system/bin/microvirtd")
+
+    /** Adres w typowej sieci NAT emulatora (nie 192.168.x – po włączeniu mostka emulator dostaje adres z sieci domowej). */
+    fun isNatAddress(ip: String): Boolean {
+        val p = ip.split('.').mapNotNull { it.toIntOrNull() }
+        if (p.size != 4) return false
+        return p[0] == 10 || (p[0] == 172 && p[1] in 16..31)
+    }
+
+    /** Wskazówka dla emulatora w trybie NAT; null – zwykłe urządzenie albo emulator z mostkiem sieciowym. */
+    fun natHint(): String? {
+        val ip = localIps().firstOrNull() ?: return null
+        if (!isEmulator() || !isNatAddress(ip)) return null
+        return NAT_HINT.replace("{}", ip)
+    }
+
+    const val NAT_HINT = "To emulator na komputerze w trybie NAT – adres {} jest widoczny tylko wewnątrz emulatora, więc telefon ani " +
+        "przeglądarka komputera go nie otworzą (kod QR też). W LDPlayer: Ustawienia → Sieć → włącz „Mostek sieciowy” (bridge, " +
+        "instaluje sterownik) i uruchom emulator ponownie – dostanie adres z Twojej sieci (192.168…). Na samym komputerze: " +
+        "adb forward tcp:8765 tcp:8765 i adres http://localhost:8765."
+
+    @Volatile private var natWarned = false
+    private fun warnNatOnce() {
+        if (natWarned) return
+        natWarned = true
+        val hint = runCatching { natHint() }.getOrNull() ?: return
+        android.util.Log.w("RemoteServer", hint)
+        val a = app
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching { pl.iptv.tv.ui.I18n.makeToast(a, hint, android.widget.Toast.LENGTH_LONG).show() }
+        }
+    }
+
     /** (7.25) Kolejność adresów: (nazwa interfejsu, IPv4) → najpierw Wi-Fi / Ethernet z adresem prywatnym, na końcu komórkowe / VPN / link-local. */
     fun rankIps(list: List<Pair<String, String>>): List<String> = list.sortedBy { (name, ip) -> ipRank(name, ip) }.map { it.second }.distinct()
 
@@ -132,6 +181,7 @@ object RemoteServer {
      */
     @Synchronized fun start(c: Context): Boolean {
         app = c.applicationContext
+        warnNatOnce()
         if (running) return true
         ensurePin()
         var s: ServerSocket? = null; var err = ""
@@ -212,7 +262,9 @@ object RemoteServer {
 
     // ---------------- HTTP ----------------
 
-    private class Req(val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray)
+    private class Req(val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray,
+                      /** (po 7.46) Wysyłanie plików do eksploratora: treść czytana strumieniem (bez limitu [MAX_BODY]). */
+                      val stream: java.io.InputStream? = null, val length: Long = 0)
 
     private fun read(sock: Socket): Req? {
         sock.soTimeout = HEADER_TIMEOUT_MS      // (7.27) puste połączenie „na zapas” nie trzyma wątku długo
@@ -231,6 +283,16 @@ object RemoteServer {
         val lines = head.toString("ISO-8859-1").split("\r\n")
         val (method, path) = lines[0].split(" ").let { it[0] to it.getOrElse(1) { "/" } }
         val headers = lines.drop(1).filter { ':' in it }.associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
+        // (po 7.46) galeria z telefonu: plik multipart czytany strumieniem, WebSocket – połączenie przekazane dalej
+        if ((method == "POST" && path.startsWith(pl.iptv.tv.gallerycast.GalleryCastServer.UPLOAD)) ||
+            (method == "GET" && path.startsWith(pl.iptv.tv.gallerycast.GalleryCastServer.WS))) {
+            sock.soTimeout = 60_000
+            return Req(method, path, headers, ByteArray(0), inp, headers["content-length"]?.toLongOrNull() ?: -1L)
+        }
+        if (method == "POST" && (path.startsWith(FILES_UPLOAD) || path.startsWith(pl.iptv.tv.appinstaller.AppsRemote.UPLOAD))) {
+            sock.soTimeout = 60_000
+            return Req(method, path, headers, ByteArray(0), inp, headers["content-length"]?.toLongOrNull() ?: -1L)
+        }
         val len = headers["content-length"]?.toIntOrNull() ?: 0
         if (len > MAX_BODY) return null
         sock.soTimeout = 30_000                 // treść (plik listy, APK) – dłuższy limit
@@ -250,6 +312,8 @@ object RemoteServer {
 
     private fun handle(sock: Socket) {
         val r = read(sock) ?: return respond(sock, 400, "text/plain", "Błędne żądanie")
+        // (po 7.46) galeria z telefonu (strona /cast, WebSocket /ws/cast, /api/gallery/…)
+        if (pl.iptv.tv.gallerycast.GalleryCastServer.handle(sock, r.method, r.path, r.headers, r.stream, r.length)) return
         // sterowanie STube z telefonu (strona /stube, API /api/stube/… z kodem parowania)
         StubeRemote.handle(r.method, r.path, r.headers, r.body)?.let { (code, type, body) -> return respond(sock, code, type, body) }
         when {
@@ -267,6 +331,32 @@ object RemoteServer {
                 val key = String(r.body, Charsets.UTF_8).trim()
                 if (ok && key.length in 16..64) { Prefs.tmdbApiKey = key; pl.iptv.tv.data.StremioTmdb.clearCache(); pl.iptv.tv.ui.TmdbKeyUi.onRemoteKey?.invoke() }
                 respond(sock, if (ok) 200 else 403, "application/json", JSONObject().put("ok", ok && key.length in 16..64).put("message", if (!ok) "Błędny kod PIN" else if (key.length !in 16..64) "Nieprawidłowy klucz" else "Zapisano – wróć do telewizora").toString())
+            }
+            // (po 7.46) przeglądarka: telefon jako klawiatura (kod QR obok paska adresu) – strona /browser i /api/browser z kodem PIN
+            r.method == "GET" && r.path.startsWith("/browser") -> respond(sock, 200, "text/html", pl.iptv.tv.browser.BrowserRemote.page(deviceName))
+            r.method == "POST" && r.path.startsWith("/api/browser") -> {
+                val ok = r.headers["x-pin"].orEmpty() == Prefs.remotePin && Prefs.remotePin.isNotEmpty()
+                val res = if (!ok) false to "Błędny kod PIN" else pl.iptv.tv.browser.BrowserRemote.receive(appContext, r.headers["x-mode"].orEmpty(), String(r.body, Charsets.UTF_8))
+                respond(sock, if (ok) 200 else 403, "application/json", JSONObject().put("ok", res.first).put("message", res.second).toString())
+            }
+            // (po 7.46) eksplorator plików: pliki z telefonu do otwartego folderu (strona /files, strumieniowo /api/files/upload)
+            // (po 7.46) szybki instalator: link / plik APK z telefonu (strona /apps, /api/apps/url, strumieniowo /api/apps/upload)
+            r.method == "GET" && r.path.startsWith("/apps") -> respond(sock, 200, "text/html", pl.iptv.tv.appinstaller.AppsRemote.page(deviceName))
+            r.method == "POST" && r.path.startsWith(pl.iptv.tv.appinstaller.AppsRemote.URL_PATH) -> {
+                val ok = r.headers["x-pin"].orEmpty() == Prefs.remotePin && Prefs.remotePin.isNotEmpty()
+                val res = pl.iptv.tv.appinstaller.AppsRemote.receiveUrl(ok, String(r.body, Charsets.UTF_8))
+                respond(sock, if (res.first) 200 else 403, "application/json", JSONObject().put("ok", res.first).put("message", res.second).toString())
+            }
+            r.method == "POST" && r.path.startsWith(pl.iptv.tv.appinstaller.AppsRemote.UPLOAD) -> {
+                val ok = r.headers["x-pin"].orEmpty() == Prefs.remotePin && Prefs.remotePin.isNotEmpty()
+                val res = pl.iptv.tv.appinstaller.AppsRemote.receiveFile(ok, dec(r.headers["x-name"]), r.stream ?: java.io.ByteArrayInputStream(r.body), r.length)
+                respond(sock, if (res.first) 200 else 403, "application/json", JSONObject().put("ok", res.first).put("message", res.second).toString())
+            }
+            r.method == "GET" && r.path.startsWith("/files") -> respond(sock, 200, "text/html", pl.iptv.tv.filemanager.FilesRemote.page(deviceName))
+            r.method == "POST" && r.path.startsWith(FILES_UPLOAD) -> {
+                val ok = r.headers["x-pin"].orEmpty() == Prefs.remotePin && Prefs.remotePin.isNotEmpty()
+                val res = pl.iptv.tv.filemanager.FilesRemote.receive(ok, dec(r.headers["x-name"]), r.stream ?: java.io.ByteArrayInputStream(r.body), r.length)
+                respond(sock, if (res.first) 200 else 403, "application/json", JSONObject().put("ok", res.first).put("message", res.second).toString())
             }
             r.method == "GET" -> respond(sock, 200, "text/html", page())
             r.method == "POST" && r.path.startsWith("/api/playlist") -> {

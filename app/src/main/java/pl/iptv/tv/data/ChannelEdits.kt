@@ -93,4 +93,23 @@ object ChannelEdits {
         list.add(to, key)
         return list
     }
+
+    /**
+     * (ottbridge) Wstawia do [current] brakujące elementy [sorted]: każdy tuż za najbliższym poprzednikiem z [sorted], który
+     * już jest w wyniku; bez poprzednika – przed najbliższym następnikiem; bez obu – na koniec. Elementy [current] zostają
+     * w swojej kolejności (także te spoza [sorted]).
+     */
+    fun insertMissing(current: List<String>, sorted: List<String>): List<String> {
+        val result = current.toMutableList()
+        val present = result.toHashSet()
+        sorted.forEachIndexed { i, k ->
+            if (k in present) return@forEachIndexed
+            var at = -1
+            for (p in i - 1 downTo 0) { val idx = result.indexOf(sorted[p]); if (idx >= 0 && sorted[p] in present) { at = idx + 1; break } }
+            if (at < 0) for (n in i + 1 until sorted.size) { if (sorted[n] in present) { at = result.indexOf(sorted[n]); break } }
+            if (at < 0) at = result.size
+            result.add(at, k); present += k
+        }
+        return result
+    }
 }

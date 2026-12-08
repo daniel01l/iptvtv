@@ -29,7 +29,7 @@ object SystemShortcuts {
     val ITEMS = listOf(
         Item(WIFI, "Wi-Fi", listOf(Settings.ACTION_WIFI_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS)),
         Item(BLUETOOTH, "Bluetooth", listOf(Settings.ACTION_BLUETOOTH_SETTINGS, "com.google.android.intent.action.CONNECT_INPUT")),
-        Item(SOUND, "Dźwięk", listOf(Settings.ACTION_SOUND_SETTINGS)),
+        Item(SOUND, "Dźwięk", listOf(Settings.ACTION_SOUND_SETTINGS, SettingsLauncher.ACTION_VOLUME_PANEL)),
         Item(DISPLAY, "Obraz", listOf(Settings.ACTION_DISPLAY_SETTINGS)),
         Item(STORAGE, "Pamięć", listOf(Settings.ACTION_INTERNAL_STORAGE_SETTINGS, Settings.ACTION_MEMORY_CARD_SETTINGS)),
         Item(DATE, "Data i czas", listOf(Settings.ACTION_DATE_SETTINGS)),
@@ -41,16 +41,7 @@ object SystemShortcuts {
     @Volatile var lastAction: String? = null
 
     /** Otwiera ustawienia skrótu; false – urządzenie nie ma żadnego pasującego ekranu ani ustawień systemu. */
-    fun open(a: Activity, item: Item): Boolean {
-        for (action in item.actions + Settings.ACTION_SETTINGS) {
-            val i = Intent(action)
-            if (runCatching { i.resolveActivity(a.packageManager) != null }.getOrDefault(false) && runCatching { a.startActivity(i) }.isSuccess) {
-                lastAction = action; return true
-            }
-        }
-        I18n.makeToast(a, "Brak ustawień systemu", android.widget.Toast.LENGTH_SHORT).show()
-        return false
-    }
+    fun open(a: Activity, item: Item): Boolean = SettingsLauncher.open(a, item.actions) { lastAction = it }
 
     /** Ikona skrótu w obrysie [DrawScope] (linie o zaokrąglonych końcach). */
     fun draw(s: DrawScope, key: String, c: Color) = with(s) {

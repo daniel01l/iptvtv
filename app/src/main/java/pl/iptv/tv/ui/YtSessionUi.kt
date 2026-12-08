@@ -81,7 +81,7 @@ object YtSessionUi {
         fun destroyWeb() {
             if (destroyed) return
             destroyed = true
-            runCatching { web.stopLoading(); web.webViewClient = WebViewClient(); (web.parent as? ViewGroup)?.removeView(web); web.removeAllViews(); web.destroy() }
+            runCatching { web.stopLoading(); web.webViewClient = pl.iptv.tv.browser.SafeWebViewClient(); (web.parent as? ViewGroup)?.removeView(web); web.removeAllViews(); web.destroy() }
         }
         fun check(): Boolean {
             if (done) return true
@@ -116,7 +116,7 @@ object YtSessionUi {
             CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
             web.settings.apply { javaScriptEnabled = true; domStorageEnabled = true; userAgentString = USER_AGENT; setSupportMultipleWindows(false) }
             web.isFocusable = true; web.isFocusableInTouchMode = true
-            web.webViewClient = object : WebViewClient() {
+            web.webViewClient = object : pl.iptv.tv.browser.SafeWebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) { check() }
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) { check() }
             }
